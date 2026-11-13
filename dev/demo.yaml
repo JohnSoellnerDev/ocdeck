@@ -1,0 +1,121 @@
+# Übungs-Workloads für den lokalen Test-Cluster. Klein gehalten, damit der Server nicht leidet.
+apiVersion: v1
+kind: Namespace
+metadata: {name: payments-dev}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: payments-test}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: payment-api, namespace: payments-dev}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: payment-api}}
+  template:
+    metadata: {labels: {app: payment-api}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: app
+          image: hashicorp/http-echo:1.0
+          args: ["-listen=:8080", "-text=payment-api in payments-dev"]
+          ports: [{containerPort: 8080}]
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: payment-api, namespace: payments-dev}
+spec:
+  selector: {app: payment-api}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ledger-service, namespace: payments-dev}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: ledger-service}}
+  template:
+    metadata: {labels: {app: ledger-service}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: app
+          image: hashicorp/http-echo:1.0
+          args: ["-listen=:8080", "-text=ledger-service in payments-dev"]
+          ports: [{containerPort: 8080}]
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ledger-service, namespace: payments-dev}
+spec:
+  selector: {app: ledger-service}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: redis, namespace: payments-dev}
+spec:
+  serviceName: redis
+  replicas: 1
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--save", "", "--appendonly", "no"]
+          ports: [{containerPort: 6379}]
+          resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: payments-dev}
+spec:
+  selector: {app: redis}
+  ports: [{name: redis, port: 6379, targetPort: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: notification-worker, namespace: payments-dev}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: notification-worker}}
+  template:
+    metadata: {labels: {app: notification-worker}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: worker
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'SMTP_HOST ist nicht gesetzt, Start abgebrochen'; exit 1"]
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: payment-api, namespace: payments-test}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: payment-api}}
+  template:
+    metadata: {labels: {app: payment-api}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: app
+          image: hashicorp/http-echo:1.0
+          args: ["-listen=:8080", "-text=payment-api in payments-test"]
+          ports: [{containerPort: 8080}]
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: payment-api, namespace: payments-test}
+spec:
+  selector: {app: payment-api}
+  ports: [{name: http, port: 8080, targetPort: 8080}]

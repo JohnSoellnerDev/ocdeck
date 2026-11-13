@@ -1,0 +1,16 @@
+//! Ereignisse, die der Kern an die Oberfläche meldet (per Server-Sent Events).
+
+use serde::Serialize;
+
+use crate::{forward::ForwardStatus, oc::CommandRecord};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum Event {
+    /// Ein `oc`-Befehl wurde gestartet oder ist fertig.
+    Command(CommandRecord),
+    /// Der Zustand eines Port-Forwards hat sich geändert.
+    Forward(ForwardStatus),
+    /// Profile wurden geändert; die Oberfläche lädt sie neu.
+    Profiles,
+}

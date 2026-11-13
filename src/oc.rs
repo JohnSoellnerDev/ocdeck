@@ -1,0 +1,304 @@
+//! Startet `oc`-Befehle und führt Buch darüber.
+//!
+//! ocdeck meldet sich nie selbst an und liest keine Tokens: Es ruft nur das `oc` auf,
+//! mit dem der Nutzer sich angemeldet hat. Jeder Aufruf landet im Befehlsprotokoll,
+//! damit die Oberfläche zeigen kann, was tatsächlich ausgeführt wurde.
+
+use std::{
+    collections::VecDeque,
+    process::Stdio,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use serde::Serialize;
+use tokio::{process::Command, sync::broadcast};
+
+use crate::events::Event;
+
+const LOG_CAPACITY: usize = 200;
+const RUN_TIMEOUT: Duration = Duration::from_secs(25);
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommandRecord {
+    pub id: u64,
+    /// Startzeit in Millisekunden seit 1970.
+    pub started_ms: u64,
+    pub command: String,
+    /// `None`, solange der Befehl läuft (Port-Forwards) oder wenn er nicht starten konnte.
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OcErrorKind {
+    /// `oc` wurde nicht gefunden oder ließ sich nicht starten.
+    NotInstalled,
+    /// Anmeldung fehlt oder ist abgelaufen.
+    Unauthorized,
+    /// Angemeldet, aber ohne Recht für diese Abfrage.
+    Forbidden,
+    /// Cluster nicht erreichbar (VPN, DNS, Zeitüberschreitung).
+    Unreachable,
+    /// Der Cluster kennt diesen Ressourcentyp nicht (z. B. Projekte außerhalb von OpenShift).
+    UnknownResource,
+    NotFound,
+    Other,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct OcError {
+    pub kind: OcErrorKind,
+    pub message: String,
+}
+
+impl OcError {
+    pub fn other(message: impl Into<String>) -> Self {
+        Self { kind: OcErrorKind::Other, message: message.into() }
+    }
+}
+
+impl std::fmt::Display for OcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Ordnet die Fehlerausgabe von `oc` einer Ursache zu, damit die Oberfläche passend reagieren kann.
+pub fn classify(stderr: &str) -> OcErrorKind {
+    let s = stderr.to_lowercase();
+    if s.contains("unauthorized") || s.contains("you must be logged in") || s.contains("token has expired") {
+        OcErrorKind::Unauthorized
+    } else if s.contains("forbidden") {
+        OcErrorKind::Forbidden
+    } else if s.contains("doesn't have a resource type") || s.contains("no matches for kind") {
+        OcErrorKind::UnknownResource
+    } else if s.contains("unable to connect to the server")
+        || s.contains("dial tcp")
+        || s.contains("no such host")
+        || s.contains("i/o timeout")
+        || s.contains("connection refused")
+        || s.contains("context deadline exceeded")
+        || s.contains("was refused")
+    {
+        OcErrorKind::Unreachable
+    } else if s.contains("notfound") || s.contains("not found") {
+        OcErrorKind::NotFound
+    } else {
+        OcErrorKind::Other
+    }
+}
+
+/// Kürzt Protokollzeilen von oc ("E1113 09:12:34.806244  264755 portforward.go:522] ...") auf ihren Inhalt.
+pub fn tidy_line(line: &str) -> String {
+    let line = line.trim();
+    let b = line.as_bytes();
+    let is_log_line = b.len() > 6
+        && matches!(b[0], b'E' | b'W' | b'I' | b'F')
+        && b[1..5].iter().all(u8::is_ascii_digit)
+        && b[5] == b' ';
+    if !is_log_line {
+        return line.to_string();
+    }
+    let rest = line.split_once("] ").map(|(_, r)| r).unwrap_or(line);
+    match rest.find("err=\"") {
+        Some(start) => {
+            let inner = &rest[start + 5..];
+            inner.strip_suffix('"').unwrap_or(inner).replace("\\\"", "\"").trim().to_string()
+        }
+        None => rest.trim().to_string(),
+    }
+}
+
+/// Wählt aus der Fehlerausgabe die Zeile, die dem Nutzer etwas sagt.
+pub fn tidy_stderr(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    match lines.iter().rev().find(|l| l.starts_with("error:") || l.starts_with("Error from server")) {
+        Some(line) => line.to_string(),
+        None => lines.last().map(|l| tidy_line(l)).unwrap_or_default(),
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Stellt ein Argument so dar, wie man es in eine Shell tippen würde.
+fn shell_quote(arg: &str) -> String {
+    let plain = !arg.is_empty()
+        && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=,@%+{}".contains(c));
+    if plain {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', r"'\''"))
+    }
+}
+
+pub struct Oc {
+    bin: String,
+    log: Mutex<VecDeque<CommandRecord>>,
+    next_id: AtomicU64,
+    events: broadcast::Sender<Event>,
+}
+
+impl Oc {
+    pub fn new(bin: String, events: broadcast::Sender<Event>) -> Self {
+        Self { bin, log: Mutex::new(VecDeque::new()), next_id: AtomicU64::new(1), events }
+    }
+
+    pub fn bin(&self) -> &str {
+        &self.bin
+    }
+
+    /// Vollständige Argumentliste inklusive Kontext.
+    pub fn full_args(context: Option<&str>, args: &[&str]) -> Vec<String> {
+        let mut out = Vec::with_capacity(args.len() + 1);
+        if let Some(c) = context.filter(|c| !c.is_empty()) {
+            out.push(format!("--context={c}"));
+        }
+        out.extend(args.iter().map(|a| a.to_string()));
+        out
+    }
+
+    pub fn display(&self, full_args: &[String]) -> String {
+        let mut s = String::from("oc");
+        for a in full_args {
+            s.push(' ');
+            s.push_str(&shell_quote(a));
+        }
+        s
+    }
+
+    pub fn command(&self, full_args: &[String]) -> Command {
+        let mut cmd = Command::new(&self.bin);
+        cmd.args(full_args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd
+    }
+
+    /// Trägt einen Befehl ins Protokoll ein und gibt seine Nummer zurück.
+    pub fn log_start(&self, full_args: &[String]) -> u64 {
+        let rec = CommandRecord {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            started_ms: now_ms(),
+            command: self.display(full_args),
+            exit_code: None,
+            duration_ms: None,
+            error: None,
+        };
+        let id = rec.id;
+        let mut log = self.log.lock().unwrap();
+        if log.len() == LOG_CAPACITY {
+            log.pop_front();
+        }
+        log.push_back(rec.clone());
+        drop(log);
+        let _ = self.events.send(Event::Command(rec));
+        id
+    }
+
+    pub fn log_finish(&self, id: u64, exit_code: Option<i32>, duration: Duration, error: Option<String>) {
+        let mut log = self.log.lock().unwrap();
+        let Some(rec) = log.iter_mut().find(|r| r.id == id) else { return };
+        rec.exit_code = exit_code;
+        rec.duration_ms = Some(duration.as_millis() as u64);
+        rec.error = error;
+        let rec = rec.clone();
+        drop(log);
+        let _ = self.events.send(Event::Command(rec));
+    }
+
+    /// Neueste Befehle zuerst.
+    pub fn history(&self) -> Vec<CommandRecord> {
+        self.log.lock().unwrap().iter().rev().cloned().collect()
+    }
+
+    /// Führt einen kurzen Befehl aus und liefert seine Standardausgabe.
+    pub async fn run(&self, context: Option<&str>, args: &[&str]) -> Result<String, OcError> {
+        let full = Self::full_args(context, args);
+        let id = self.log_start(&full);
+        let started = Instant::now();
+        let child = match self.command(&full).spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let message = format!("`{}` ließ sich nicht starten: {e}", self.bin);
+                self.log_finish(id, None, started.elapsed(), Some(message.clone()));
+                return Err(OcError { kind: OcErrorKind::NotInstalled, message });
+            }
+        };
+        let output = match tokio::time::timeout(RUN_TIMEOUT, child.wait_with_output()).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => {
+                let message = format!("Fehler beim Warten auf oc: {e}");
+                self.log_finish(id, None, started.elapsed(), Some(message.clone()));
+                return Err(OcError::other(message));
+            }
+            Err(_) => {
+                let message = format!("Keine Antwort nach {} Sekunden", RUN_TIMEOUT.as_secs());
+                self.log_finish(id, None, started.elapsed(), Some(message.clone()));
+                return Err(OcError { kind: OcErrorKind::Unreachable, message });
+            }
+        };
+        if output.status.success() {
+            self.log_finish(id, output.status.code(), started.elapsed(), None);
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let message = match tidy_stderr(&stderr) {
+                m if m.is_empty() => format!("oc endete mit {}", output.status),
+                m => m,
+            };
+            self.log_finish(id, output.status.code(), started.elapsed(), Some(message.clone()));
+            // Die Ursache steht manchmal nur in den Protokollzeilen, deshalb die ganze Ausgabe einordnen.
+            Err(OcError { kind: classify(&stderr), message })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_common_failures() {
+        assert_eq!(classify("error: You must be logged in to the server (Unauthorized)"), OcErrorKind::Unauthorized);
+        assert_eq!(
+            classify("Error from server (Forbidden): pods is forbidden: User \"x\" cannot list resource"),
+            OcErrorKind::Forbidden
+        );
+        assert_eq!(classify("error: the server doesn't have a resource type \"projects\""), OcErrorKind::UnknownResource);
+        assert_eq!(
+            classify("Unable to connect to the server: dial tcp: lookup api.dev.example: no such host"),
+            OcErrorKind::Unreachable
+        );
+        assert_eq!(classify("Error from server (NotFound): services \"x\" not found"), OcErrorKind::NotFound);
+        assert_eq!(classify("something else"), OcErrorKind::Other);
+    }
+
+    #[test]
+    fn noisy_error_output_is_reduced_to_the_message() {
+        let forward = r#"E1113 09:12:34.806244  264755 portforward.go:522] "Unhandled Error" err="an error occurred forwarding 18200 -> 8080: connect: connection refused""#;
+        assert_eq!(tidy_line(forward), "an error occurred forwarding 18200 -> 8080: connect: connection refused");
+        assert_eq!(tidy_line("error: lost connection to pod"), "error: lost connection to pod");
+        assert_eq!(tidy_line("Error from server (NotFound): pods \"x\" not found"), "Error from server (NotFound): pods \"x\" not found");
+
+        let login = "E1113 09:17:54.753752  281055 memcache.go:265] \"Unhandled Error\" err=\"couldn't get current server API group list\"\nerror: You must be logged in to the server (Unauthorized)\n";
+        assert_eq!(tidy_stderr(login), "error: You must be logged in to the server (Unauthorized)");
+        assert_eq!(tidy_stderr("Unable to connect to the server: dial tcp: i/o timeout\n"), "Unable to connect to the server: dial tcp: i/o timeout");
+        assert_eq!(tidy_stderr(""), "");
+    }
+
+    #[test]
+    fn displays_commands_like_a_shell_line() {
+        let (tx, _) = broadcast::channel(4);
+        let oc = Oc::new("oc".into(), tx);
+        let args = Oc::full_args(Some("dev/api:6443/me"), &["get", "pods", "-n", "payments-dev", "-o", "json"]);
+        assert_eq!(oc.display(&args), "oc --context=dev/api:6443/me get pods -n payments-dev -o json");
+        let odd = Oc::full_args(None, &["patch", "x", "-p", r#"{"a":"b c"}"#]);
+        assert_eq!(oc.display(&odd), r#"oc patch x -p '{"a":"b c"}'"#);
+    }
+}
