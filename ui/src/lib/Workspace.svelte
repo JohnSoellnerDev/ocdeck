@@ -1,16 +1,20 @@
 <script lang="ts">
-  // Ein Arbeitsplatz: seine Forwards mit Zustand und der Block für die application.properties.
+  // Ein Profil: seine Forwards mit Schalter und Zustand, darunter der Block für die application.properties.
+  import Icon from './Icon.svelte';
   import {
     STATE_LABEL,
     STATE_TONE,
+    attempt,
+    copyText,
     deleteProfile,
-    describe,
     duplicateProfile,
     editProfile,
+    emptyForward,
+    forwardOn,
     forwardState,
     profileRunning,
-    startProfile,
-    stopProfile,
+    toggleForward,
+    toggleProfile,
     ui,
   } from './state.svelte';
   import type { Profile } from './types';
@@ -18,107 +22,130 @@
   let { profile }: { profile: Profile } = $props();
 
   let busy = $state(false);
-  let problem = $state<string | null>(null);
-  let copied = $state(false);
+  let menu = $state(false);
   let confirmDelete = $state(false);
+  let menuWrap = $state<HTMLElement>();
 
   const running = $derived(profileRunning(profile));
   const contextKnown = $derived(ui.contexts.some((c) => c.name === profile.context));
 
+  // Nur bei Ports, hinter denen üblicherweise HTTP läuft, lohnt ein Link in den Browser.
+  const HTTP_PORTS = new Set([80, 443, 3000, 4200, 5000, 8443, 9000, 9090]);
+  const looksHttp = (port: number) => HTTP_PORTS.has(port) || (port >= 8000 && port <= 8099);
+
   async function run(action: () => Promise<unknown>) {
     busy = true;
-    problem = null;
-    try {
-      await action();
-    } catch (e) {
-      const p = describe(e);
-      problem = p.detail ? `${p.title}. ${p.detail}` : p.title;
-    } finally {
-      busy = false;
-    }
+    await attempt(action);
+    busy = false;
   }
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(profile.properties);
-      copied = true;
-      setTimeout(() => (copied = false), 1500);
-    } catch {
-      problem = 'Kopieren wurde vom Browser abgelehnt. Bitte den Text von Hand markieren.';
-    }
+  function closeMenu() {
+    menu = false;
+    confirmDelete = false;
   }
 </script>
 
-<div class="row head">
-  <b class="ttl">{profile.name}</b>
-  <span class="mut sm">{profile.namespace} auf {profile.context}</span>
-  <span class="sp"></span>
-  <button class="btn" onclick={() => editProfile(profile)}>Bearbeiten</button>
-  <button class="btn" onclick={() => duplicateProfile(profile)}>Duplizieren</button>
-  {#if running}
-    <button class="btn big" disabled={busy} onclick={() => run(() => stopProfile(profile.id))}>Alle stoppen</button>
-  {:else}
-    <button
-      class="btn big pri"
-      disabled={busy || profile.forwards.length === 0}
-      onclick={() => run(() => startProfile(profile.id))}
-    >
-      Alle starten
-    </button>
-  {/if}
-</div>
+<!-- Der Klickpfad statt `contains`: Ein Menüpunkt, der sich beim Klick selbst ersetzt, hängt danach nicht mehr im Menü. -->
+<svelte:window
+  onclick={(e) => menu && menuWrap && !e.composedPath().includes(menuWrap) && closeMenu()}
+  onkeydown={(e) => e.key === 'Escape' && closeMenu()}
+/>
 
-<div class="pane">
-  {#if !contextKnown}
-    <div class="banner warn">
-      Der Kontext „{profile.context}“ steht nicht (mehr) in deiner kubeconfig. Bitte das Profil bearbeiten oder mit
-      „oc login“ neu anmelden.
+<div class="page">
+  <header class="top">
+    <div class="grow">
+      <h1 class="ell">{profile.name}</h1>
+      <div class="sub ell">{profile.namespace} · {profile.context}</div>
     </div>
-  {/if}
-  {#if problem}<div class="banner err">{problem}</div>{/if}
+    <button
+      class="btn"
+      class:pri={!running}
+      disabled={busy || profile.forwards.length === 0}
+      onclick={() => run(() => toggleProfile(profile))}
+    >
+      {running ? 'Stoppen' : 'Starten'}
+    </button>
+    <div class="menuwrap" bind:this={menuWrap}>
+      <button class="icon" aria-label="Mehr" aria-expanded={menu} onclick={() => (menu ? closeMenu() : (menu = true))}>
+        <Icon name="more" />
+      </button>
+      {#if menu}
+        <div class="menu" role="menu">
+          <button role="menuitem" onclick={() => editProfile(profile)}><Icon name="pencil" />Bearbeiten</button>
+          <button role="menuitem" onclick={() => duplicateProfile(profile)}><Icon name="copy" />Duplizieren</button>
+          {#if confirmDelete}
+            <button role="menuitem" class="danger" disabled={busy} onclick={() => run(() => deleteProfile(profile.id))}>
+              <Icon name="trash" />Wirklich löschen?
+            </button>
+          {:else}
+            <button role="menuitem" class="danger" onclick={() => (confirmDelete = true)}>
+              <Icon name="trash" />Löschen
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  </header>
 
-  <div class="card">
-    <div class="h">Forwards</div>
-    {#if profile.forwards.length === 0}
-      <p class="mut">Noch keine Forwards. Über „Bearbeiten“ fügst du welche hinzu.</p>
-    {/if}
+  {#if !contextKnown}
+    <div class="banner warn">Der Cluster „{profile.context}“ fehlt in deiner kubeconfig.</div>
+  {/if}
+
+  <div class="list">
     {#each profile.forwards as f (f.id)}
       {@const status = forwardState(profile.id, f.id)}
       {@const state = status?.state ?? 'stopped'}
-      <div class="fw" data-forward={f.target}>
-        <code>{f.target}:{f.remote_port}</code>
-        <span class="mut">→</span>
-        <code>localhost:{f.local_port}</code>
-        <span class="bdg {STATE_TONE[state]}" data-state={state}>{STATE_LABEL[state]}</span>
-        {#if status && status.restarts > 0 && state !== 'stopped'}
-          <span class="mut sm">{status.restarts}× neu aufgebaut</span>
-        {/if}
+      {@const on = forwardOn(profile.id, f.id)}
+      {@const [kind, name] = f.target.split('/')}
+      <div class="fwd" data-forward={f.target} data-restarts={status?.restarts ?? 0}>
+        <span class="dot {STATE_TONE[state]}" data-state={state} title={STATE_LABEL[state]}></span>
+        <code class="target ell"><span class="faint">{kind}/</span>{name}<span class="faint">:{f.remote_port}</span></code>
+        <span class="faint"><Icon name="arrow" size={14} /></span>
+        <span class="local">
+          <button class="addr" title="Adresse kopieren" onclick={() => copyText(`localhost:${f.local_port}`)}>
+            localhost:{f.local_port}
+          </button>
+          {#if looksHttp(f.remote_port)}
+            <a
+              class="icon ghost"
+              href="http://localhost:{f.local_port}"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Im Browser öffnen"
+              title="Im Browser öffnen"
+            >
+              <Icon name="external" size={14} />
+            </a>
+          {/if}
+        </span>
+        <span class="state ell {STATE_TONE[state]}">{state === 'active' || state === 'stopped' ? '' : STATE_LABEL[state]}</span>
+        <button
+          class="switch"
+          role="switch"
+          aria-checked={on}
+          aria-label="{f.target} {on ? 'stoppen' : 'starten'}"
+          onclick={() => attempt(() => toggleForward(profile, f))}
+        >
+          <span></span>
+        </button>
         {#if status?.detail && state !== 'stopped'}
-          <div class="detail sm {state === 'active' ? 'warn' : 'mut'}">{status.detail}</div>
+          <div class="detail" class:warn={state === 'active'}>{status.detail}</div>
         {/if}
       </div>
     {/each}
+    <button class="addrow" onclick={() => editProfile(profile, [emptyForward()])}>
+      <Icon name="plus" size={14} />Forward
+    </button>
   </div>
 
   {#if profile.properties}
-    <div class="card">
+    <section class="props">
       <div class="row">
-        <div class="h">Für application.properties</div>
+        <span class="label">application.properties</span>
         <span class="sp"></span>
-        <button class="lnk" onclick={copy}>{copied ? 'Kopiert' : 'Kopieren'}</button>
+        <button class="lnk" onclick={() => copyText(profile.properties)}><Icon name="copy" size={13} />Kopieren</button>
       </div>
       <pre class="code">{profile.properties}</pre>
-    </div>
+    </section>
   {/if}
-
-  <div class="row">
-    <span class="sp"></span>
-    {#if confirmDelete}
-      <span class="sm">„{profile.name}“ wirklich löschen?</span>
-      <button class="btn danger" disabled={busy} onclick={() => run(() => deleteProfile(profile.id))}>Löschen</button>
-      <button class="btn" onclick={() => (confirmDelete = false)}>Abbrechen</button>
-    {:else}
-      <button class="lnk mut" onclick={() => (confirmDelete = true)}>Arbeitsplatz löschen</button>
-    {/if}
-  </div>
 </div>

@@ -82,6 +82,10 @@ export const api = {
   deleteProfile: (id: string) => call<{ deleted: string }>('DELETE', `/profiles/${id}`),
   startProfile: (id: string) => call<Profile>('POST', `/profiles/${id}/start`),
   stopProfile: (id: string) => call<Profile>('POST', `/profiles/${id}/stop`),
+  startForward: (id: string, forward: string) =>
+    call<{ forwards: ForwardStatus[] }>('POST', `/profiles/${id}/forwards/${forward}/start`),
+  stopForward: (id: string, forward: string) =>
+    call<{ forwards: ForwardStatus[] }>('POST', `/profiles/${id}/forwards/${forward}/stop`),
   forwards: () => call<{ forwards: ForwardStatus[] }>('GET', '/forwards'),
   commands: () => call<{ commands: CommandRecord[] }>('GET', '/commands'),
 };

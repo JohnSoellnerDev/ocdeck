@@ -105,11 +105,12 @@ async fn shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
+        // SIGHUP kommt, wenn das Terminalfenster geschlossen wird. Auch dann sollen die Forwards enden.
+        match (signal(SignalKind::terminate()), signal(SignalKind::hangup())) {
+            (Ok(mut term), Ok(mut hup)) => {
+                tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {}, _ = hup.recv() => {} }
             }
-            Err(_) => ctrl_c.await,
+            _ => ctrl_c.await,
         }
     }
     #[cfg(not(unix))]

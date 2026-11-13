@@ -1,4 +1,4 @@
-//! Gespeicherte Port-Forward-Profile ("Arbeitsplätze").
+//! Gespeicherte Port-Forward-Profile.
 //!
 //! Ein Profil gehört zu einem Kontext und einem Namespace und bündelt mehrere Forwards.
 //! Ziel eines Forwards ist ein Service oder Deployment, kein Pod-Name: Pods heißen nach

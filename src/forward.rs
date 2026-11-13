@@ -151,6 +151,14 @@ impl ForwardManager {
         self.finish(stopped).await;
     }
 
+    /// Stoppt einen einzelnen Forward; die übrigen des Profils laufen weiter.
+    pub async fn stop_forward(&self, profile_id: &str, forward_id: &str) {
+        let key = (profile_id.to_string(), forward_id.to_string());
+        let stopped: Vec<(Key, Running)> =
+            self.running.lock().unwrap().remove(&key).map(|r| (key, r)).into_iter().collect();
+        self.finish(stopped).await;
+    }
+
     pub async fn stop_all(&self) {
         let stopped: Vec<(Key, Running)> = self.running.lock().unwrap().drain().collect();
         self.finish(stopped).await;

@@ -1,0 +1,43 @@
+<script module lang="ts">
+  // Schlichte Linien-Icons im 24er-Raster. Jedes Icon ist eine Liste von Pfaden.
+  const ICONS = {
+    search: ['M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14z', 'M20 20l-3.6-3.6'],
+    plus: ['M12 5v14', 'M5 12h14'],
+    x: ['M6 6l12 12', 'M18 6L6 18'],
+    more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
+    chevron: ['M6 9l6 6l6-6'],
+    arrow: ['M5 12h14', 'M13 6l6 6l-6 6'],
+    copy: [
+      'M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z',
+      'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
+    ],
+    external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'],
+    pencil: ['M4 20h4L19 9l-4-4L4 16z', 'M13.5 6.5l4 4'],
+    trash: ['M4 7h16', 'M9 7V4h6v3', 'M6.5 7l1 13h9l1-13'],
+    layers: ['M12 3l9 5l-9 5l-9-5z', 'M3 13l9 5l9-5'],
+    star: ['M12 3.6l2.6 5.2l5.8.9l-4.2 4.1l1 5.7L12 16.8l-5.2 2.7l1-5.7l-4.2-4.1l5.8-.9z'],
+    terminal: ['M5 8l4 4l-4 4', 'M12 16h7'],
+    refresh: ['M20 11a8 8 0 0 0-14.5-4L4 8.5', 'M4 4v4.5h4.5', 'M4 13a8 8 0 0 0 14.5 4l1.5-1.5', 'M20 20v-4.5h-4.5'],
+    check: ['M5 12.5l4.5 4.5L19 7.5'],
+  } as const;
+
+  export type IconName = keyof typeof ICONS;
+</script>
+
+<script lang="ts">
+  let { name, size = 16 }: { name: IconName; size?: number } = $props();
+</script>
+
+<svg
+  width={size}
+  height={size}
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width={name === 'more' ? 3 : 1.8}
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+>
+  {#each ICONS[name] as d (d)}<path {d} />{/each}
+</svg>

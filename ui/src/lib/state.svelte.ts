@@ -4,6 +4,7 @@ import { api, ApiError, initToken, subscribe } from './api';
 import type {
   CommandRecord,
   ContextInfo,
+  Forward,
   ForwardStatus,
   FwState,
   Profile,
@@ -43,6 +44,11 @@ export const ui = $state({
   commands: [] as CommandRecord[],
   view: 'workspace' as 'workspace' | 'explorer',
   draft: null as Draft | null,
+  /** Im Cluster-Browser gewählter Namespace und der Kontext, zu dem er gehört. */
+  namespace: null as string | null,
+  namespaceFor: '',
+  palette: false,
+  toast: null as { text: string; tone: 'ok' | 'err' } | null,
 });
 
 export const fwKey = (profileId: string, forwardId: string) => `${profileId}:${forwardId}`;
@@ -56,8 +62,8 @@ export const STATE_LABEL: Record<FwState, string> = {
   failed: 'fehlgeschlagen',
 };
 
-export const STATE_TONE: Record<FwState, 'ok' | 'warn' | 'err' | 'mut'> = {
-  stopped: 'mut',
+export const STATE_TONE: Record<FwState, 'ok' | 'warn' | 'err' | 'off'> = {
+  stopped: 'off',
   starting: 'warn',
   active: 'ok',
   reconnecting: 'warn',
@@ -70,13 +76,55 @@ export function forwardState(profileId: string, forwardId: string): ForwardStatu
 }
 
 /** Gesamtzustand eines Profils für die Ampel in der Seitenleiste. */
-export function profileTone(profile: Profile): 'ok' | 'warn' | 'err' | 'mut' {
+export function profileTone(profile: Profile): 'ok' | 'warn' | 'err' | 'off' {
   const states = profile.forwards.map((f) => forwardState(profile.id, f.id)?.state ?? 'stopped');
   if (states.some((s) => s === 'failed')) return 'err';
   if (states.some((s) => s === 'starting' || s === 'reconnecting' || s === 'port_busy')) return 'warn';
   if (states.length > 0 && states.every((s) => s === 'active')) return 'ok';
-  if (states.some((s) => s === 'active')) return 'warn';
-  return 'mut';
+  if (states.some((s) => s === 'active')) return 'ok';
+  return 'off';
+}
+
+/** Wie viele Forwards des Profils gerade stehen. */
+export function activeCount(profile: Profile): number {
+  return profile.forwards.filter((f) => forwardState(profile.id, f.id)?.state === 'active').length;
+}
+
+const isOn = (state: FwState) => state !== 'stopped' && state !== 'failed';
+
+/** Ist dieser eine Forward eingeschaltet (auch wenn er gerade noch verbindet)? */
+export function forwardOn(profileId: string, forwardId: string): boolean {
+  return isOn(forwardState(profileId, forwardId)?.state ?? 'stopped');
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Kurze Rückmeldung am unteren Rand. */
+export function notify(text: string, tone: 'ok' | 'err' = 'ok') {
+  ui.toast = { text, tone };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (ui.toast = null), tone === 'err' ? 6000 : 1600);
+}
+
+export async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify('Kopiert');
+  } catch {
+    notify('Der Browser hat das Kopieren abgelehnt', 'err');
+  }
+}
+
+/** Führt eine Aktion aus und zeigt einen Fehler an, statt ihn zu verschlucken. */
+export async function attempt(action: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await action();
+    return true;
+  } catch (e) {
+    const p = describe(e);
+    notify(p.detail ? `${p.title}. ${p.detail}` : p.title, 'err');
+    return false;
+  }
 }
 
 /** Läuft für das Profil noch mindestens ein Forward (oder versucht es)? */
@@ -227,13 +275,39 @@ export function selectProfile(id: string) {
 export const startProfile = (id: string) => api.startProfile(id);
 export const stopProfile = (id: string) => api.stopProfile(id);
 
+export const toggleProfile = (profile: Profile) =>
+  profileRunning(profile) ? api.stopProfile(profile.id) : api.startProfile(profile.id);
+
+export const toggleForward = (profile: Profile, forward: Forward) =>
+  forwardOn(profile.id, forward.id)
+    ? api.stopForward(profile.id, forward.id)
+    : api.startForward(profile.id, forward.id);
+
+/** Öffnet den Cluster-Browser auf einem bestimmten Namespace. */
+export function openNamespace(name: string) {
+  ui.namespace = name;
+  ui.namespaceFor = ui.context;
+  ui.draft = null;
+  ui.view = 'explorer';
+}
+
+/** Gibt es für diesen Service-Port schon einen Forward? */
+export function findForward(context: string, namespace: string, service: string, port: number) {
+  for (const profile of ui.profiles) {
+    if (profile.context !== context || profile.namespace !== namespace) continue;
+    const forward = profile.forwards.find((f) => f.target === `svc/${service}` && f.remote_port === port);
+    if (forward) return { profile, forward };
+  }
+  return null;
+}
+
 export async function deleteProfile(id: string) {
   await api.deleteProfile(id);
   ui.profiles = ui.profiles.filter((p) => p.id !== id);
   if (ui.selected === id) ui.selected = ui.profiles[0]?.id ?? null;
 }
 
-const emptyForward = (): DraftForward => ({ id: null, target: '', remote_port: null, local_port: null, property: '' });
+export const emptyForward = (): DraftForward => ({ id: null, target: '', remote_port: null, local_port: null, property: '' });
 
 export function newDraft(prefill: Partial<Draft> = {}) {
   ui.draft = { id: null, name: '', context: ui.context, namespace: '', forwards: [emptyForward()], ...prefill };

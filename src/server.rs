@@ -122,6 +122,8 @@ pub fn router(app: AppState) -> Router {
         .route("/profiles/{id}", put(update_profile).delete(delete_profile))
         .route("/profiles/{id}/start", post(start_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
+        .route("/profiles/{id}/forwards/{forward}/start", post(start_forward))
+        .route("/profiles/{id}/forwards/{forward}/stop", post(stop_forward))
         .route("/forwards", get(forwards))
         .route("/commands", get(commands))
         .route("/events", get(events))
@@ -241,6 +243,18 @@ async fn stop_profile(State(app): State<AppState>, Path(id): Path<String>) -> Ap
     app.forwards.stop_profile(&id).await;
     let _ = app.events.send(Event::Profiles);
     Ok(Json(profile_json(&app, &profile)))
+}
+
+async fn start_forward(State(app): State<AppState>, Path((id, forward)): Path<(String, String)>) -> ApiResult {
+    let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
+    let target = profile.forwards.iter().find(|f| f.id == forward).ok_or_else(ApiError::not_found)?;
+    app.forwards.start(&profile, target);
+    Ok(Json(json!({"forwards": app.forwards.statuses()})))
+}
+
+async fn stop_forward(State(app): State<AppState>, Path((id, forward)): Path<(String, String)>) -> ApiResult {
+    app.forwards.stop_forward(&id, &forward).await;
+    Ok(Json(json!({"forwards": app.forwards.statuses()})))
 }
 
 async fn forwards(State(app): State<AppState>) -> ApiResult {
