@@ -1,6 +1,6 @@
 // Gemeinsamer Zustand der Oberfläche und die Aktionen darauf.
 
-import { api, ApiError, initToken, subscribe } from './api';
+import { api, ApiError, inApp, initToken, subscribe } from './api';
 import type {
   CommandRecord,
   ContextInfo,
@@ -10,6 +10,7 @@ import type {
   Profile,
   ProfileInput,
   ServerEvent,
+  Settings,
 } from './types';
 
 export type DraftForward = {
@@ -21,7 +22,16 @@ export type DraftForward = {
 };
 
 /** Ein Profil in Bearbeitung. `id === null` heißt: neu. */
-export type Draft = { id: string | null; name: string; context: string; namespace: string; forwards: DraftForward[] };
+export type Draft = {
+  id: string | null;
+  name: string;
+  context: string;
+  namespace: string;
+  forwards: DraftForward[];
+  properties_file: string;
+};
+
+export type ExplorerTab = 'pods' | 'services' | 'routes' | 'config' | 'logs' | 'compare';
 
 export type Problem = { kind: string; title: string; detail: string | null };
 
@@ -49,7 +59,41 @@ export const ui = $state({
   namespaceFor: '',
   palette: false,
   toast: null as { text: string; tone: 'ok' | 'err' } | null,
+  settings: { protected_contexts: [], favorites: [], notifications: true, restore: true } as Settings,
+  loggingIn: false,
+  tab: 'pods' as ExplorerTab,
+  /** Im Cluster-Browser geöffneter Pod. */
+  pod: null as string | null,
+  /** Auswahl im Logs-Reiter: alle Pods, ein Workload oder ein einzelner Pod. */
+  logScope: 'all',
+  /** Pod, von dem der vorherige Lauf gezeigt wird, statt mitzulesen. */
+  logPrevious: null as string | null,
+  /** Offenes Terminal. */
+  shell: null as { context: string; namespace: string; pod: string; containers: string[] } | null,
 });
+
+/** Darf ocdeck in diesem Cluster nichts verändern? */
+export const isProtected = (context: string) => ui.settings.protected_contexts.includes(context);
+
+export async function saveSettings(patch: Partial<Settings>) {
+  ui.settings = await api.saveSettings(patch);
+}
+
+export const isFavorite = (context: string, namespace: string) =>
+  ui.settings.favorites.some((f) => f.context === context && f.namespace === namespace);
+
+export function toggleFavorite(context: string, namespace: string) {
+  const rest = ui.settings.favorites.filter((f) => !(f.context === context && f.namespace === namespace));
+  const favorites = rest.length === ui.settings.favorites.length ? [...rest, { context, namespace }] : rest;
+  return saveSettings({ favorites });
+}
+
+/** Öffnet eine Adresse im Browser. In der Fenster-Hülle übernimmt das ocdeck selbst. */
+export function openExternal(e: MouseEvent, url: string) {
+  if (!inApp) return;
+  e.preventDefault();
+  void attempt(() => api.openUrl(url));
+}
 
 export const fwKey = (profileId: string, forwardId: string) => `${profileId}:${forwardId}`;
 
@@ -163,12 +207,14 @@ export async function start() {
     return;
   }
   try {
-    const [contexts, profiles, forwards, commands] = await Promise.all([
+    const [contexts, profiles, forwards, commands, settings] = await Promise.all([
       api.contexts(),
       api.profiles(),
       api.forwards(),
       api.commands(),
+      api.settings(),
     ]);
+    ui.settings = settings;
     ui.contexts = contexts.contexts;
     ui.profiles = profiles.profiles;
     setForwards(forwards.forwards);
@@ -217,12 +263,20 @@ function onEvent(e: ServerEvent) {
   } else if (e.type === 'command') {
     const i = ui.commands.findIndex((c) => c.id === e.data.id);
     if (i >= 0) ui.commands[i] = e.data;
-    else {
-      // Ereignisse können leicht verdreht ankommen; die Nummer bestimmt die Reihenfolge.
-      ui.commands.unshift(e.data);
-      ui.commands.sort((a, b) => b.id - a.id);
-      if (ui.commands.length > MAX_COMMANDS) ui.commands.pop();
+    else ui.commands.unshift(e.data);
+    // Der Kern fasst fertige Einträge desselben Befehls zusammen; hier genauso.
+    if (e.data.duration_ms !== null) {
+      ui.commands = ui.commands.filter(
+        (c) => c.id === e.data.id || c.command !== e.data.command || c.duration_ms === null,
+      );
     }
+    // Ein wiederholter Befehl behält seinen Eintrag und rückt nach vorn; deshalb nach Startzeit ordnen.
+    ui.commands.sort((a, b) => b.started_ms - a.started_ms || b.id - a.id);
+    if (ui.commands.length > MAX_COMMANDS) ui.commands.pop();
+  } else if (e.type === 'notice') {
+    notify(e.data.text, e.data.problem ? 'err' : 'ok');
+  } else if (e.type === 'settings') {
+    void api.settings().then((s) => (ui.settings = s));
   } else {
     void resync();
   }
@@ -266,17 +320,48 @@ export async function checkLogin() {
   }
 }
 
+/** Meldet über `oc login --web` neu an; oc öffnet dafür selbst den Browser. */
+export async function login() {
+  ui.loggingIn = true;
+  const ok = await attempt(() => api.login(ui.context));
+  ui.loggingIn = false;
+  if (ok) await checkLogin();
+}
+
 export function selectProfile(id: string) {
   ui.selected = id;
   ui.view = 'workspace';
   ui.draft = null;
 }
 
-export const startProfile = (id: string) => api.startProfile(id);
+/** Startet ein Profil und meldet, was mit der Properties-Datei geschah. */
+export async function startProfile(id: string) {
+  const started = await api.startProfile(id);
+  if (started.warning) notify(started.warning, 'err');
+  else if (started.written) notify('Properties geschrieben');
+}
 export const stopProfile = (id: string) => api.stopProfile(id);
 
 export const toggleProfile = (profile: Profile) =>
-  profileRunning(profile) ? api.stopProfile(profile.id) : api.startProfile(profile.id);
+  profileRunning(profile) ? api.stopProfile(profile.id) : startProfile(profile.id);
+
+/** Der Properties-Block zum Kopieren; Platzhalter für Secrets füllt der Cluster. */
+export async function copyProperties(profile: Profile) {
+  if (!profile.needs_cluster) return copyText(profile.properties);
+  await attempt(async () => copyText((await api.properties(profile.id)).text));
+}
+
+export async function writeProperties(profile: Profile) {
+  if (await attempt(() => api.writeProperties(profile.id))) notify('Properties geschrieben');
+}
+
+/** Öffnet den Logs-Reiter für einen Pod, einen Workload oder alle Pods. */
+export function showLogs(scope: string, previous: string | null = null) {
+  ui.logScope = scope;
+  ui.logPrevious = previous;
+  ui.tab = 'logs';
+  ui.pod = null;
+}
 
 export const toggleForward = (profile: Profile, forward: Forward) =>
   forwardOn(profile.id, forward.id)
@@ -285,6 +370,7 @@ export const toggleForward = (profile: Profile, forward: Forward) =>
 
 /** Öffnet den Cluster-Browser auf einem bestimmten Namespace. */
 export function openNamespace(name: string) {
+  ui.pod = null;
   ui.namespace = name;
   ui.namespaceFor = ui.context;
   ui.draft = null;
@@ -310,7 +396,15 @@ export async function deleteProfile(id: string) {
 export const emptyForward = (): DraftForward => ({ id: null, target: '', remote_port: null, local_port: null, property: '' });
 
 export function newDraft(prefill: Partial<Draft> = {}) {
-  ui.draft = { id: null, name: '', context: ui.context, namespace: '', forwards: [emptyForward()], ...prefill };
+  ui.draft = {
+    id: null,
+    name: '',
+    context: ui.context,
+    namespace: '',
+    forwards: [emptyForward()],
+    properties_file: '',
+    ...prefill,
+  };
 }
 
 export function editProfile(profile: Profile, extra: DraftForward[] = []) {
@@ -320,6 +414,7 @@ export function editProfile(profile: Profile, extra: DraftForward[] = []) {
     context: profile.context,
     namespace: profile.namespace,
     forwards: [...profile.forwards.map((f) => ({ ...f })), ...extra],
+    properties_file: profile.properties_file,
   };
 }
 
@@ -330,6 +425,8 @@ export function duplicateProfile(profile: Profile) {
     context: profile.context,
     namespace: profile.namespace,
     forwards: profile.forwards.map((f) => ({ ...f, id: null })),
+    // Zwei Profile sollen nicht in dieselbe Datei schreiben.
+    properties_file: '',
   };
 }
 
@@ -377,6 +474,7 @@ export async function saveDraft(): Promise<void> {
     name: d.name,
     context: d.context,
     namespace: d.namespace.trim(),
+    properties_file: d.properties_file.trim(),
     forwards: rows.map((f) => ({
       id: f.id,
       target: f.target.trim(),

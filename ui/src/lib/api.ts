@@ -5,37 +5,50 @@
 
 import type {
   CommandRecord,
+  ConfigMapInfo,
   ContextInfo,
+  EventInfo,
   ForwardStatus,
+  LogLine,
+  LogMessage,
   NamespaceInfo,
+  PodDetail,
   PodInfo,
   Profile,
   ProfileInput,
   RouteInfo,
+  SecretInfo,
+  SecretValue,
   ServerEvent,
   ServiceInfo,
+  Settings,
+  Started,
+  WorkloadInfo,
 } from './types';
 
 const TOKEN_KEY = 'ocdeck-token';
+const SHELL_KEY = 'ocdeck-shell';
 let token = '';
+
+/** Läuft die Oberfläche in der Fenster-Hülle statt im Browser? Dann öffnen sich Links nicht von selbst. */
+export let inApp = false;
 
 export function initToken(): boolean {
   const match = location.hash.match(/t=([A-Za-z0-9]+)/);
-  if (match) {
-    token = match[1];
-    try {
+  try {
+    if (match) {
+      token = match[1];
       sessionStorage.setItem(TOKEN_KEY, token);
-    } catch {
-      // Ohne Speicher gilt das Token nur bis zum Neuladen.
-    }
-    history.replaceState(null, '', location.pathname);
-  } else {
-    try {
+      if (location.hash.includes('shell=app')) sessionStorage.setItem(SHELL_KEY, 'app');
+    } else {
       token = sessionStorage.getItem(TOKEN_KEY) ?? '';
-    } catch {
-      token = '';
     }
+    inApp = sessionStorage.getItem(SHELL_KEY) === 'app';
+  } catch {
+    // Ohne Speicher gilt das Token nur bis zum Neuladen.
+    token = match?.[1] ?? '';
   }
+  if (match) history.replaceState(null, '', location.pathname);
   return token !== '';
 }
 
@@ -65,68 +78,137 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
-const scope = (context: string, namespace?: string) =>
-  '?' + new URLSearchParams(namespace === undefined ? { context } : { context, namespace }).toString();
+const query = (params: Record<string, string>) => '?' + new URLSearchParams(params).toString();
+const scope = (context: string, namespace?: string) => query(namespace === undefined ? { context } : { context, namespace });
+
+export type WorkloadRef = { context: string; namespace: string; kind: WorkloadInfo['kind']; name: string };
 
 export const api = {
   contexts: () => call<{ contexts: ContextInfo[] }>('GET', '/contexts'),
   whoami: (context: string) => call<{ user: string }>('GET', '/whoami' + scope(context)),
+  login: (context: string) => call<{ ok: true }>('POST', '/login', { context }),
   namespaces: (context: string) =>
     call<{ namespaces: NamespaceInfo[]; openshift: boolean }>('GET', '/namespaces' + scope(context)),
   pods: (context: string, namespace: string) => call<{ pods: PodInfo[] }>('GET', '/pods' + scope(context, namespace)),
+  pod: (context: string, namespace: string, name: string) =>
+    call<{ pod: PodDetail; events: EventInfo[] }>('GET', '/pod' + query({ context, namespace, name })),
+  deletePod: (context: string, namespace: string, name: string) =>
+    call<{ ok: true }>('POST', '/pods/delete', { context, namespace, name }),
   services: (context: string, namespace: string) =>
     call<{ services: ServiceInfo[]; routes: RouteInfo[] }>('GET', '/services' + scope(context, namespace)),
+  workloads: (context: string, namespace: string) =>
+    call<{ workloads: WorkloadInfo[] }>('GET', '/workloads' + scope(context, namespace)),
+  restartWorkload: (w: WorkloadRef) => call<{ ok: true }>('POST', '/workloads/restart', w),
+  scaleWorkload: (w: WorkloadRef, replicas: number) => call<{ ok: true }>('POST', '/workloads/scale', { ...w, replicas }),
+  configmaps: (context: string, namespace: string) =>
+    call<{ configmaps: ConfigMapInfo[] }>('GET', '/configmaps' + scope(context, namespace)),
+  secrets: (context: string, namespace: string) =>
+    call<{ secrets: SecretInfo[] }>('GET', '/secrets' + scope(context, namespace)),
+  secret: (context: string, namespace: string, name: string, key: string) =>
+    call<SecretValue>('GET', '/secret' + query({ context, namespace, name, key })),
+  previousLogs: (context: string, namespace: string, name: string) =>
+    call<{ lines: LogLine[] }>('GET', '/logs/previous' + query({ context, namespace, name })),
+  settings: () => call<Settings>('GET', '/settings'),
+  saveSettings: (patch: Partial<Settings>) => call<Settings>('PUT', '/settings', patch),
   profiles: () => call<{ profiles: Profile[] }>('GET', '/profiles'),
   createProfile: (input: ProfileInput) => call<Profile>('POST', '/profiles', input),
   updateProfile: (id: string, input: ProfileInput) => call<Profile>('PUT', `/profiles/${id}`, input),
   deleteProfile: (id: string) => call<{ deleted: string }>('DELETE', `/profiles/${id}`),
-  startProfile: (id: string) => call<Profile>('POST', `/profiles/${id}/start`),
+  startProfile: (id: string) => call<Started>('POST', `/profiles/${id}/start`),
   stopProfile: (id: string) => call<Profile>('POST', `/profiles/${id}/stop`),
   startForward: (id: string, forward: string) =>
     call<{ forwards: ForwardStatus[] }>('POST', `/profiles/${id}/forwards/${forward}/start`),
   stopForward: (id: string, forward: string) =>
     call<{ forwards: ForwardStatus[] }>('POST', `/profiles/${id}/forwards/${forward}/stop`),
+  properties: (id: string) => call<{ text: string }>('GET', `/profiles/${id}/properties`),
+  writeProperties: (id: string) => call<{ path: string }>('POST', `/profiles/${id}/properties/write`),
   forwards: () => call<{ forwards: ForwardStatus[] }>('GET', '/forwards'),
   commands: () => call<{ commands: CommandRecord[] }>('GET', '/commands'),
+  openUrl: (url: string) => call<{ ok: true }>('POST', '/open', { url }),
 };
 
-/**
- * Hält die Ereignis-Verbindung offen und baut sie nach einem Abbruch neu auf.
- * `EventSource` kann keine eigenen Köpfe senden, deshalb wird der Strom von Hand gelesen.
- */
+/** Adresse des Terminals in einem Pod. Ein WebSocket kennt keine eigenen Köpfe, deshalb steht das Token hier. */
+export function shellUrl(context: string, namespace: string, name: string, container: string): string {
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${scheme}://${location.host}/api/shell` + query({ context, namespace, name, container, token });
+}
+
+/** Liest einen Ereignisstrom, bis er endet. `EventSource` kann keine eigenen Köpfe senden. */
+async function readStream(
+  path: string,
+  signal: AbortSignal | undefined,
+  onData: (data: string) => void,
+  onOpen?: () => void,
+) {
+  const res = await fetch('/api' + path, { headers: { 'x-ocdeck-token': token }, signal });
+  if (!res.ok || !res.body) throw new Error('keine Verbindung');
+  onOpen?.();
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buffer += value;
+    let end: number;
+    while ((end = buffer.indexOf('\n\n')) >= 0) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const data = block
+        .split('\n')
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trimStart())
+        .join('\n');
+      if (data) onData(data);
+    }
+  }
+}
+
+/** Hält die Ereignis-Verbindung offen und baut sie nach einem Abbruch neu auf. */
 export async function subscribe(onEvent: (e: ServerEvent) => void, onConnection: (connected: boolean) => void) {
   for (;;) {
     try {
-      const res = await fetch('/api/events', { headers: { 'x-ocdeck-token': token } });
-      if (!res.ok || !res.body) throw new Error('keine Verbindung');
-      onConnection(true);
-      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = '';
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += value;
-        let end: number;
-        while ((end = buffer.indexOf('\n\n')) >= 0) {
-          const block = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          const data = block
-            .split('\n')
-            .filter((l) => l.startsWith('data:'))
-            .map((l) => l.slice(5).trimStart())
-            .join('\n');
-          if (!data) continue;
+      await readStream(
+        '/events',
+        undefined,
+        (data) => {
           try {
             onEvent(JSON.parse(data) as ServerEvent);
           } catch {
             // Unlesbare Zeile überspringen.
           }
-        }
-      }
+        },
+        () => onConnection(true),
+      );
     } catch {
       // Gleich neu versuchen.
     }
     onConnection(false);
     await new Promise((r) => setTimeout(r, 2000));
   }
+}
+
+/**
+ * Liest die Logs mehrerer Pods mit. `since` knüpft an einen früheren Strom an (Sekunden zurück),
+ * sonst kommen die letzten Zeilen jedes Pods. Der Rückgabewert beendet das Mitlesen.
+ */
+export function followLogs(
+  context: string,
+  namespace: string,
+  pods: string[],
+  since: number | null,
+  onMessage: (m: LogMessage) => void,
+): () => void {
+  const stop = new AbortController();
+  const params: Record<string, string> = { context, namespace, pods: pods.join(',') };
+  if (since !== null) params.since = String(since);
+  readStream('/logs' + query(params), stop.signal, (data) => {
+    try {
+      onMessage(JSON.parse(data) as LogMessage);
+    } catch {
+      // Unlesbare Zeile überspringen.
+    }
+  }).catch(() => {
+    // Abgebrochen oder Verbindung weg; die Ansicht zeigt weiter, was schon da ist.
+  });
+  return () => stop.abort();
 }

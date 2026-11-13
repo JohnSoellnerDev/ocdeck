@@ -1,17 +1,25 @@
 [package]
 name = "ocdeck"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Lokale Oberfläche für oc: Namespaces, Pods und gespeicherte Port-Forward-Profile"
 publish = false
 
+# Die Fenster-Hülle (app/) braucht auf Linux zusätzliche Systembibliotheken und wird nur auf Wunsch gebaut:
+#   cargo build --release -p ocdeck-app
+[workspace]
+members = ["app"]
+default-members = ["."]
+
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 futures-util = "0.3"
 mime_guess = "2"
 open = "5"
+pty-process = { version = "0.5", features = ["async"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,6 +27,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "ne
 tokio-stream = { version = "0.1", features = ["sync"] }
 uuid = { version = "1", features = ["v4"] }
 
+# Für die Fenster-Hülle gilt dasselbe Release-Profil, weil Profile nur an der Wurzel stehen dürfen.
 [profile.release]
 opt-level = "s"
 lto = "thin"

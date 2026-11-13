@@ -5,10 +5,14 @@
   import Icon from './lib/Icon.svelte';
   import Palette from './lib/Palette.svelte';
   import ProfileEditor from './lib/ProfileEditor.svelte';
+  import SettingsMenu from './lib/SettingsMenu.svelte';
+  import Terminal from './lib/Terminal.svelte';
   import Workspace from './lib/Workspace.svelte';
   import {
     activeCount,
     checkLogin,
+    isProtected,
+    login as signIn,
     newDraft,
     profileRunning,
     profileTone,
@@ -50,6 +54,7 @@
       <div class="brand">
         <span class="logo"></span>ocdeck
         <span class="sp"></span>
+        <SettingsMenu />
         <button class="icon" aria-label="Suchen" title="Suchen (⌘K)" onclick={() => (ui.palette = true)}>
           <Icon name="search" />
         </button>
@@ -69,12 +74,17 @@
               <option value={c.name}>{c.name}</option>
             {/each}
           </select>
+          {#if isProtected(ui.context)}<span class="lock" title="Schreibgeschützt"><Icon name="lock" size={13} /></span>{/if}
           <Icon name="chevron" size={14} />
         </label>
         {#if ui.loginProblem}
           <div class="note">
             <span class="err">{ui.loginProblem.title}</span>
-            {#if ui.loginProblem.kind === 'unauthorized'}<code>oc login --web</code>{/if}
+            {#if ui.loginProblem.kind === 'unauthorized'}
+              <button class="btn sm pri" disabled={ui.loggingIn} onclick={() => void signIn()}>
+                {ui.loggingIn ? 'Warte auf den Browser …' : 'Anmelden'}
+              </button>
+            {/if}
             <button class="lnk" disabled={ui.loginChecking} onclick={() => void checkLogin()}>
               <Icon name="refresh" size={13} />Erneut prüfen
             </button>
@@ -142,6 +152,7 @@
   </div>
 
   {#if ui.palette}<Palette />{/if}
+  {#if ui.shell}<Terminal />{/if}
 {/if}
 
 {#if ui.toast}

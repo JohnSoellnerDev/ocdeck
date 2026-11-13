@@ -1,0 +1,380 @@
+// Prüft den Kern ohne Browser: die lokale Schnittstelle und die Befehlszeile gegen den Übungs-Cluster.
+//
+// Aufruf:  node tests/api.cjs            (nach dev/cluster-up.sh und einem Build)
+
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const OC = path.join(ROOT, '.dev/bin/oc');
+const KUBECONFIG = path.join(ROOT, '.dev/kubeconfig');
+const BIN = process.env.OCDECK_BIN || path.join(ROOT, 'target/debug/ocdeck');
+const PORT = 4797;
+const TOKEN = 'apitoken' + Date.now();
+const CONTEXT = 'kind-ocdeck-dev';
+const NS = 'payments-dev';
+const API_PORT = 18181;
+const REDIS_PORT = 16479;
+const LEDGER_PORT = 18182;
+
+const results = [];
+function check(name, ok, extra = '') {
+  results.push({ name, ok: !!ok });
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra ? '  (' + String(extra).slice(0, 200) + ')' : ''}`);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, timeoutMs, stepMs = 300) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) return null;
+    await sleep(stepMs);
+  }
+}
+
+const base = `http://127.0.0.1:${PORT}/api`;
+async function api(method, route, body) {
+  const res = await fetch(base + route, {
+    method,
+    headers: { 'x-ocdeck-token': TOKEN, ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+const get = (route) => api('GET', route);
+const scope = (extra = {}) => '?' + new URLSearchParams({ context: CONTEXT, namespace: NS, ...extra });
+
+function httpGet(port) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/', timeout: 3000 }, (res) => {
+      let body = '';
+      res.on('data', (d) => (body += d));
+      res.on('end', () => resolve(body.trim()));
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => req.destroy());
+  });
+}
+const portOpen = (port) =>
+  new Promise((resolve) => {
+    const s = net.connect({ host: '127.0.0.1', port });
+    s.on('connect', () => (s.destroy(), resolve(true)));
+    s.on('error', () => resolve(false));
+  });
+
+const oc = (...args) => execFileSync(OC, args, { env: { ...process.env, KUBECONFIG }, encoding: 'utf8' });
+const count = (pattern) => {
+  const r = spawnSync('pgrep', ['-fc', pattern], { encoding: 'utf8' });
+  return Number((r.stdout || '0').trim());
+};
+const podsOf = (app) =>
+  oc('get', 'pods', '-n', NS, '-l', `app=${app}`, '-o', 'jsonpath={.items[*].metadata.name}').trim().split(/\s+/).filter(Boolean);
+
+function startServer(configDir, extraEnv = {}, extraArgs = []) {
+  const child = spawn(BIN, ['--no-open', '--port', String(PORT), '--oc', OC, '--config-dir', configDir, ...extraArgs], {
+    env: { ...process.env, KUBECONFIG, OCDECK_TOKEN: TOKEN, ...extraEnv },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.log = '';
+  child.stdout.on('data', (d) => (child.log += d));
+  child.stderr.on('data', (d) => (child.log += d));
+  return child;
+}
+async function stopServer(child, signal = 'SIGTERM') {
+  if (child.exitCode !== null) return;
+  child.kill(signal);
+  await until(() => child.exitCode !== null, 6000, 100);
+  if (child.exitCode === null) child.kill('SIGKILL');
+}
+const cli = (configDir, args, port = PORT) =>
+  spawnSync(BIN, ['--port', String(port), '--oc', OC, '--config-dir', configDir, ...args], {
+    env: { ...process.env, KUBECONFIG, OCDECK_TOKEN: TOKEN },
+    encoding: 'utf8',
+    timeout: 90000,
+  });
+
+const forwardsOf = async (profileId) => (await get('/forwards')).body.forwards.filter((f) => f.profile_id === profileId);
+const allActive = (profile) => async () => {
+  const f = await forwardsOf(profile.id);
+  return f.length === profile.forwards.length && f.every((x) => x.state === 'active') ? f : null;
+};
+
+(async () => {
+  try {
+    execFileSync('pkill', ['-f', '[o]c .*port-forward --namespace=payments-']);
+  } catch {
+    // Nichts zu beenden.
+  }
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ocdeck-api-'));
+  const configDir = path.join(work, 'config');
+  const notifyLog = path.join(work, 'notify.log');
+  const notifyCmd = path.join(work, 'notify.sh');
+  fs.writeFileSync(notifyCmd, `#!/bin/sh\nprintf '%s | %s\\n' "$1" "$2" >> "${notifyLog}"\n`, { mode: 0o755 });
+  const notices = () => (fs.existsSync(notifyLog) ? fs.readFileSync(notifyLog, 'utf8') : '');
+  const env = { OCDECK_NOTIFY_CMD: notifyCmd, OCDECK_ALERT_SECS: '2', OCDECK_WATCH_SECS: '3' };
+  let server = startServer(configDir, env);
+  let daemonDir = null;
+
+  try {
+    // Ausgangslage: alle Dienste vollständig bereit, sonst messen die Prüfungen den Zustand des vorigen Laufs.
+    for (const target of ['deploy/payment-api', 'deploy/ledger-service', 'sts/redis']) {
+      oc('rollout', 'status', target, '-n', NS, '--timeout=180s');
+    }
+    await until(() => podsOf('payment-api').length === 2 && podsOf('ledger-service').length === 1, 60000, 500);
+    await until(() => server.log.includes('ocdeck läuft'), 5000, 50);
+
+    // --- Pod-Details, Workloads, Konfiguration ---
+    const crashPod = podsOf('notification-worker')[0];
+    const detail = (await get('/pod' + scope({ name: crashPod }))).body;
+    const worker = detail.pod.containers.find((c) => c.name === 'worker');
+    check('Pod-Details nennen, wie der letzte Lauf endete', worker?.last?.exit_code === 1 && worker.last.reason === 'Error', JSON.stringify(worker?.last));
+    check('Pod-Details bringen die Ereignisse mit', detail.events.some((e) => e.warning && /back-?off/i.test(e.reason)), detail.events.length + ' Ereignisse');
+
+    const workloads = (await get('/workloads' + scope())).body.workloads;
+    const api1 = workloads.find((w) => w.name === 'payment-api');
+    check('Workloads mit Anzahl und Art', api1?.kind === 'deploy' && api1.replicas === 2 && workloads.some((w) => w.kind === 'sts' && w.name === 'redis'));
+
+    const cms = (await get('/configmaps' + scope())).body.configmaps;
+    check('ConfigMaps ohne Cluster-Interna', cms.some((c) => c.name === 'payment-api-config' && c.data.LOG_LEVEL === 'DEBUG') && !cms.some((c) => c.name === 'kube-root-ca.crt'));
+    const secretsRes = await fetch(base + '/secrets' + scope(), { headers: { 'x-ocdeck-token': TOKEN } });
+    const secretsText = await secretsRes.text();
+    const secrets = JSON.parse(secretsText).secrets;
+    check('Secrets zeigen Schlüssel, aber keine Werte', secrets.some((s) => s.name === 'postgres-credentials' && s.keys.join() === 'password,username') && !/uebungs|dWVidW5ncy/.test(secretsText));
+    const revealed = (await get('/secret' + scope({ name: 'postgres-credentials', key: 'password' }))).body;
+    check('Ein Secret-Wert wird einzeln aufgedeckt', revealed.text === 'uebungs-passwort');
+    check('Ungültige Namen werden abgewiesen', (await get('/pod' + scope({ name: '--all' }))).status === 400);
+
+    // --- Logs ---
+    // Kurz nach einem Neustart des Containers liefert der Cluster die alten Logs manchmal erst beim zweiten Versuch.
+    let prev = { lines: [] };
+    const prevOk = await until(async () => {
+      prev = (await get('/logs/previous' + scope({ name: crashPod }))).body;
+      return (prev.lines || []).some((l) => l.text.includes('SMTP_HOST') && l.container === 'worker');
+    }, 15000, 1000);
+    check('Logs des vorherigen Containers', !!prevOk, JSON.stringify(prev).slice(0, 160));
+    const apiPods = podsOf('payment-api');
+    const abort = new AbortController();
+    const stream = await fetch(base + '/logs' + scope({ pods: apiPods.join(','), tail: '5' }), { headers: { 'x-ocdeck-token': TOKEN }, signal: abort.signal });
+    const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+    let streamed = '';
+    const seenPods = new Set();
+    await until(async () => {
+      const { value } = await reader.read();
+      streamed += value || '';
+      for (const m of streamed.matchAll(/"pod":"([^"]+)"/g)) seenPods.add(m[1]);
+      return seenPods.size >= 2;
+    }, 15000, 10);
+    check('Live-Logs mehrerer Pods in einem Strom', seenPods.size >= 2 && /server is listening/.test(streamed), [...seenPods].join(', '));
+    check('Dabei läuft je Pod ein oc logs', count('[o]c .*logs --namespace=payments-dev') === 2, count('[o]c .*logs --namespace=payments-dev'));
+    abort.abort();
+    await reader.cancel().catch(() => {});
+    check('Schließen des Stroms beendet die Prozesse', !!(await until(() => count('[o]c .*logs --namespace=payments-dev') === 0, 5000)));
+
+    // --- Profil mit Secrets und Properties-Datei ---
+    const propsFile = path.join(work, 'application-local.properties');
+    const input = {
+      name: 'SIT payments',
+      context: CONTEXT,
+      namespace: NS,
+      properties_file: propsFile,
+      forwards: [
+        { target: 'svc/payment-api', remote_port: 8080, local_port: API_PORT, property: 'payment.api.base-url=http://localhost:{port}' },
+        { target: 'svc/redis', remote_port: 6379, local_port: REDIS_PORT, property: 'db.password={secret:postgres-credentials/password}' },
+        { target: 'deploy/ledger-service', remote_port: 8080, local_port: LEDGER_PORT, property: 'log.level={configmap:payment-api-config/LOG_LEVEL}' },
+      ],
+    };
+    const bad = await api('POST', '/profiles', { ...input, forwards: [{ ...input.forwards[0], property: 'x={secret:kaputt}' }] });
+    check('Falsch geschriebener Platzhalter wird beim Speichern abgelehnt', bad.status === 400 && /Platzhalter/.test(bad.body.error.message));
+    const profile = (await api('POST', '/profiles', input)).body;
+    check('Vorschau lässt Secrets als Platzhalter stehen', profile.needs_cluster === true && profile.properties.includes('{secret:postgres-credentials/password}') && profile.properties.includes(`localhost:${API_PORT}`));
+    const resolved = (await get(`/profiles/${profile.id}/properties`)).body.text;
+    const expected = `payment.api.base-url=http://localhost:${API_PORT}\ndb.password=uebungs-passwort\nlog.level=DEBUG`;
+    check('Platzhalter werden aus Secret und ConfigMap gefüllt', resolved === expected, resolved);
+
+    const started = (await api('POST', `/profiles/${profile.id}/start`)).body;
+    const written = fs.existsSync(propsFile) ? fs.readFileSync(propsFile, 'utf8') : '';
+    check('Start schreibt die Properties-Datei', started.written === propsFile && written.startsWith('# ocdeck:') && written.endsWith(expected + '\n'), started.warning || written.slice(0, 60));
+    check('Datei mit Secret ist nur für den Nutzer lesbar', (fs.statSync(propsFile).mode & 0o777) === 0o600, (fs.statSync(propsFile).mode & 0o777).toString(8));
+
+    // --- Forwards hängen an einem ausgesuchten Pod ---
+    let fwd = await until(allActive(profile), 30000);
+    check('Alle drei Forwards werden aktiv', !!fwd);
+    const apiFwd = () => forwardsOf(profile.id).then((f) => f.find((x) => x.forward_id === profile.forwards[0].id));
+    const firstPod = (await apiFwd()).pod;
+    check('Der Forward nennt seinen Pod', apiPods.includes(firstPod), firstPod);
+    check('Auch ein Deployment als Ziel wird aufgelöst', /^ledger-service-/.test(fwd.find((x) => x.forward_id === profile.forwards[2].id).pod || ''));
+    check('HTTP kommt an', (await httpGet(API_PORT)) === 'payment-api in payments-dev' && (await httpGet(LEDGER_PORT)) === 'ledger-service in payments-dev');
+    const cmds = (await get('/commands')).body.commands;
+    check('Befehlsprotokoll zeigt den Pod-Forward', cmds.some((c) => c.command.includes(`port-forward --namespace=${NS} pod/${firstPod} ${API_PORT}:8080`)));
+
+    // --- Pod-Neustart wird ohne Zugriff bemerkt ---
+    const del = await api('POST', '/pods/delete', { context: CONTEXT, namespace: NS, name: firstPod });
+    check('Pod löschen über die Schnittstelle', del.status === 200);
+    const t0 = Date.now();
+    const moved = await until(async () => {
+      const f = await apiFwd();
+      return f.state === 'active' && f.pod && f.pod !== firstPod ? f : null;
+    }, 30000, 150);
+    check('Forward wechselt von selbst auf einen anderen Pod', !!moved && moved.restarts >= 1, moved ? `${moved.pod} nach ${Date.now() - t0} ms` : 'kein Wechsel');
+    check('Die erste Verbindung danach gelingt', (await httpGet(API_PORT)) === 'payment-api in payments-dev');
+
+    // --- Fremde Datei wird nicht überschrieben ---
+    const foreign = path.join(work, 'application.properties');
+    fs.writeFileSync(foreign, 'spring.application.name=payments\n');
+    await api('PUT', `/profiles/${profile.id}`, { ...input, properties_file: foreign, forwards: profile.forwards });
+    const refused = await api('POST', `/profiles/${profile.id}/properties/write`);
+    check('Eine fremde Datei wird nicht überschrieben', refused.status === 400 && /stammt nicht von ocdeck/.test(refused.body.error.message) && fs.readFileSync(foreign, 'utf8') === 'spring.application.name=payments\n');
+    await api('PUT', `/profiles/${profile.id}`, { ...input, forwards: profile.forwards });
+    await until(allActive(profile), 30000);
+
+    // --- Befehlszeile gegen das laufende ocdeck ---
+    const st = cli(configDir, ['status']);
+    check('ocdeck status listet Profile und Zustände', st.status === 0 && /SIT payments/.test(st.stdout) && /svc\/payment-api:8080 -> localhost:18181\s+aktiv/.test(st.stdout), st.stdout + st.stderr);
+    const dn = cli(configDir, ['down', 'sit PAYMENTS']);
+    check('ocdeck down stoppt (Name ohne Rücksicht auf Großschreibung)', dn.status === 0 && !(await portOpen(API_PORT)), dn.stdout + dn.stderr);
+    fs.rmSync(propsFile);
+    const upRes = cli(configDir, ['up', 'SIT payments']);
+    check('ocdeck up wartet, bis alles steht', upRes.status === 0 && (upRes.stdout.match(/aktiv/g) || []).length === 3 && upRes.stdout.includes(`Properties: ${propsFile}`), upRes.stdout + upRes.stderr);
+    check('Danach sind die Dienste sofort erreichbar', (await httpGet(API_PORT)) === 'payment-api in payments-dev' && fs.existsSync(propsFile));
+    const unknown = cli(configDir, ['up', 'gibt es nicht']);
+    check('Unbekanntes Profil: Fehler mit den vorhandenen Namen', unknown.status === 1 && /Vorhanden: SIT payments/.test(unknown.stderr), unknown.stderr);
+    const twice = cli(configDir, ['--no-open']);
+    check('Zweiter Start erkennt das laufende ocdeck', twice.status === 0 && /läuft schon/.test(twice.stdout), twice.stdout + twice.stderr);
+
+    // --- Fortsetzen nach einem Neustart ---
+    await api('POST', `/profiles/${profile.id}/forwards/${profile.forwards[1].id}/stop`);
+    await stopServer(server);
+    check('Beenden nimmt die Forwards mit', count('[o]c .*port-forward --namespace=payments-') === 0 && !fs.existsSync(path.join(configDir, 'runtime.json')));
+    server = startServer(configDir, env);
+    const resumed = await until(async () => {
+      const f = await forwardsOf(profile.id).catch(() => []);
+      const on = f.filter((x) => x.state === 'active').map((x) => x.forward_id).sort();
+      return on.join() === [profile.forwards[0].id, profile.forwards[2].id].sort().join() ? f : null;
+    }, 30000);
+    check('Nach dem Neustart laufen genau die Forwards, die vorher an waren', !!resumed && !(await portOpen(REDIS_PORT)) && (await httpGet(API_PORT)) === 'payment-api in payments-dev');
+    await api('PUT', '/settings', { restore: false });
+    await stopServer(server);
+    server = startServer(configDir, env);
+    await until(() => get('/session').then((r) => r.status === 200, () => false), 5000, 100);
+    await sleep(1500);
+    check('Ohne „Fortsetzen“ bleibt nach dem Neustart alles aus', (await forwardsOf(profile.id)).every((f) => f.state === 'stopped') && !(await portOpen(API_PORT)));
+    await api('PUT', '/settings', { restore: true });
+
+    // --- Benachrichtigungen ---
+    await api('POST', `/profiles/${profile.id}/forwards/${profile.forwards[2].id}/start`);
+    await until(async () => (await forwardsOf(profile.id)).some((f) => f.forward_id === profile.forwards[2].id && f.state === 'active'), 20000);
+    const scaled = await api('POST', '/workloads/scale', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service', replicas: 0 });
+    check('Skalieren über die Schnittstelle', scaled.status === 200);
+    const alerted = await until(() => /SIT payments: deploy\/ledger-service ist unterbrochen/.test(notices()), 30000);
+    check('Dauerhaft unterbrochener Forward wird gemeldet', !!alerted, notices().trim().split('\n').pop());
+    await api('POST', '/workloads/scale', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service', replicas: 1 });
+    const back = await until(async () => (await httpGet(LEDGER_PORT)) === 'ledger-service in payments-dev', 60000, 500);
+    check('Kommt der Pod zurück, steht der Forward wieder', !!back);
+    check('Ein kurzer Pod-Wechsel wurde vorhin nicht gemeldet', !/payment-api ist unterbrochen/.test(notices()));
+
+    await api('PUT', '/settings', { favorites: [{ context: CONTEXT, namespace: NS }] });
+    const crashed = await until(() => /payments-dev: notification-worker stürzt wiederholt ab/.test(notices()), 20000);
+    check('Abstürzender Pod in einem Favoriten wird gemeldet', !!crashed, notices().trim().split('\n').pop());
+    const linesBefore = notices().split('\n').length;
+    await sleep(7000);
+    check('Derselbe Absturz wird nicht ständig wiederholt', notices().split('\n').length === linesBefore);
+
+    // --- Schreibschutz ---
+    await api('PUT', '/settings', { protected_contexts: [CONTEXT] });
+    const blockedDelete = await api('POST', '/pods/delete', { context: CONTEXT, namespace: NS, name: podsOf('redis')[0] });
+    const blockedScale = await api('POST', '/workloads/scale', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service', replicas: 3 });
+    const blockedRestart = await api('POST', '/workloads/restart', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service' });
+    check('Schreibschutz blockt Löschen, Skalieren und Neustart', [blockedDelete, blockedScale, blockedRestart].every((r) => r.status === 403 && r.body.error.kind === 'protected'));
+    const wsUrl = (extra) => `ws://127.0.0.1:${PORT}/api/shell` + scope({ name: podsOf('redis')[0], ...extra });
+    const wsResult = (url) =>
+      new Promise((resolve) => {
+        const ws = new WebSocket(url);
+        ws.onopen = () => (ws.close(), resolve('offen'));
+        ws.onerror = () => resolve('abgewiesen');
+      });
+    check('Schreibschutz blockt auch das Terminal', (await wsResult(wsUrl({ token: TOKEN }))) === 'abgewiesen');
+    check('Lesen bleibt im Schreibschutz möglich', (await get('/pods' + scope())).status === 200);
+    await api('PUT', '/settings', { protected_contexts: [] });
+
+    // --- Neustart eines Deployments ---
+    const before = podsOf('ledger-service').join();
+    const restarted = await api('POST', '/workloads/restart', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service' });
+    const replaced = await until(() => podsOf('ledger-service').join() !== before, 30000, 500);
+    check('Neustart eines Deployments tauscht die Pods', restarted.status === 200 && !!replaced);
+
+    // --- Terminal ---
+    check('Terminal ohne Token wird abgewiesen', (await wsResult(wsUrl({ token: 'falsch' }))) === 'abgewiesen');
+    const shellOut = await new Promise((resolve) => {
+      const ws = new WebSocket(wsUrl({ token: TOKEN }));
+      ws.binaryType = 'arraybuffer';
+      let out = '';
+      const done = (v) => (ws.close(), resolve(v));
+      const timer = setTimeout(() => done(out), 15000);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ t: 'r', c: 100, r: 30 }));
+        // Die Rechnung steht nur im Ergebnis, nicht im Echo der Eingabe.
+        setTimeout(() => ws.send(JSON.stringify({ t: 'i', d: 'echo ocdeck-$((6*7)); stty size\r' })), 800);
+      };
+      ws.onmessage = (e) => {
+        out += typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString('utf8');
+        if (/ocdeck-42/.test(out) && /30 100/.test(out)) (clearTimeout(timer), done(out));
+      };
+      ws.onerror = () => (clearTimeout(timer), resolve('Fehler: ' + out));
+    });
+    check('Terminal im Pod führt Befehle aus und kennt die Fenstergröße', /ocdeck-42/.test(shellOut) && /30 100/.test(shellOut), shellOut.replace(/\s+/g, ' ').slice(-120));
+    check('Schließen des Terminals beendet oc exec', !!(await until(() => count('[o]c .*exec --stdin --tty') === 0, 5000)));
+
+    // --- Protokoll bleibt kompakt ---
+    for (let i = 0; i < 4; i++) await get('/pods' + scope());
+    const log = (await get('/commands')).body.commands;
+    // Eine gerade laufende Abfrage (die Hintergrundprüfung der Favoriten) hat kurzzeitig ihren eigenen Eintrag.
+    const podGets = log.filter((c) => c.command.endsWith(`get pods --namespace=${NS} -o json`) && c.duration_ms !== null);
+    check('Wiederholte Abfragen stehen nur einmal im Protokoll', podGets.length === 1 && podGets[0].runs >= 4, `${podGets.length} Einträge, ${podGets[0]?.runs}×`);
+
+    // --- Anmelden: oc login --web wird mit der Adresse des Clusters aufgerufen ---
+    await stopServer(server);
+    const fakeLog = path.join(work, 'login-args.log');
+    const fakeOc = path.join(work, 'oc-wrapper.sh');
+    fs.writeFileSync(fakeOc, `#!/bin/sh\ncase "$*" in *"login --web"*) echo "$*" > "${fakeLog}"; exit 0;; esac\nexec "${OC}" "$@"\n`, { mode: 0o755 });
+    server = spawn(BIN, ['--no-open', '--port', String(PORT), '--oc', fakeOc, '--config-dir', configDir], { env: { ...process.env, KUBECONFIG, OCDECK_TOKEN: TOKEN, ...env }, stdio: 'ignore' });
+    await until(() => get('/session').then((r) => r.status === 200, () => false), 5000, 100);
+    const loginRes = await api('POST', '/login', { context: CONTEXT });
+    const loginArgs = fs.existsSync(fakeLog) ? fs.readFileSync(fakeLog, 'utf8').trim() : '';
+    check('Anmelden ruft oc login --web für den Cluster auf', loginRes.status === 200 && /^login --web --server=https:\/\/127\.0\.0\.1:\d+$/.test(loginArgs), loginArgs);
+    await api('POST', `/profiles/${profile.id}/stop`);
+    await stopServer(server);
+
+    // --- ocdeck up startet bei Bedarf selbst ein ocdeck im Hintergrund ---
+    daemonDir = path.join(work, 'daemon');
+    fs.mkdirSync(daemonDir);
+    fs.copyFileSync(path.join(configDir, 'profiles.json'), path.join(daemonDir, 'profiles.json'));
+    const DPORT = PORT + 1;
+    const dUp = cli(daemonDir, ['up', 'SIT payments'], DPORT);
+    check('ocdeck up ohne laufendes ocdeck startet eines im Hintergrund', dUp.status === 0 && (await httpGet(API_PORT)) === 'payment-api in payments-dev', dUp.stdout + dUp.stderr);
+    const dStatus = cli(daemonDir, ['status'], DPORT);
+    check('Das Hintergrund-ocdeck bleibt nach dem Aufruf bestehen', /localhost:18181\s+aktiv/.test(dStatus.stdout), dStatus.stdout);
+    const dQuit = cli(daemonDir, ['quit'], DPORT);
+    await sleep(500);
+    check('ocdeck quit beendet es samt Forwards', dQuit.status === 0 && !(await portOpen(API_PORT)) && count('[o]c .*port-forward --namespace=payments-') === 0, dQuit.stdout + dQuit.stderr);
+    daemonDir = null;
+  } catch (e) {
+    check('Ablauf ohne Abbruch', false, e.stack.split('\n').slice(0, 3).join(' | '));
+  } finally {
+    await stopServer(server);
+    if (daemonDir) cli(daemonDir, ['quit'], PORT + 1);
+    try {
+      oc('scale', 'deploy/ledger-service', '-n', NS, '--replicas=1');
+    } catch {
+      // Der Cluster ist dann ohnehin nicht erreichbar.
+    }
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length} von ${results.length} Prüfungen bestanden.`);
+  process.exit(failed.length ? 1 : 0);
+})();

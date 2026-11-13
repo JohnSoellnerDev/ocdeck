@@ -119,3 +119,27 @@ metadata: {name: payment-api, namespace: payments-test}
 spec:
   selector: {app: payment-api}
   ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+# Konfiguration zum Ansehen und Vergleichen: dev und test unterscheiden sich absichtlich.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: payment-api-config, namespace: payments-dev}
+data:
+  LOG_LEVEL: DEBUG
+  LEDGER_URL: http://ledger-service:8080
+  FEATURE_INSTANT_PAYMENTS: "true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: payment-api-config, namespace: payments-test}
+data:
+  LOG_LEVEL: INFO
+  LEDGER_URL: http://ledger-service:8080
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: postgres-credentials, namespace: payments-dev}
+type: Opaque
+stringData:
+  username: payments_app
+  password: uebungs-passwort

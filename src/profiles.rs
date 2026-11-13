@@ -19,7 +19,8 @@ pub struct Forward {
     pub target: String,
     pub remote_port: u16,
     pub local_port: u16,
-    /// Zeile für die application.properties; `{port}` wird durch den lokalen Port ersetzt.
+    /// Zeile für die application.properties. `{port}` wird durch den lokalen Port ersetzt,
+    /// `{secret:name/schlüssel}` und `{configmap:name/schlüssel}` durch Werte aus dem Namespace.
     #[serde(default)]
     pub property: String,
 }
@@ -31,6 +32,9 @@ pub struct Profile {
     pub context: String,
     pub namespace: String,
     pub forwards: Vec<Forward>,
+    /// Datei, in die der Properties-Block beim Start geschrieben wird (leer = keine).
+    #[serde(default)]
+    pub properties_file: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +55,8 @@ pub struct ProfileInput {
     pub namespace: String,
     #[serde(default)]
     pub forwards: Vec<ForwardInput>,
+    #[serde(default)]
+    pub properties_file: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -69,6 +75,11 @@ fn is_dns_name(s: &str, allow_dots: bool) -> bool {
         && s.starts_with(edge)
         && s.ends_with(edge)
         && s.chars().all(|c| edge(c) || c == '-' || (allow_dots && c == '.'))
+}
+
+/// Name eines Pods, Service, Secrets usw.
+pub fn valid_resource_name(s: &str) -> bool {
+    is_dns_name(s, true)
 }
 
 pub fn valid_namespace(s: &str) -> bool {
@@ -93,7 +104,8 @@ impl Forward {
 }
 
 impl Profile {
-    /// Block zum Einfügen in die application.properties.
+    /// Block für die application.properties mit eingesetzten Ports.
+    /// Platzhalter für Secrets und ConfigMaps bleiben stehen; `props::resolve` füllt sie.
     pub fn properties(&self) -> String {
         self.forwards.iter().filter_map(Forward::rendered_property).collect::<Vec<_>>().join("\n")
     }
@@ -128,6 +140,7 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, String> {
         if f.property.contains('\n') {
             return Err(format!("{target}: Die Property muss in einer Zeile stehen."));
         }
+        crate::props::lookups(&f.property)?;
         forwards.push(Forward {
             id: f.id.filter(|i| !i.is_empty()).unwrap_or_else(new_id),
             target,
@@ -136,7 +149,14 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, String> {
             property: f.property.trim().to_string(),
         });
     }
-    Ok(Profile { id, name, context: input.context, namespace: input.namespace, forwards })
+    let properties_file = input.properties_file.trim().to_string();
+    if !properties_file.is_empty() {
+        if properties_file.chars().count() > 1024 || properties_file.chars().any(char::is_control) {
+            return Err("Der Pfad der Properties-Datei ist ungültig.".into());
+        }
+        crate::props::expand_path(&properties_file)?;
+    }
+    Ok(Profile { id, name, context: input.context, namespace: input.namespace, forwards, properties_file })
 }
 
 fn new_id() -> String {
@@ -225,7 +245,13 @@ mod tests {
     use super::*;
 
     fn input(forwards: Vec<ForwardInput>) -> ProfileInput {
-        ProfileInput { name: " SIT payments ".into(), context: "dev".into(), namespace: "payments-dev".into(), forwards }
+        ProfileInput {
+            name: " SIT payments ".into(),
+            context: "dev".into(),
+            namespace: "payments-dev".into(),
+            forwards,
+            properties_file: String::new(),
+        }
     }
 
     fn fw(target: &str, remote: u16, local: u16, property: &str) -> ForwardInput {
@@ -283,6 +309,10 @@ mod tests {
         assert!(build("p".into(), input(vec![fw("svc/a", 80, 0, "")])).is_err());
         let dup = build("p".into(), input(vec![fw("svc/a", 80, 8080, ""), fw("svc/b", 80, 8080, "")]));
         assert!(dup.unwrap_err().contains("8080"));
+        assert!(build("p".into(), input(vec![fw("svc/a", 80, 8080, "pw={secret:kaputt}")])).is_err());
+        assert!(build("p".into(), ProfileInput { properties_file: "relativ.properties".into(), ..input(vec![]) }).is_err());
+        let with_file = build("p".into(), ProfileInput { properties_file: " ~/x/app.properties ".into(), ..input(vec![]) });
+        assert_eq!(with_file.unwrap().properties_file, "~/x/app.properties");
     }
 
     #[test]

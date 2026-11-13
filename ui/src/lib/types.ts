@@ -24,6 +24,44 @@ export type PodInfo = {
   workload: string | null;
 };
 
+export type Termination = { reason: string; exit_code: number | null; finished: string | null; message: string | null };
+
+export type ContainerDetail = {
+  name: string;
+  image: string;
+  init: boolean;
+  ready: boolean;
+  restarts: number;
+  state: string;
+  last: Termination | null;
+};
+
+export type PodDetail = {
+  name: string;
+  status: string;
+  severity: Severity;
+  ready: string;
+  restarts: number;
+  created: string | null;
+  node: string | null;
+  workload: string | null;
+  containers: ContainerDetail[];
+};
+
+export type EventInfo = { warning: boolean; reason: string; message: string; count: number; time: string | null };
+
+export type WorkloadInfo = { kind: 'deploy' | 'sts' | 'dc'; name: string; replicas: number; ready: number; images: string[] };
+
+export type ConfigMapInfo = { name: string; data: Record<string, string> };
+export type SecretInfo = { name: string; kind: string; keys: string[] };
+export type SecretValue = { text: string | null; bytes: number };
+
+export type LogLine = { pod: string; container: string; time: string | null; text: string };
+export type LogMessage = ({ type: 'line' } & LogLine) | { type: 'end'; pod: string; error: string | null };
+
+export type Favorite = { context: string; namespace: string };
+export type Settings = { protected_contexts: string[]; favorites: Favorite[]; notifications: boolean; restore: boolean };
+
 export type ServicePort = { name: string | null; port: number; target_port: string; protocol: string };
 export type ServiceInfo = { name: string; kind: string; ports: ServicePort[] };
 export type RouteInfo = { name: string; url: string; service: string | null };
@@ -36,12 +74,25 @@ export type Profile = {
   context: string;
   namespace: string;
   forwards: Forward[];
-  /** Fertiger Block für die application.properties. */
+  /** Block für die application.properties; Platzhalter für Secrets stehen noch darin. */
   properties: string;
+  /** Datei, in die der Block beim Start geschrieben wird (leer = keine). */
+  properties_file: string;
+  /** Enthält der Block Platzhalter, die erst der Cluster füllt? */
+  needs_cluster: boolean;
 };
 
+/** Antwort auf das Starten eines Profils. */
+export type Started = Profile & { written?: string; warning?: string };
+
 export type ForwardInput = Omit<Forward, 'id'> & { id?: string | null };
-export type ProfileInput = { name: string; context: string; namespace: string; forwards: ForwardInput[] };
+export type ProfileInput = {
+  name: string;
+  context: string;
+  namespace: string;
+  forwards: ForwardInput[];
+  properties_file: string;
+};
 
 export type FwState = 'stopped' | 'starting' | 'active' | 'reconnecting' | 'port_busy' | 'failed';
 
@@ -50,6 +101,8 @@ export type ForwardStatus = {
   forward_id: string;
   state: FwState;
   detail: string | null;
+  /** Der Pod, auf den gerade weitergeleitet wird. */
+  pod: string | null;
   since_ms: number;
   restarts: number;
 };
@@ -61,10 +114,13 @@ export type CommandRecord = {
   exit_code: number | null;
   duration_ms: number | null;
   error: string | null;
+  runs: number;
 };
 
 export type ServerEvent =
   | { type: 'command'; data: CommandRecord }
   | { type: 'forward'; data: ForwardStatus }
   | { type: 'profiles' }
+  | { type: 'settings' }
+  | { type: 'notice'; data: { text: string; problem: boolean } }
   | { type: 'resync' };

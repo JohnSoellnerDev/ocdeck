@@ -1,0 +1,127 @@
+<script lang="ts">
+  // Pods eines Namespace, gruppiert nach Deployment oder StatefulSet. Am Gruppenkopf lässt sich
+  // skalieren und neu starten, sofern der Cluster nicht schreibgeschützt ist.
+  import { api, type WorkloadRef } from './api';
+  import Icon from './Icon.svelte';
+  import { age, attempt, imageTag, isProtected, notify, showLogs, ui } from './state.svelte';
+  import type { PodInfo, WorkloadInfo } from './types';
+
+  let {
+    pods,
+    workloads,
+    context,
+    namespace,
+    now,
+    reload,
+  }: {
+    pods: PodInfo[];
+    workloads: WorkloadInfo[];
+    context: string;
+    namespace: string;
+    now: number;
+    reload: () => void;
+  } = $props();
+
+  type Group = { key: string; name: string; workload: WorkloadInfo | null; pods: PodInfo[] };
+
+  const locked = $derived(isProtected(context));
+
+  const groups = $derived.by(() => {
+    const out: Group[] = workloads.map((w) => ({
+      key: `${w.kind}/${w.name}`,
+      name: w.name,
+      workload: w,
+      pods: pods.filter((p) => p.workload === w.name),
+    }));
+    const known = new Set(workloads.map((w) => w.name));
+    const rest = pods.filter((p) => !p.workload || !known.has(p.workload));
+    if (rest.length > 0) out.push({ key: 'rest', name: workloads.length > 0 ? 'Weitere Pods' : 'Pods', workload: null, pods: rest });
+    return out;
+  });
+
+  // Gewünschte Anzahl je Workload, solange sie noch nicht bestätigt ist.
+  let wanted = $state<Record<string, number>>({});
+  let confirmRestart = $state<string | null>(null);
+  let busy = $state(false);
+
+  const ref = (w: WorkloadInfo): WorkloadRef => ({ context, namespace, kind: w.kind, name: w.name });
+
+  function step(g: Group, by: number) {
+    if (!g.workload) return;
+    const next = Math.max(0, Math.min(50, (wanted[g.key] ?? g.workload.replicas) + by));
+    if (next === g.workload.replicas) delete wanted[g.key];
+    else wanted[g.key] = next;
+  }
+
+  async function run(action: () => Promise<unknown>, done: string) {
+    busy = true;
+    if (await attempt(action)) notify(done);
+    busy = false;
+    reload();
+  }
+
+  async function scale(g: Group) {
+    const replicas = wanted[g.key];
+    if (!g.workload || replicas === undefined) return;
+    await run(() => api.scaleWorkload(ref(g.workload!), replicas), `${g.name} auf ${replicas} skaliert`);
+    delete wanted[g.key];
+  }
+
+  async function restart(g: Group) {
+    confirmRestart = null;
+    if (g.workload) await run(() => api.restartWorkload(ref(g.workload!)), `${g.name} wird neu gestartet`);
+  }
+</script>
+
+<div class="phead">
+  <span></span><span>Pod</span><span>Status</span><span class="num">Bereit</span>
+  <span class="num" title="Neustarts">↻</span><span class="num">Alter</span>
+</div>
+{#each groups as g (g.key)}
+  {@const w = g.workload}
+  <div class="ghead" data-workload={g.name}>
+    <b class="ell">{g.name}</b>
+    {#if w}
+      <span class="mut">{w.ready}/{w.replicas}</span>
+      {#if w.images[0]}<span class="faint ell" title={w.images.join('\n')}>{imageTag(w.images[0])}</span>{/if}
+    {/if}
+    <span class="sp"></span>
+    {#if w}
+      <span class="tools" class:show={wanted[g.key] !== undefined || confirmRestart === g.key}>
+        {#if !locked}
+          {#if wanted[g.key] !== undefined}
+            <button class="btn sm pri" disabled={busy} onclick={() => scale(g)}>Auf {wanted[g.key]} skalieren</button>
+          {/if}
+          <button class="icon" aria-label="Einen Pod weniger" title="Einen Pod weniger" onclick={() => step(g, -1)}>
+            <Icon name="minus" size={14} />
+          </button>
+          <span class="num want">{wanted[g.key] ?? w.replicas}</span>
+          <button class="icon" aria-label="Einen Pod mehr" title="Einen Pod mehr" onclick={() => step(g, 1)}>
+            <Icon name="plus" size={14} />
+          </button>
+          {#if confirmRestart === g.key}
+            <button class="btn sm" disabled={busy} onclick={() => restart(g)}>Neu starten?</button>
+          {:else}
+            <button class="icon" aria-label="Neu starten" title="Neu starten" onclick={() => (confirmRestart = g.key)}>
+              <Icon name="refresh" size={14} />
+            </button>
+          {/if}
+        {/if}
+        <button class="icon" aria-label="Logs von {g.name}" title="Logs" onclick={() => showLogs(g.name)}>
+          <Icon name="terminal" size={14} />
+        </button>
+      </span>
+    {/if}
+  </div>
+  {#each g.pods as p (p.name)}
+    {@const tone = p.severity === 'error' ? 'err' : p.severity}
+    <button class="prow" data-pod={p.name} class:on={ui.pod === p.name} onclick={() => (ui.pod = p.name)}>
+      <span class="dot {tone}"></span>
+      <code class="ell" title={p.name}>{p.name}</code>
+      <span class="status ell {tone === 'ok' ? 'mut' : tone}">{p.status}</span>
+      <span class="num">{p.ready}</span>
+      <span class="num mut">{p.restarts}</span>
+      <span class="num mut">{age(p.created, now)}</span>
+    </button>
+  {/each}
+{/each}

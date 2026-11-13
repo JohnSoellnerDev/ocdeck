@@ -26,7 +26,7 @@
         <button class="hrow" title="Befehl kopieren" onclick={() => copyText(c.command)}>
           <span class="faint">{time(c.started_ms)}</span>
           <code>{c.command}</code>
-          <span class={o.tone}>{o.text}</span>
+          <span class={o.tone}>{c.runs > 1 ? `${c.runs}× · ` : ''}{o.text}</span>
           {#if c.error && c.exit_code !== 0 && c.duration_ms != null}<span class="detail">{c.error}</span>{/if}
         </button>
       {/each}

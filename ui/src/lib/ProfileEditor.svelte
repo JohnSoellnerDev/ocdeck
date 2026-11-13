@@ -9,7 +9,7 @@
 
   // Der Editor wird nur gezeigt, solange es einen Entwurf gibt. Der leere Ersatz fängt den
   // Moment ab, in dem der Entwurf schon weg ist, die Ansicht aber noch abgebaut wird.
-  const EMPTY: Draft = { id: null, name: '', context: '', namespace: '', forwards: [] };
+  const EMPTY: Draft = { id: null, name: '', context: '', namespace: '', forwards: [], properties_file: '' };
   const draft = $derived(ui.draft ?? EMPTY);
 
   let namespaces = $state<NamespaceInfo[]>([]);
@@ -120,6 +120,15 @@
       <span>Namespace</span>
       <input class="in" bind:value={draft.namespace} list="ns-options" autocomplete="off" />
     </label>
+    <label class="field span">
+      <span>Properties-Datei</span>
+      <input
+        class="in mono"
+        bind:value={draft.properties_file}
+        placeholder="~/projekt/src/test/resources/application-local.properties"
+        autocomplete="off"
+      />
+    </label>
   </div>
   <datalist id="ns-options">
     {#each namespaces as n (n.name)}<option value={n.name}></option>{/each}
@@ -133,7 +142,7 @@
       <span>Ziel</span>
       <span>Port</span>
       <span>Lokal</span>
-      <span title={'{port} steht für den lokalen Port'}>Property</span>
+      <span title={'{port} = lokaler Port · {secret:name/schlüssel} und {configmap:name/schlüssel} = Wert aus dem Namespace'}>Property</span>
       <span></span>
     </div>
   {/if}

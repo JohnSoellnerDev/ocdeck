@@ -2,3 +2,4 @@
 /.dev
 /ui/node_modules
 *.log
+/app/gen

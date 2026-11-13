@@ -1,32 +1,54 @@
-//! ocdeck: lokale Oberfläche für `oc`.
+//! ocdeck: lokale Oberfläche für `oc`, dazu Befehle für den Aufruf aus Skripten und der IDE.
 
-mod cluster;
-mod events;
-mod forward;
-mod oc;
-mod profiles;
-mod server;
+use std::{
+    path::{Path, PathBuf},
+    process::{ExitCode, Stdio},
+    time::{Duration, Instant},
+};
 
-use std::{collections::HashMap, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc, sync::Mutex};
-
-use clap::Parser;
-use tokio::{net::TcpListener, sync::broadcast};
+use clap::{Parser, Subcommand};
+use ocdeck::runtime::{self, Runtime};
+use serde_json::Value;
 
 #[derive(Parser)]
 #[command(version, about = "Lokale Oberfläche für oc: Namespaces, Pods und Port-Forward-Profile")]
 struct Cli {
     /// Port der lokalen Oberfläche (0 wählt einen freien).
-    #[arg(long, env = "OCDECK_PORT", default_value_t = 4780)]
+    #[arg(long, global = true, env = "OCDECK_PORT", default_value_t = 4780)]
     port: u16,
     /// Den Browser nicht automatisch öffnen.
-    #[arg(long)]
+    #[arg(long, global = true)]
     no_open: bool,
     /// Pfad zu `oc`, falls es nicht im PATH liegt.
-    #[arg(long, env = "OCDECK_OC", default_value = "oc")]
+    #[arg(long, global = true, env = "OCDECK_OC", default_value = "oc")]
     oc: String,
-    /// Ordner für die gespeicherten Profile.
-    #[arg(long, env = "OCDECK_CONFIG_DIR")]
+    /// Ordner für Profile und Einstellungen.
+    #[arg(long, global = true, env = "OCDECK_CONFIG_DIR")]
     config_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Startet ocdeck im Vordergrund (das geschieht auch ohne Unterbefehl).
+    Serve,
+    /// Startet ein Profil und wartet, bis alle Forwards stehen. Läuft ocdeck noch nicht, startet es im Hintergrund.
+    Up {
+        /// Name oder Kennung des Profils.
+        profile: String,
+        /// Wie viele Sekunden höchstens gewartet wird.
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
+    /// Stoppt ein Profil.
+    Down { profile: String },
+    /// Zeigt Profile und den Zustand ihrer Forwards.
+    Status,
+    /// Öffnet die Oberfläche des laufenden ocdeck im Browser.
+    Open,
+    /// Beendet das laufende ocdeck samt seinen Forwards.
+    Quit,
 }
 
 #[tokio::main]
@@ -42,77 +64,229 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    let config_dir = cli
+    let dir = cli
         .config_dir
-        .or_else(|| dirs::config_dir().map(|d| d.join("ocdeck")))
+        .clone()
+        .or_else(ocdeck::default_config_dir)
         .ok_or("Kein Ordner für die Einstellungen gefunden. Bitte --config-dir angeben.")?;
-    let store = profiles::Store::load(&config_dir)?;
-
-    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], cli.port))).await.map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AddrInUse {
-            format!("Port {} ist belegt. Läuft ocdeck schon? Sonst mit --port einen anderen wählen.", cli.port)
-        } else {
-            format!("Port {} lässt sich nicht öffnen: {e}", cli.port)
+    match &cli.command {
+        None | Some(Cmd::Serve) => serve(&cli, dir).await,
+        Some(Cmd::Up { profile, timeout }) => up(&cli, &dir, profile, Duration::from_secs(*timeout)).await,
+        Some(Cmd::Down { profile }) => down(&dir, profile).await,
+        Some(Cmd::Status) => status(&dir).await,
+        Some(Cmd::Open) => {
+            let rt = running(&dir).await.ok_or("ocdeck läuft nicht.")?;
+            open::that_detached(rt.url()).map_err(|e| format!("Der Browser ließ sich nicht öffnen: {e}"))
         }
-    })?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-
-    // Fester Wert nur für automatische Tests; sonst bei jedem Start neu.
-    let token = std::env::var("OCDECK_TOKEN")
-        .ok()
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()));
-
-    let (events, _) = broadcast::channel(512);
-    let oc = Arc::new(oc::Oc::new(cli.oc, events.clone()));
-    let app = Arc::new(server::App {
-        forwards: forward::ForwardManager::new(oc.clone(), events.clone()),
-        oc,
-        store,
-        events,
-        token: token.clone(),
-        port,
-        config_dir: config_dir.display().to_string(),
-        openshift: Mutex::new(HashMap::new()),
-    });
-
-    let url = format!("http://127.0.0.1:{port}/#t={token}");
-    println!("ocdeck läuft: {url}");
-    println!("Profile liegen in {}", config_dir.display());
-    if !cli.no_open {
-        if let Err(e) = open::that_detached(&url) {
-            eprintln!("Der Browser ließ sich nicht öffnen ({e}). Bitte den Link oben selbst öffnen.");
-        }
+        Some(Cmd::Quit) => quit(&dir).await,
     }
+}
 
-    // Kein "graceful shutdown" des Servers: Die Ereignis-Verbindung der Oberfläche bleibt
-    // dauerhaft offen und würde das Beenden aufhalten.
-    let router = server::router(app.clone());
-    tokio::select! {
-        served = async { axum::serve(listener, router).await } => served.map_err(|e| e.to_string()),
-        _ = shutdown_signal() => {
-            // Keine verwaisten port-forward-Prozesse hinterlassen.
-            app.forwards.stop_all().await;
-            Ok(())
+/// Das laufende ocdeck, falls es eines gibt.
+async fn running(dir: &Path) -> Option<Runtime> {
+    let rt = runtime::read(dir)?;
+    runtime::alive(&rt).await.then_some(rt)
+}
+
+fn show(url: &str, open_browser: bool) {
+    if open_browser {
+        if let Err(e) = open::that_detached(url) {
+            eprintln!("Der Browser ließ sich nicht öffnen ({e}). Bitte den Link oben selbst öffnen.");
         }
     }
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+async fn serve(cli: &Cli, dir: PathBuf) -> Result<(), String> {
+    if let Some(rt) = running(&dir).await {
+        println!("ocdeck läuft schon: {}", rt.url());
+        show(&rt.url(), !cli.no_open);
+        return Ok(());
+    }
+    let mut instance =
+        ocdeck::launch(ocdeck::Options { port: cli.port, oc: cli.oc.clone(), config_dir: dir.clone() }).await?;
+    println!("ocdeck läuft: {}", instance.url);
+    println!("Profile liegen in {}", dir.display());
+    show(&instance.url, !cli.no_open);
+    let result = instance.until_shutdown().await;
+    instance.shutdown().await;
+    result
+}
+
+/// Liefert das laufende ocdeck oder startet eines im Hintergrund.
+async fn ensure_running(cli: &Cli, dir: &Path) -> Result<Runtime, String> {
+    if let Some(rt) = running(dir).await {
+        return Ok(rt);
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("Eigener Programmpfad unbekannt: {e}"))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--no-open")
+        .args(["--port", &cli.port.to_string(), "--oc", &cli.oc])
+        .arg("--config-dir")
+        .arg(dir)
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
-        // SIGHUP kommt, wenn das Terminalfenster geschlossen wird. Auch dann sollen die Forwards enden.
-        match (signal(SignalKind::terminate()), signal(SignalKind::hangup())) {
-            (Ok(mut term), Ok(mut hup)) => {
-                tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {}, _ = hup.recv() => {} }
-            }
-            _ => ctrl_c.await,
+        // Eigene Prozessgruppe: Das Hintergrund-ocdeck soll weiterlaufen, wenn der Aufrufer endet.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn().map_err(|e| format!("ocdeck ließ sich nicht im Hintergrund starten: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if let Some(rt) = running(dir).await {
+            return Ok(rt);
         }
     }
-    #[cfg(not(unix))]
-    ctrl_c.await;
+    Err(format!("ocdeck ist im Hintergrund nicht gestartet. Ist Port {} belegt?", cli.port))
+}
+
+/// Eine Anfrage, bei der alles außer Status 200 ein Fehler ist.
+async fn call(rt: &Runtime, method: &str, path: &str) -> Result<Value, String> {
+    let (status, body) = runtime::request(rt, method, path, None).await?;
+    if status == 200 {
+        Ok(body)
+    } else {
+        Err(body.pointer("/error/message").and_then(Value::as_str).unwrap_or("Unerwartete Antwort von ocdeck").to_string())
+    }
+}
+
+/// Sucht ein Profil nach Kennung oder Name (Groß- und Kleinschreibung egal).
+async fn find_profile(rt: &Runtime, wanted: &str) -> Result<Value, String> {
+    let body = call(rt, "GET", "/api/profiles").await?;
+    let profiles = body.get("profiles").and_then(Value::as_array).cloned().unwrap_or_default();
+    let name = |p: &Value| p.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    profiles
+        .iter()
+        .find(|p| p.get("id").and_then(Value::as_str) == Some(wanted) || name(p).to_lowercase() == wanted.to_lowercase())
+        .cloned()
+        .ok_or_else(|| {
+            let known: Vec<String> = profiles.iter().map(name).collect();
+            if known.is_empty() {
+                format!("Es gibt kein Profil „{wanted}“; es ist noch keines angelegt.")
+            } else {
+                format!("Es gibt kein Profil „{wanted}“. Vorhanden: {}", known.join(", "))
+            }
+        })
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn label(state: &str) -> &str {
+    match state {
+        "active" => "aktiv",
+        "starting" => "verbindet",
+        "reconnecting" => "verbindet neu",
+        "port_busy" => "Port belegt",
+        "failed" => "fehlgeschlagen",
+        _ => "aus",
+    }
+}
+
+/// Zustand je Forward eines Profils als (Kennung, Zustand, Meldung).
+async fn states(rt: &Runtime, profile_id: &str) -> Result<Vec<(String, String, String)>, String> {
+    let body = call(rt, "GET", "/api/forwards").await?;
+    Ok(body
+        .get("forwards")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| text(f, "profile_id") == profile_id)
+        .map(|f| (text(f, "forward_id").to_string(), text(f, "state").to_string(), text(f, "detail").to_string()))
+        .collect())
+}
+
+fn print_forwards(profile: &Value, states: &[(String, String, String)]) {
+    for f in profile.get("forwards").and_then(Value::as_array).into_iter().flatten() {
+        let state = states.iter().find(|s| s.0 == text(f, "id"));
+        let (name, detail) = state.map(|s| (s.1.as_str(), s.2.as_str())).unwrap_or(("stopped", ""));
+        let note = if detail.is_empty() || name == "active" { String::new() } else { format!(" ({detail})") };
+        println!(
+            "  {}:{} -> localhost:{}  {}{note}",
+            text(f, "target"),
+            f.get("remote_port").and_then(Value::as_u64).unwrap_or(0),
+            f.get("local_port").and_then(Value::as_u64).unwrap_or(0),
+            label(name)
+        );
+    }
+}
+
+async fn up(cli: &Cli, dir: &Path, wanted: &str, timeout: Duration) -> Result<(), String> {
+    let rt = ensure_running(cli, dir).await?;
+    let profile = find_profile(&rt, wanted).await?;
+    let id = text(&profile, "id").to_string();
+    let started = call(&rt, "POST", &format!("/api/profiles/{id}/start")).await?;
+    let total = profile.get("forwards").and_then(Value::as_array).map_or(0, Vec::len);
+    let deadline = Instant::now() + timeout;
+    let last = loop {
+        let now = states(&rt, &id).await?;
+        let done = now.len() == total && now.iter().all(|s| s.1 == "active");
+        let failed = now.iter().any(|s| s.1 == "failed");
+        if done || failed || Instant::now() >= deadline {
+            break now;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    println!("{}", text(&profile, "name"));
+    print_forwards(&profile, &last);
+    if !(last.len() == total && last.iter().all(|s| s.1 == "active")) {
+        return Err("Nicht alle Forwards stehen.".into());
+    }
+    if let Some(path) = started.get("written").and_then(Value::as_str) {
+        println!("Properties: {path}");
+    }
+    match started.get("warning").and_then(Value::as_str) {
+        Some(warning) => Err(warning.to_string()),
+        None => Ok(()),
+    }
+}
+
+async fn down(dir: &Path, wanted: &str) -> Result<(), String> {
+    let Some(rt) = running(dir).await else {
+        println!("ocdeck läuft nicht, es gibt nichts zu stoppen.");
+        return Ok(());
+    };
+    let profile = find_profile(&rt, wanted).await?;
+    call(&rt, "POST", &format!("/api/profiles/{}/stop", text(&profile, "id"))).await?;
+    println!("{} gestoppt.", text(&profile, "name"));
+    Ok(())
+}
+
+async fn status(dir: &Path) -> Result<(), String> {
+    let Some(rt) = running(dir).await else {
+        println!("ocdeck läuft nicht.");
+        return Ok(());
+    };
+    let body = call(&rt, "GET", "/api/profiles").await?;
+    let profiles = body.get("profiles").and_then(Value::as_array).cloned().unwrap_or_default();
+    if profiles.is_empty() {
+        println!("Noch kein Profil angelegt.");
+    }
+    for profile in &profiles {
+        println!("{}  ({})", text(profile, "name"), text(profile, "namespace"));
+        print_forwards(profile, &states(&rt, text(profile, "id")).await?);
+    }
+    Ok(())
+}
+
+async fn quit(dir: &Path) -> Result<(), String> {
+    let Some(rt) = running(dir).await else {
+        println!("ocdeck läuft nicht.");
+        return Ok(());
+    };
+    call(&rt, "POST", "/api/quit").await?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while runtime::alive(&rt).await {
+        if Instant::now() >= deadline {
+            return Err("ocdeck hat sich nicht beendet.".into());
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    println!("ocdeck beendet.");
+    Ok(())
 }

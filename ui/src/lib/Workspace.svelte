@@ -5,6 +5,7 @@
     STATE_LABEL,
     STATE_TONE,
     attempt,
+    copyProperties,
     copyText,
     deleteProfile,
     duplicateProfile,
@@ -16,6 +17,8 @@
     toggleForward,
     toggleProfile,
     ui,
+    openExternal,
+    writeProperties,
   } from './state.svelte';
   import type { Profile } from './types';
 
@@ -98,7 +101,12 @@
       {@const on = forwardOn(profile.id, f.id)}
       {@const [kind, name] = f.target.split('/')}
       <div class="fwd" data-forward={f.target} data-restarts={status?.restarts ?? 0}>
-        <span class="dot {STATE_TONE[state]}" data-state={state} title={STATE_LABEL[state]}></span>
+        <span
+          class="dot {STATE_TONE[state]}"
+          data-state={state}
+          data-pod={status?.pod ?? ''}
+          title={status?.pod ? `${STATE_LABEL[state]} · ${status.pod}` : STATE_LABEL[state]}
+        ></span>
         <code class="target ell"><span class="faint">{kind}/</span>{name}<span class="faint">:{f.remote_port}</span></code>
         <span class="faint"><Icon name="arrow" size={14} /></span>
         <span class="local">
@@ -113,6 +121,7 @@
               rel="noopener noreferrer"
               aria-label="Im Browser öffnen"
               title="Im Browser öffnen"
+              onclick={(e) => openExternal(e, `http://localhost:${f.local_port}`)}
             >
               <Icon name="external" size={14} />
             </a>
@@ -142,8 +151,13 @@
     <section class="props">
       <div class="row">
         <span class="label">application.properties</span>
-        <span class="sp"></span>
-        <button class="lnk" onclick={() => copyText(profile.properties)}><Icon name="copy" size={13} />Kopieren</button>
+        {#if profile.properties_file}
+          <code class="faint grow ell" title={profile.properties_file}>{profile.properties_file}</code>
+          <button class="lnk" onclick={() => writeProperties(profile)}><Icon name="down" size={13} />Schreiben</button>
+        {:else}
+          <span class="sp"></span>
+        {/if}
+        <button class="lnk" onclick={() => copyProperties(profile)}><Icon name="copy" size={13} />Kopieren</button>
       </div>
       <pre class="code">{profile.properties}</pre>
     </section>

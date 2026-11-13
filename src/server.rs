@@ -2,17 +2,19 @@
 //!
 //! Lauscht nur auf 127.0.0.1. Jede Anfrage an `/api` braucht das Start-Token im Kopf
 //! `x-ocdeck-token`. Eine fremde Webseite im Browser kann diesen Kopf nicht setzen und
-//! damit keine `oc`-Befehle auslösen.
+//! damit keine `oc`-Befehle auslösen. Das Terminal läuft über einen WebSocket, der keine
+//! eigenen Köpfe kennt; dort kommt das Token als Parameter und die Herkunft wird geprüft.
 
 use std::{
     collections::HashMap,
     convert::Infallible,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
-    extract::{Path, Query, Request, State},
-    http::{header, HeaderValue, StatusCode, Uri},
+    extract::{ws::WebSocketUpgrade, Path, Query, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::{self, Next},
     response::{
         sse::{Event as SseEvent, KeepAlive, Sse},
@@ -25,20 +27,25 @@ use futures_util::{Stream, StreamExt};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
+use tokio::sync::{broadcast, Notify};
+use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
 use crate::{
     cluster,
     events::Event,
     forward::ForwardManager,
+    logs,
     oc::{Oc, OcError},
-    profiles::{valid_context, valid_namespace, Profile, ProfileInput, Store},
+    profiles::{valid_context, valid_namespace, valid_resource_name, Profile, ProfileInput, Store},
+    props,
+    settings::{Favorite, SettingsStore},
+    shell,
 };
 
 pub struct App {
     pub oc: Arc<Oc>,
     pub store: Store,
+    pub settings: SettingsStore,
     pub forwards: ForwardManager,
     pub events: broadcast::Sender<Event>,
     pub token: String,
@@ -46,6 +53,20 @@ pub struct App {
     pub config_dir: String,
     /// Je Kontext: Kennt der Cluster die OpenShift-Projekte?
     pub openshift: Mutex<HashMap<String, bool>>,
+    /// Wird ausgelöst, wenn ocdeck sich beenden soll (`ocdeck quit`).
+    pub quit: Notify,
+}
+
+impl App {
+    /// Merkt sich, welche Forwards eingeschaltet sind, damit der nächste Start sie fortsetzen kann.
+    pub fn remember_running(&self) {
+        let on = self.forwards.switched_on();
+        let _ = self.settings.update(|s| s.running = on);
+    }
+
+    fn is_local(&self, host: &str) -> bool {
+        host == format!("127.0.0.1:{}", self.port) || host == format!("localhost:{}", self.port)
+    }
 }
 
 type AppState = Arc<App>;
@@ -61,14 +82,20 @@ struct ApiError {
 }
 
 impl ApiError {
+    fn new(status: StatusCode, kind: &str, message: impl Into<String>) -> Self {
+        Self { status, kind: kind.into(), message: message.into() }
+    }
     fn bad_request(message: impl Into<String>) -> Self {
-        Self { status: StatusCode::BAD_REQUEST, kind: "invalid".into(), message: message.into() }
+        Self::new(StatusCode::BAD_REQUEST, "invalid", message)
     }
     fn not_found() -> Self {
-        Self { status: StatusCode::NOT_FOUND, kind: "not_found".into(), message: "Dieses Profil gibt es nicht (mehr).".into() }
+        Self::new(StatusCode::NOT_FOUND, "not_found", "Dieses Profil gibt es nicht (mehr).")
     }
     fn storage(message: String) -> Self {
-        Self { status: StatusCode::INTERNAL_SERVER_ERROR, kind: "storage".into(), message }
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message)
+    }
+    fn denied() -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "token", "Zugriff nur mit dem Start-Link von ocdeck.")
     }
 }
 
@@ -87,11 +114,32 @@ impl IntoResponse for ApiError {
 
 type ApiResult = Result<Json<Value>, ApiError>;
 
+/// Worauf sich eine Anfrage bezieht. Dient als Abfrage-Parameter und als JSON-Körper.
 #[derive(Deserialize)]
 struct Scope {
     context: String,
     #[serde(default)]
     namespace: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+    /// Mehrere Pod-Namen, durch Komma getrennt.
+    #[serde(default)]
+    pods: Option<String>,
+    #[serde(default)]
+    container: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    replicas: Option<u32>,
+    #[serde(default)]
+    tail: Option<u32>,
+    /// Logs erst ab so vielen Sekunden in der Vergangenheit (statt `tail`).
+    #[serde(default)]
+    since: Option<u32>,
+    #[serde(default)]
+    token: Option<String>,
 }
 
 impl Scope {
@@ -108,6 +156,25 @@ impl Scope {
             _ => Err(ApiError::bad_request("Ungültiger Namespace.")),
         }
     }
+    fn name(&self) -> Result<&str, ApiError> {
+        match self.name.as_deref() {
+            Some(n) if valid_resource_name(n) => Ok(n),
+            _ => Err(ApiError::bad_request("Ungültiger Name.")),
+        }
+    }
+    fn tail(&self, default: u32) -> u32 {
+        self.tail.unwrap_or(default).min(5000)
+    }
+    /// Deployment, StatefulSet oder DeploymentConfig, wie `oc` sie nennt.
+    fn workload(&self) -> Result<String, ApiError> {
+        let resource = match self.kind.as_deref() {
+            Some("deploy") => "deployment",
+            Some("sts") => "statefulset",
+            Some("dc") => "deploymentconfig",
+            _ => return Err(ApiError::bad_request("Unbekannte Art von Workload.")),
+        };
+        Ok(format!("{resource}/{}", self.name()?))
+    }
 }
 
 pub fn router(app: AppState) -> Router {
@@ -115,19 +182,36 @@ pub fn router(app: AppState) -> Router {
         .route("/session", get(session))
         .route("/contexts", get(contexts))
         .route("/whoami", get(whoami))
+        .route("/login", post(login))
         .route("/namespaces", get(namespaces))
         .route("/pods", get(pods))
+        .route("/pod", get(pod))
+        .route("/pods/delete", post(delete_pod))
         .route("/services", get(services))
+        .route("/workloads", get(workloads))
+        .route("/workloads/restart", post(restart_workload))
+        .route("/workloads/scale", post(scale_workload))
+        .route("/configmaps", get(configmaps))
+        .route("/secrets", get(secrets))
+        .route("/secret", get(secret))
+        .route("/logs", get(follow_logs))
+        .route("/logs/previous", get(previous_logs))
+        .route("/shell", get(open_shell))
+        .route("/settings", get(get_settings).put(put_settings))
         .route("/profiles", get(list_profiles).post(create_profile))
         .route("/profiles/{id}", put(update_profile).delete(delete_profile))
         .route("/profiles/{id}/start", post(start_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
         .route("/profiles/{id}/forwards/{forward}/start", post(start_forward))
         .route("/profiles/{id}/forwards/{forward}/stop", post(stop_forward))
+        .route("/profiles/{id}/properties", get(properties))
+        .route("/profiles/{id}/properties/write", post(write_properties))
         .route("/forwards", get(forwards))
         .route("/commands", get(commands))
         .route("/events", get(events))
-        .fallback(|| async { ApiError { status: StatusCode::NOT_FOUND, kind: "not_found".into(), message: "Unbekannter Pfad.".into() } })
+        .route("/open", post(open_url))
+        .route("/quit", post(quit))
+        .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "Unbekannter Pfad.") })
         .layer(middleware::from_fn_with_state(app.clone(), guard));
     Router::new().nest("/api", api).fallback(static_file).with_state(app)
 }
@@ -135,17 +219,20 @@ pub fn router(app: AppState) -> Router {
 /// Lässt nur Anfragen durch, die an diese Adresse gerichtet sind und das Start-Token tragen.
 async fn guard(State(app): State<AppState>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
-    let host_ok = host == format!("127.0.0.1:{}", app.port) || host == format!("localhost:{}", app.port);
+    // Das Terminal prüft sein Token selbst, weil ein WebSocket keine eigenen Köpfe senden kann.
+    let is_shell = req.uri().path() == "/shell";
     let token_ok = req.headers().get("x-ocdeck-token").and_then(|h| h.to_str().ok()) == Some(app.token.as_str());
-    if !host_ok || !token_ok {
-        return ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            kind: "token".into(),
-            message: "Zugriff nur mit dem Start-Link von ocdeck.".into(),
-        }
-        .into_response();
+    if !app.is_local(host) || !(token_ok || is_shell) {
+        return ApiError::denied().into_response();
     }
     next.run(req).await
+}
+
+fn writable(app: &App, context: &str) -> Result<(), ApiError> {
+    if app.settings.is_protected(context) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "protected", "Dieser Cluster ist schreibgeschützt."));
+    }
+    Ok(())
 }
 
 async fn session(State(app): State<AppState>) -> ApiResult {
@@ -164,6 +251,20 @@ async fn whoami(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResul
     Ok(Json(json!({"user": cluster::whoami(&app.oc, q.context()?).await?})))
 }
 
+/// Startet `oc login --web`. oc öffnet selbst den Browser und wartet, bis die Anmeldung fertig ist.
+async fn login(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let context = q.context()?;
+    let server = cluster::contexts(&app.oc)
+        .await?
+        .into_iter()
+        .find(|c| c.name == context)
+        .map(|c| c.server)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("Für diesen Cluster steht keine Adresse in der kubeconfig."))?;
+    app.oc.run_within(Duration::from_secs(180), None, &["login", "--web", &format!("--server={server}")]).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 async fn namespaces(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let context = q.context()?;
     let known = app.openshift.lock().unwrap().get(context).copied();
@@ -172,35 +273,202 @@ async fn namespaces(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiR
     Ok(Json(json!({"namespaces": namespaces, "openshift": openshift})))
 }
 
+fn is_openshift(app: &App, context: &str) -> bool {
+    app.openshift.lock().unwrap().get(context).copied() == Some(true)
+}
+
 async fn pods(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     Ok(Json(json!({"pods": cluster::pods(&app.oc, q.context()?, q.namespace()?).await?})))
 }
 
+async fn pod(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
+    let detail = cluster::pod_detail(&app.oc, context, namespace, name).await?;
+    // Ohne Recht auf Ereignisse bleibt die Liste leer; der Rest ist trotzdem nützlich.
+    let events = cluster::pod_events(&app.oc, context, namespace, name).await.unwrap_or_default();
+    Ok(Json(json!({"pod": detail, "events": events})))
+}
+
+async fn delete_pod(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
+    writable(&app, context)?;
+    let ns = format!("--namespace={namespace}");
+    app.oc.run(Some(context), &["delete", "pod", name, &ns, "--wait=false"]).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 async fn services(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let (context, namespace) = (q.context()?, q.namespace()?);
-    let openshift = app.openshift.lock().unwrap().get(context).copied() == Some(true);
     let services = cluster::services(&app.oc, context, namespace).await?;
     // Routes gibt es nur auf OpenShift. Fehlt das Recht dafür, bleibt die Liste leer.
-    let routes = if openshift { cluster::routes(&app.oc, context, namespace).await.unwrap_or_default() } else { Vec::new() };
+    let routes = if is_openshift(&app, context) {
+        cluster::routes(&app.oc, context, namespace).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Ok(Json(json!({"services": services, "routes": routes})))
 }
 
-fn profile_json(app: &App, p: &Profile) -> Value {
+async fn workloads(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    let (context, namespace) = (q.context()?, q.namespace()?);
+    let list = cluster::workloads(&app.oc, context, namespace, is_openshift(&app, context)).await?;
+    Ok(Json(json!({"workloads": list})))
+}
+
+async fn restart_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    writable(&app, context)?;
+    let ns = format!("--namespace={namespace}");
+    // DeploymentConfigs kennen kein "restart"; dort löst ein neuer Rollout dasselbe aus.
+    let action = if target.starts_with("deploymentconfig/") { "latest" } else { "restart" };
+    app.oc.run(Some(context), &["rollout", action, &target, &ns]).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn scale_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    let replicas = q.replicas.filter(|r| *r <= 50).ok_or_else(|| ApiError::bad_request("Anzahl zwischen 0 und 50 angeben."))?;
+    writable(&app, context)?;
+    let ns = format!("--namespace={namespace}");
+    app.oc.run(Some(context), &["scale", &target, &ns, &format!("--replicas={replicas}")]).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn configmaps(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    Ok(Json(json!({"configmaps": cluster::configmaps(&app.oc, q.context()?, q.namespace()?).await?})))
+}
+
+async fn secrets(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    Ok(Json(json!({"secrets": cluster::secrets(&app.oc, q.context()?, q.namespace()?).await?})))
+}
+
+async fn secret(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    let key = q.key.as_deref().filter(|k| !k.is_empty()).ok_or_else(|| ApiError::bad_request("Schlüssel fehlt."))?;
+    let value = cluster::secret(&app.oc, q.context()?, q.namespace()?, q.name()?, key).await?;
+    Ok(Json(json!(value)))
+}
+
+fn pod_names(q: &Scope) -> Result<Vec<String>, ApiError> {
+    let names: Vec<String> =
+        q.pods.as_deref().unwrap_or_default().split(',').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    if names.is_empty() || !names.iter().all(|n| valid_resource_name(n)) {
+        return Err(ApiError::bad_request("Ungültige Pod-Namen."));
+    }
+    Ok(names)
+}
+
+async fn follow_logs(
+    State(app): State<AppState>,
+    Query(q): Query<Scope>,
+) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    let (context, namespace, names) = (q.context()?, q.namespace()?, pod_names(&q)?);
+    let window = match q.since {
+        Some(secs) => logs::Window::Since(secs.clamp(1, 3600)),
+        None => logs::Window::Tail(q.tail(200)),
+    };
+    let lines = logs::follow(app.oc.clone(), context.to_string(), namespace.to_string(), names, window);
+    let stream = ReceiverStream::new(lines)
+        .map(|message| Ok(SseEvent::default().data(serde_json::to_string(&message).unwrap_or_default())));
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+async fn previous_logs(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    let lines = logs::previous(&app.oc, q.context()?, q.namespace()?, q.name()?, q.tail(500)).await?;
+    Ok(Json(json!({"lines": lines})))
+}
+
+async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Query(q): Query<Scope>, headers: HeaderMap) -> Response {
+    // Ein WebSocket unterliegt nicht der Herkunftsprüfung des Browsers, also hier von Hand:
+    // Nur die eigene Oberfläche darf ihn öffnen, und nur mit dem Token.
+    let origin_ok = match headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
+        Some(origin) => origin.strip_prefix("http://").is_some_and(|host| app.is_local(host)),
+        None => true,
+    };
+    if !origin_ok || q.token.as_deref() != Some(app.token.as_str()) {
+        return ApiError::denied().into_response();
+    }
+    let checked = (|| {
+        let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
+        writable(&app, context)?;
+        let container = q.container.as_deref().filter(|c| !c.is_empty());
+        if container.is_some_and(|c| !valid_resource_name(c)) {
+            return Err(ApiError::bad_request("Ungültiger Container."));
+        }
+        Ok(shell::exec_args(context, namespace, name, container))
+    })();
+    match checked {
+        Ok(args) => {
+            let oc = app.oc.clone();
+            upgrade.on_upgrade(move |socket| shell::session(socket, oc, args))
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SettingsInput {
+    protected_contexts: Option<Vec<String>>,
+    favorites: Option<Vec<Favorite>>,
+    notifications: Option<bool>,
+    restore: Option<bool>,
+}
+
+fn settings_json(app: &App) -> Value {
+    let s = app.settings.get();
+    json!({
+        "protected_contexts": s.protected_contexts,
+        "favorites": s.favorites,
+        "notifications": s.notifications,
+        "restore": s.restore,
+    })
+}
+
+async fn get_settings(State(app): State<AppState>) -> ApiResult {
+    Ok(Json(settings_json(&app)))
+}
+
+async fn put_settings(State(app): State<AppState>, Json(input): Json<SettingsInput>) -> ApiResult {
+    let favorites_ok = input.favorites.iter().flatten().all(|f| valid_context(&f.context) && valid_namespace(&f.namespace));
+    if !favorites_ok || !input.protected_contexts.iter().flatten().all(|c| valid_context(c)) {
+        return Err(ApiError::bad_request("Ungültige Einstellungen."));
+    }
+    app.settings
+        .update(|s| {
+            if let Some(v) = input.protected_contexts {
+                s.protected_contexts = v;
+            }
+            if let Some(v) = input.favorites {
+                s.favorites = v;
+            }
+            if let Some(v) = input.notifications {
+                s.notifications = v;
+            }
+            if let Some(v) = input.restore {
+                s.restore = v;
+            }
+        })
+        .map_err(ApiError::storage)?;
+    let _ = app.events.send(Event::Settings);
+    Ok(Json(settings_json(&app)))
+}
+
+fn profile_json(p: &Profile) -> Value {
     let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
-    v["properties"] = json!(p.properties());
-    v["running"] = json!(app.forwards.is_profile_running(&p.id));
+    let preview = p.properties();
+    v["needs_cluster"] = json!(props::lookups(&preview).is_ok_and(|l| !l.is_empty()));
+    v["properties"] = json!(preview);
     v
 }
 
 async fn list_profiles(State(app): State<AppState>) -> ApiResult {
-    let list: Vec<Value> = app.store.list().iter().map(|p| profile_json(&app, p)).collect();
+    let list: Vec<Value> = app.store.list().iter().map(profile_json).collect();
     Ok(Json(json!({"profiles": list})))
 }
 
 async fn create_profile(State(app): State<AppState>, Json(input): Json<ProfileInput>) -> ApiResult {
     let profile = app.store.create(input).map_err(ApiError::bad_request)?;
     let _ = app.events.send(Event::Profiles);
-    Ok(Json(profile_json(&app, &profile)))
+    Ok(Json(profile_json(&profile)))
 }
 
 async fn update_profile(State(app): State<AppState>, Path(id): Path<String>, Json(input): Json<ProfileInput>) -> ApiResult {
@@ -214,8 +482,9 @@ async fn update_profile(State(app): State<AppState>, Path(id): Path<String>, Jso
     if was_running {
         app.forwards.start_profile(&profile);
     }
+    app.remember_running();
     let _ = app.events.send(Event::Profiles);
-    Ok(Json(profile_json(&app, &profile)))
+    Ok(Json(profile_json(&profile)))
 }
 
 async fn delete_profile(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
@@ -224,8 +493,16 @@ async fn delete_profile(State(app): State<AppState>, Path(id): Path<String>) -> 
         return Err(ApiError::not_found());
     }
     app.forwards.forget_profile(&id);
+    app.remember_running();
     let _ = app.events.send(Event::Profiles);
     Ok(Json(json!({"deleted": id})))
+}
+
+/// Löst die Platzhalter auf und schreibt die Properties-Datei des Profils.
+async fn write_profile_file(app: &App, profile: &Profile) -> Result<String, String> {
+    let resolved = props::resolve(&app.oc, profile).await.map_err(|e| e.message)?;
+    let path = props::write_file(&profile.properties_file, &profile.name, &resolved.text, resolved.sensitive)?;
+    Ok(path.display().to_string())
 }
 
 async fn start_profile(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
@@ -234,27 +511,53 @@ async fn start_profile(State(app): State<AppState>, Path(id): Path<String>) -> A
         return Err(ApiError::bad_request("Dieses Profil hat noch keine Forwards."));
     }
     app.forwards.start_profile(&profile);
+    app.remember_running();
     let _ = app.events.send(Event::Profiles);
-    Ok(Json(profile_json(&app, &profile)))
+    let mut out = profile_json(&profile);
+    if !profile.properties_file.is_empty() {
+        match write_profile_file(&app, &profile).await {
+            Ok(path) => out["written"] = json!(path),
+            Err(e) => out["warning"] = json!(format!("Die Properties-Datei wurde nicht geschrieben: {e}")),
+        }
+    }
+    Ok(Json(out))
 }
 
 async fn stop_profile(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
     app.forwards.stop_profile(&id).await;
+    app.remember_running();
     let _ = app.events.send(Event::Profiles);
-    Ok(Json(profile_json(&app, &profile)))
+    Ok(Json(profile_json(&profile)))
 }
 
 async fn start_forward(State(app): State<AppState>, Path((id, forward)): Path<(String, String)>) -> ApiResult {
     let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
     let target = profile.forwards.iter().find(|f| f.id == forward).ok_or_else(ApiError::not_found)?;
     app.forwards.start(&profile, target);
+    app.remember_running();
     Ok(Json(json!({"forwards": app.forwards.statuses()})))
 }
 
 async fn stop_forward(State(app): State<AppState>, Path((id, forward)): Path<(String, String)>) -> ApiResult {
     app.forwards.stop_forward(&id, &forward).await;
+    app.remember_running();
     Ok(Json(json!({"forwards": app.forwards.statuses()})))
+}
+
+/// Der Properties-Block mit eingesetzten Werten aus Secrets und ConfigMaps.
+async fn properties(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!({"text": props::resolve(&app.oc, &profile).await?.text})))
+}
+
+async fn write_properties(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
+    if profile.properties_file.is_empty() {
+        return Err(ApiError::bad_request("Für dieses Profil ist keine Properties-Datei eingetragen."));
+    }
+    let path = write_profile_file(&app, &profile).await.map_err(ApiError::bad_request)?;
+    Ok(Json(json!({"path": path})))
 }
 
 async fn forwards(State(app): State<AppState>) -> ApiResult {
@@ -274,6 +577,25 @@ async fn events(State(app): State<AppState>) -> Sse<impl Stream<Item = Result<Ss
         })
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize)]
+struct OpenInput {
+    url: String,
+}
+
+/// Öffnet eine Adresse im Standardbrowser. Die Fenster-Hülle braucht das, weil sie selbst keine neuen Fenster aufmacht.
+async fn open_url(Json(input): Json<OpenInput>) -> ApiResult {
+    if !(input.url.starts_with("http://") || input.url.starts_with("https://")) {
+        return Err(ApiError::bad_request("Nur http- und https-Adressen."));
+    }
+    open::that_detached(&input.url).map_err(|e| ApiError::storage(format!("Der Browser ließ sich nicht öffnen: {e}")))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn quit(State(app): State<AppState>) -> ApiResult {
+    app.quit.notify_one();
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn static_file(uri: Uri) -> Response {

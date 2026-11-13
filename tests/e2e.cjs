@@ -70,9 +70,16 @@ async function until(fn, timeoutMs, stepMs = 300) {
 }
 
 const oc = (...args) => execFileSync(OC, args, { env: { ...process.env, KUBECONFIG }, encoding: 'utf8' });
+const countProc = (pattern) => {
+  try {
+    return Number(execFileSync('pgrep', ['-fc', pattern], { encoding: 'utf8' }).trim());
+  } catch {
+    return 0;
+  }
+};
 const portForwardProcesses = () => {
   try {
-    return execFileSync('pgrep', ['-fc', `port-forward.*:(8080|6379)`], { encoding: 'utf8' }).trim();
+    return execFileSync('pgrep', ['-fc', '/[o]c --context=[^ ]+ port-forward '], { encoding: 'utf8' }).trim();
   } catch {
     return '0';
   }
@@ -147,10 +154,10 @@ const portForwardProcesses = () => {
     // --- Cluster durchsuchen ---
     await openCluster();
     await button('payments-dev').click();
-    await page.locator('tr[data-pod^="payment-api-"]').first().waitFor({ timeout: 15000 });
-    const podRows = await page.locator('tr[data-pod]').count();
+    await page.locator('[data-pod^="payment-api-"]').first().waitFor({ timeout: 15000 });
+    const podRows = await page.locator('[data-pod]').count();
     check('Pods von payments-dev werden gelistet', podRows >= 5, `${podRows} Zeilen`);
-    const crash = page.locator('tr[data-pod^="notification-worker-"] .status');
+    const crash = page.locator('[data-pod^="notification-worker-"] .status');
     await until(async () => /CrashLoopBackOff|Error/.test(await crash.innerText()), 60000, 1000);
     const crashText = await crash.innerText();
     check('Abstürzender Pod ist rot markiert', /CrashLoopBackOff|Error/.test(crashText) && (await crash.getAttribute('class')).includes('err'), crashText);
@@ -159,7 +166,8 @@ const portForwardProcesses = () => {
     await page.getByLabel('Namespace suchen').fill('');
     await page.locator('.nsrow', { hasText: 'payments-dev' }).hover();
     await page.locator('.nsrow', { hasText: 'payments-dev' }).getByRole('button', { name: 'Als Favorit merken' }).click();
-    check('Favoriten stehen oben', (await page.locator('.nsrow').first().innerText()).trim() === 'payments-dev');
+    const favFirst = await until(async () => (await page.locator('.nsrow').first().innerText()).trim() === 'payments-dev', 5000);
+    check('Favoriten stehen oben', !!favFirst);
     await shot('02-pods');
 
     // --- Aus einem Service ein Profil machen ---
@@ -177,17 +185,23 @@ const portForwardProcesses = () => {
     await until(async () => (await field(second, 'Port im Cluster').inputValue()) === '6379', 5000);
     check('Port des gewählten Service wird vorbelegt', (await field(second, 'Port im Cluster').inputValue()) === '6379');
     await field(second, 'Lokaler Port').fill(String(REDIS_PORT));
-    await field(second, 'Property').fill('spring.data.redis.port={port}');
+    await field(second, 'Property').fill('spring.data.redis.password={secret:postgres-credentials/password}');
+    const propsFile = path.join(configDir, 'application-local.properties');
+    await page.getByLabel('Properties-Datei').fill(propsFile);
     await shot('04-editor');
     await button('Speichern').click();
     await page.getByText('application.properties').waitFor();
-    const expectedProps = `payment.api.base-url=http://localhost:${API_PORT}\nspring.data.redis.port=${REDIS_PORT}`;
-    check('Properties enthalten die lokalen Ports', (await page.locator('pre.code').innerText()).trim() === expectedProps);
+    const expectedProps = `payment.api.base-url=http://localhost:${API_PORT}\nspring.data.redis.password={secret:postgres-credentials/password}`;
+    const resolvedProps = expectedProps.replace('{secret:postgres-credentials/password}', 'uebungs-passwort');
+    check('Vorschau zeigt Ports und lässt Secrets als Platzhalter', (await page.locator('pre.code').innerText()).trim() === expectedProps);
     const stored = JSON.parse(fs.readFileSync(path.join(configDir, 'profiles.json'), 'utf8'));
     check('Profil liegt auf der Platte', stored.profiles.length === 1 && stored.profiles[0].forwards.length === 2);
 
     // --- Starten und wirklich benutzen ---
     await button('Starten').click();
+    await page.locator('.toast', { hasText: 'Properties geschrieben' }).waitFor({ timeout: 10000 });
+    const fileText = fs.readFileSync(propsFile, 'utf8');
+    check('Start schreibt die Properties-Datei mit dem Secret-Wert', fileText.startsWith('# ocdeck:') && fileText.endsWith(resolvedProps + '\n'), fileText.slice(0, 80));
     await waitState('svc/payment-api', 'active');
     await waitState('svc/redis', 'active');
     check('Beide Forwards werden aktiv', true);
@@ -196,8 +210,10 @@ const portForwardProcesses = () => {
     check('HTTP über den Forward erreicht den Pod', body === 'payment-api in payments-dev', String(body));
     const pong = await redisPing(REDIS_PORT);
     check('TCP über den Forward erreicht Redis', pong === '+PONG', String(pong));
-    const strip = await page.locator('.strip code').innerText();
-    check('Befehlszeile zeigt den oc-Aufruf', strip.includes('port-forward') && strip.includes('--namespace=payments-dev'), strip);
+    const ran = await fetch(`http://127.0.0.1:${PORT}/api/commands`, { headers: { 'x-ocdeck-token': TOKEN } }).then((r) => r.json());
+    const forwardCmd = ran.commands.find((c) => c.command.includes('port-forward --namespace=payments-dev pod/payment-api-'));
+    check('Der Verlauf zeigt den oc-Aufruf des Forwards', !!forwardCmd && forwardCmd.command.endsWith(`${API_PORT}:8080`), forwardCmd?.command);
+    check('Die Befehlszeile unten zeigt den jüngsten Befehl', (await page.locator('.strip code').innerText()).startsWith('oc --context='));
     await shot('05-aktiv');
 
     // --- Kopieren ---
@@ -205,7 +221,7 @@ const portForwardProcesses = () => {
     await page.locator('.toast', { hasText: 'Kopiert' }).waitFor({ timeout: 3000 });
     check('Klick auf die Adresse kopiert sie', (await clipboard()) === `localhost:${API_PORT}`, await clipboard());
     await button('Kopieren').click();
-    check('Properties lassen sich kopieren', (await clipboard()) === expectedProps);
+    check('Kopieren liefert die Properties mit eingesetztem Secret', !!(await until(async () => (await clipboard()) === resolvedProps, 5000)), await clipboard());
     check('Link in den Browser nur bei HTTP-Ports', (await row('svc/payment-api').locator('a').count()) === 1 && (await row('svc/redis').locator('a').count()) === 0);
 
     // --- Einzelnen Forward schalten ---
@@ -217,18 +233,17 @@ const portForwardProcesses = () => {
     await waitState('svc/redis', 'active');
     check('Einzelner Forward lässt sich wieder starten', (await redisPing(REDIS_PORT)) === '+PONG');
 
-    // --- Pod-Neustart: Forward muss von selbst zurückkommen ---
-    oc('delete', 'pods', '-n', 'payments-dev', '-l', 'app=payment-api', '--wait=false');
-    // Der Abbruch fällt erst auf, wenn jemand den Forward benutzt.
-    const sawBreak = await until(async () => {
-      await httpGet(API_PORT);
-      return (await stateOf('svc/payment-api')) !== 'active';
-    }, 30000, 250);
-    check('Abbruch nach Pod-Neustart wird bemerkt', !!sawBreak, await stateOf('svc/payment-api'));
-    oc('rollout', 'status', 'deploy/payment-api', '-n', 'payments-dev', '--timeout=120s');
-    const recovered = await until(async () => (await httpGet(API_PORT)) === 'payment-api in payments-dev', 60000, 500);
-    check('Forward baut sich nach Pod-Neustart selbst neu auf', !!recovered);
-    await waitState('svc/payment-api', 'active');
+    // --- Pod-Neustart: Der Forward wechselt von selbst, ohne dass jemand zugreift ---
+    const dot = row('svc/payment-api').locator('[data-state]');
+    const podBefore = await dot.getAttribute('data-pod');
+    check('Der Punkt verrät den Pod hinter dem Forward', /^payment-api-/.test(podBefore), podBefore);
+    oc('delete', 'pod', '-n', 'payments-dev', podBefore, '--wait=false');
+    const switched = await until(async () => {
+      const podNow = await dot.getAttribute('data-pod');
+      return (await stateOf('svc/payment-api')) === 'active' && podNow && podNow !== podBefore;
+    }, 30000, 200);
+    check('Forward wechselt nach Pod-Neustart von selbst den Pod', !!switched);
+    check('Die erste Verbindung danach gelingt', (await httpGet(API_PORT)) === 'payment-api in payments-dev');
     check('Neuaufbau wird mitgezählt', Number(await row('svc/payment-api').getAttribute('data-restarts')) >= 1);
     check('Der andere Forward blieb dabei aktiv', (await stateOf('svc/redis')) === 'active');
 
@@ -293,6 +308,119 @@ const portForwardProcesses = () => {
     await until(async () => (await page.locator('.side .nav[data-profile]').count()) === 1, 5000);
     check('Löschen fragt nach und entfernt das Profil', (await page.locator('.side .nav[data-profile]').count()) === 1);
 
+    // --- Pods nach Dienst gruppiert, Details zu einem Pod ---
+    await openCluster();
+    await button('payments-dev').click();
+    await page.getByRole('tab', { name: /Pods/ }).click();
+    const group = (name) => page.locator(`[data-workload="${name}"]`);
+    const panel = page.locator('.panel');
+    await group('payment-api').waitFor({ timeout: 15000 });
+    await until(async () => /2\/2/.test(await group('payment-api').innerText()), 60000, 500);
+    check('Pods sind nach Dienst gruppiert', /payment-api\s*2\/2/.test((await group('payment-api').innerText()).replace(/\n/g, ' ')));
+    await page.locator('[data-pod^="notification-worker-"]').click();
+    await panel.getByText('Zuletzt: Error, Exit-Code 1').waitFor({ timeout: 10000 });
+    check('Pod-Details nennen das Ende des letzten Laufs', true);
+    check('Pod-Details zeigen die Ereignisse', (await panel.getByText('BackOff').count()) > 0);
+    await shot('10-pod-details');
+
+    // --- Logs ---
+    await panel.getByRole('button', { name: 'Vorheriger Lauf' }).click();
+    const logview = page.locator('.logview');
+    await logview.getByText('SMTP_HOST ist nicht gesetzt').first().waitFor({ timeout: 10000 });
+    check('Logs des vorherigen Laufs', (await page.locator('.chipnote').count()) === 1);
+    await button('Zurück zu den laufenden Logs').click();
+    await page.getByLabel('Pods auswählen').selectOption('all');
+    await logview.getByText('Ready to accept connections').first().waitFor({ timeout: 15000 });
+    await logview.getByText('server is listening').first().waitFor({ timeout: 15000 });
+    check('Live-Logs aller Pods in einer Ansicht', true);
+    await page.waitForTimeout(500);
+    const times = await logview.locator('.lt').allInnerTexts();
+    check('Zeilen stehen in zeitlicher Reihenfolge', times.length > 3 && times.every((t, i) => i === 0 || times[i - 1] <= t), times.slice(0, 6).join(' '));
+    await page.getByLabel('Logs filtern').fill('Ready to accept');
+    const filtered = await logview.locator('.ll').allInnerTexts();
+    check('Filter zeigt nur passende Zeilen', filtered.length >= 1 && filtered.every((l) => l.includes('Ready to accept')), filtered.length + ' Zeilen');
+    await page.getByLabel('Logs filtern').fill('');
+    await shot('11-logs');
+
+    // --- Konfiguration ---
+    await page.getByRole('tab', { name: 'Konfiguration' }).click();
+    await page.locator('[data-config="payment-api-config"] .chead').click();
+    check('ConfigMap zeigt ihre Werte', /LOG_LEVEL\s*DEBUG/.test((await page.locator('[data-config="payment-api-config"]').innerText()).replace(/\n/g, ' ')));
+    const secretBox = page.locator('[data-secret="postgres-credentials"]');
+    await secretBox.locator('.chead').click();
+    check('Secret-Werte sind zunächst verdeckt', !(await secretBox.innerText()).includes('uebungs-passwort'));
+    await button('password anzeigen').click();
+    await secretBox.getByText('uebungs-passwort').waitFor({ timeout: 5000 });
+    await button('password verbergen').click();
+    check('Secret-Wert lässt sich auf- und wieder zudecken', !(await secretBox.innerText()).includes('uebungs-passwort'));
+
+    // --- Vergleich ---
+    await page.getByRole('tab', { name: 'Vergleich' }).click();
+    await page.locator('[data-compare="payment-api"]').waitFor({ timeout: 15000 });
+    check('Vergleich schlägt das Gegenstück vor', (await page.getByLabel('Namespace zum Vergleich').inputValue()) === 'payments-test');
+    const rowClass = async (name) => (await page.locator(`[data-compare="${name}"]`).getAttribute('class')) || '';
+    check('Gleiche Version ist nicht markiert, ein fehlender Dienst schon', !(await rowClass('payment-api')).includes('diff') && (await rowClass('redis')).includes('diff'));
+    const cmpConfig = page.locator('[data-compare-config="payment-api-config"]');
+    await cmpConfig.locator('.chead').click();
+    const cmpText = (await cmpConfig.innerText()).replace(/\s+/g, ' ');
+    check('ConfigMap-Unterschiede stehen nebeneinander', /2 anders/.test(cmpText) && /LOG_LEVEL DEBUG INFO/.test(cmpText) && /FEATURE_INSTANT_PAYMENTS true fehlt/.test(cmpText), cmpText);
+    await shot('12-vergleich');
+
+    // --- Skalieren und neu starten ---
+    await page.getByRole('tab', { name: /Pods/ }).click();
+    const ledgerPods = page.locator('[data-pod^="ledger-service-"]');
+    await group('ledger-service').hover();
+    await group('ledger-service').getByRole('button', { name: 'Einen Pod mehr' }).click();
+    await group('ledger-service').getByRole('button', { name: 'Auf 2 skalieren' }).click();
+    check('Skalieren über die Oberfläche', !!(await until(async () => (await ledgerPods.count()) === 2, 30000)));
+    await group('ledger-service').hover();
+    await group('ledger-service').getByRole('button', { name: 'Einen Pod weniger' }).click();
+    await group('ledger-service').getByRole('button', { name: 'Auf 1 skalieren' }).click();
+    await until(async () => (await ledgerPods.count()) === 1 && /1\/1/.test(await group('ledger-service').innerText()), 60000, 500);
+    const ledgerBefore = await ledgerPods.first().getAttribute('data-pod');
+    await group('ledger-service').hover();
+    await group('ledger-service').getByRole('button', { name: 'Neu starten', exact: true }).click();
+    await group('ledger-service').getByRole('button', { name: 'Neu starten?' }).click();
+    check('Neustart über die Oberfläche tauscht den Pod', !!(await until(async () => (await page.locator(`[data-pod="${ledgerBefore}"]`).count()) === 0, 60000, 500)));
+
+    // --- Pod löschen ---
+    const victim = await page.locator('[data-pod^="payment-api-"]').first().getAttribute('data-pod');
+    await page.locator(`[data-pod="${victim}"]`).click();
+    await panel.getByRole('button', { name: 'Pod löschen' }).click();
+    await panel.getByRole('button', { name: 'Wirklich löschen?' }).click();
+    const gone = await until(async () => (await page.locator(`[data-pod="${victim}"]`).count()) === 0, 60000, 500);
+    check('Pod löschen über die Oberfläche', !!gone && (await panel.count()) === 0);
+
+    // --- Terminal ---
+    await page.locator('[data-pod="redis-0"]').click();
+    await panel.getByRole('button', { name: 'Shell', exact: true }).click();
+    await page.locator('.xterm').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(1500);
+    await page.keyboard.type('echo ok-$((20+3))\n');
+    check('Terminal im Pod führt Befehle aus', !!(await until(async () => /ok-23/.test(await page.locator('.xterm-rows').innerText()), 10000)));
+    await shot('13-terminal');
+    await button('Terminal schließen').click();
+    check('Terminal schließt sauber', (await page.locator('.termwin').count()) === 0 && !!(await until(() => countProc('[o]c .*exec --stdin --tty') === 0, 5000)));
+    await button('Details schließen').click();
+
+    // --- Schreibschutz ---
+    const protect = async () => {
+      await button('Einstellungen').click();
+      await page.getByRole('switch', { name: 'Schreibschutz' }).click();
+      await page.keyboard.press('Escape');
+    };
+    await protect();
+    await page.locator('.ctx .lock').waitFor({ timeout: 5000 });
+    await group('ledger-service').hover();
+    const tools = group('ledger-service');
+    check('Schreibschutz nimmt Skalieren und Neustart weg, Logs bleiben', (await tools.getByRole('button', { name: 'Einen Pod mehr' }).count()) === 0 && (await tools.getByRole('button', { name: /^Logs von/ }).count()) === 1);
+    await page.locator('[data-pod="redis-0"]').click();
+    await panel.locator('.cont').first().waitFor({ timeout: 10000 });
+    check('Schreibschutz nimmt Shell und Löschen weg', (await panel.getByRole('button', { name: 'Shell', exact: true }).count()) === 0 && (await panel.getByRole('button', { name: 'Pod löschen' }).count()) === 0 && (await panel.getByRole('button', { name: 'Logs', exact: true }).count()) === 1);
+    await button('Details schließen').click();
+    await protect();
+    check('Schreibschutz lässt sich wieder aufheben', !!(await until(async () => (await page.locator('.ctx .lock').count()) === 0, 5000)));
+
     // --- Schnellsuche ---
     await page.keyboard.press('Control+k');
     await page.locator('.palette input').fill('payments-test');
@@ -300,7 +428,7 @@ const portForwardProcesses = () => {
     await shot('08-suche');
     await page.keyboard.press('Enter');
     await page.getByRole('heading', { name: 'payments-test' }).waitFor({ timeout: 5000 });
-    await page.locator('tr[data-pod^="payment-api-"]').first().waitFor({ timeout: 15000 });
+    await page.locator('[data-pod^="payment-api-"]').first().waitFor({ timeout: 15000 });
     check('Schnellsuche springt zu einem Namespace', true);
     await page.keyboard.press('Control+k');
     await page.locator('.palette input').fill('sit payments stoppen');

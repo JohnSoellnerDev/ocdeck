@@ -13,4 +13,8 @@ pub enum Event {
     Forward(ForwardStatus),
     /// Profile wurden geändert; die Oberfläche lädt sie neu.
     Profiles,
+    /// Einstellungen wurden geändert.
+    Settings,
+    /// Kurzer Hinweis für den Nutzer, z. B. dass ein Forward dauerhaft unterbrochen ist.
+    Notice { text: String, problem: bool },
 }

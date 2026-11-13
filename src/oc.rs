@@ -32,6 +32,8 @@ pub struct CommandRecord {
     pub exit_code: Option<i32>,
     pub duration_ms: Option<u64>,
     pub error: Option<String>,
+    /// Wie oft derselbe Befehl schon ausgeführt wurde (regelmäßige Abfragen füllen so nicht das Protokoll).
+    pub runs: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -48,6 +50,8 @@ pub enum OcErrorKind {
     /// Der Cluster kennt diesen Ressourcentyp nicht (z. B. Projekte außerhalb von OpenShift).
     UnknownResource,
     NotFound,
+    /// Es gibt gerade keinen bereiten Pod hinter dem Ziel.
+    NoPod,
     Other,
 }
 
@@ -181,17 +185,32 @@ impl Oc {
     }
 
     /// Trägt einen Befehl ins Protokoll ein und gibt seine Nummer zurück.
+    /// Ein Befehl, der so schon einmal gelaufen und fertig ist, bekommt keinen zweiten Eintrag:
+    /// Sein Eintrag wandert nach vorn und zählt mit.
     pub fn log_start(&self, full_args: &[String]) -> u64 {
-        let rec = CommandRecord {
-            id: self.next_id.fetch_add(1, Ordering::Relaxed),
-            started_ms: now_ms(),
-            command: self.display(full_args),
-            exit_code: None,
-            duration_ms: None,
-            error: None,
+        let command = self.display(full_args);
+        let mut log = self.log.lock().unwrap();
+        let rec = match log.iter().rposition(|r| r.command == command && r.duration_ms.is_some()) {
+            Some(pos) => {
+                let mut rec = log.remove(pos).expect("Position stammt aus dieser Liste");
+                rec.started_ms = now_ms();
+                rec.exit_code = None;
+                rec.duration_ms = None;
+                rec.error = None;
+                rec.runs += 1;
+                rec
+            }
+            None => CommandRecord {
+                id: self.next_id.fetch_add(1, Ordering::Relaxed),
+                started_ms: now_ms(),
+                command,
+                exit_code: None,
+                duration_ms: None,
+                error: None,
+                runs: 1,
+            },
         };
         let id = rec.id;
-        let mut log = self.log.lock().unwrap();
         if log.len() == LOG_CAPACITY {
             log.pop_front();
         }
@@ -203,10 +222,23 @@ impl Oc {
 
     pub fn log_finish(&self, id: u64, exit_code: Option<i32>, duration: Duration, error: Option<String>) {
         let mut log = self.log.lock().unwrap();
+        let Some(pos) = log.iter().position(|r| r.id == id) else { return };
+        // Lief derselbe Befehl gleichzeitig mehrfach, gäbe es sonst mehrere fertige Einträge dafür:
+        // Die älteren gehen in diesem auf.
+        let command = log[pos].command.clone();
+        let mut absorbed = 0;
+        log.retain(|r| {
+            let twin = r.id != id && r.command == command && r.duration_ms.is_some();
+            if twin {
+                absorbed += r.runs;
+            }
+            !twin
+        });
         let Some(rec) = log.iter_mut().find(|r| r.id == id) else { return };
         rec.exit_code = exit_code;
         rec.duration_ms = Some(duration.as_millis() as u64);
         rec.error = error;
+        rec.runs += absorbed;
         let rec = rec.clone();
         drop(log);
         let _ = self.events.send(Event::Command(rec));
@@ -219,6 +251,11 @@ impl Oc {
 
     /// Führt einen kurzen Befehl aus und liefert seine Standardausgabe.
     pub async fn run(&self, context: Option<&str>, args: &[&str]) -> Result<String, OcError> {
+        self.run_within(RUN_TIMEOUT, context, args).await
+    }
+
+    /// Wie `run`, aber mit eigener Wartezeit (z. B. für die Anmeldung im Browser).
+    pub async fn run_within(&self, limit: Duration, context: Option<&str>, args: &[&str]) -> Result<String, OcError> {
         let full = Self::full_args(context, args);
         let id = self.log_start(&full);
         let started = Instant::now();
@@ -230,7 +267,7 @@ impl Oc {
                 return Err(OcError { kind: OcErrorKind::NotInstalled, message });
             }
         };
-        let output = match tokio::time::timeout(RUN_TIMEOUT, child.wait_with_output()).await {
+        let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
             Ok(Ok(o)) => o,
             Ok(Err(e)) => {
                 let message = format!("Fehler beim Warten auf oc: {e}");
@@ -238,7 +275,7 @@ impl Oc {
                 return Err(OcError::other(message));
             }
             Err(_) => {
-                let message = format!("Keine Antwort nach {} Sekunden", RUN_TIMEOUT.as_secs());
+                let message = format!("Keine Antwort nach {} Sekunden", limit.as_secs());
                 self.log_finish(id, None, started.elapsed(), Some(message.clone()));
                 return Err(OcError { kind: OcErrorKind::Unreachable, message });
             }
@@ -290,6 +327,41 @@ mod tests {
         assert_eq!(tidy_stderr(login), "error: You must be logged in to the server (Unauthorized)");
         assert_eq!(tidy_stderr("Unable to connect to the server: dial tcp: i/o timeout\n"), "Unable to connect to the server: dial tcp: i/o timeout");
         assert_eq!(tidy_stderr(""), "");
+    }
+
+    #[test]
+    fn a_repeated_command_reuses_its_log_entry() {
+        let (tx, _) = broadcast::channel(16);
+        let oc = Oc::new("oc".into(), tx);
+        let pods = Oc::full_args(None, &["get", "pods"]);
+        let first = oc.log_start(&pods);
+        // Solange der Befehl läuft, ist ein zweiter Start ein eigener Eintrag.
+        assert_ne!(oc.log_start(&pods), first);
+        oc.log_finish(first, Some(0), Duration::from_millis(5), None);
+        let other = oc.log_start(&Oc::full_args(None, &["get", "services"]));
+        oc.log_finish(other, Some(0), Duration::from_millis(5), None);
+        assert_eq!(oc.log_start(&pods), first);
+        let history = oc.history();
+        assert_eq!(history.len(), 3);
+        assert_eq!((history[0].id, history[0].runs, history[0].duration_ms), (first, 2, None));
+    }
+
+    #[test]
+    fn commands_that_ran_side_by_side_end_up_in_one_entry() {
+        let (tx, _) = broadcast::channel(16);
+        let oc = Oc::new("oc".into(), tx);
+        let pods = Oc::full_args(None, &["get", "pods"]);
+        let (a, b) = (oc.log_start(&pods), oc.log_start(&pods));
+        oc.log_finish(a, Some(0), Duration::from_millis(5), None);
+        oc.log_finish(b, Some(0), Duration::from_millis(7), None);
+        let history = oc.history();
+        assert_eq!(history.len(), 1);
+        assert_eq!((history[0].id, history[0].runs), (b, 2));
+        // Ein noch laufender Zwilling bleibt unberührt.
+        let (c, d) = (oc.log_start(&pods), oc.log_start(&pods));
+        assert_eq!(c, b);
+        oc.log_finish(d, Some(0), Duration::from_millis(5), None);
+        assert_eq!(oc.history().len(), 2);
     }
 
     #[test]

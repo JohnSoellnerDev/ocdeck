@@ -932,3 +932,321 @@ td:last-child {
     transition: none !important;
   }
 }
+
+/* Kleine Bedienelemente */
+.btn.sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.btn.danger {
+  background: var(--err);
+  border-color: transparent;
+  color: #fff;
+}
+.icon.active {
+  color: var(--accent);
+}
+.lock {
+  color: var(--warn);
+}
+.menu.floating {
+  position: fixed;
+  right: auto;
+  min-width: 280px;
+}
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 9px;
+  font-weight: 400;
+}
+.field.span {
+  grid-column: 1 / -1;
+}
+.page > .label {
+  padding: 20px 0 4px;
+}
+
+/* Pods, gruppiert nach Dienst */
+.phead,
+.prow {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) 150px 48px 34px 48px;
+  column-gap: 12px;
+  align-items: center;
+}
+.phead {
+  padding: 10px 8px 4px;
+  font-size: 12px;
+  color: var(--fg2);
+}
+.ghead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  margin-top: 6px;
+  padding: 6px 4px 2px 8px;
+  border-top: 1px solid var(--line);
+}
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+}
+.ghead:hover .tools,
+.tools.show,
+.tools:focus-within {
+  opacity: 1;
+}
+.want {
+  min-width: 20px;
+  text-align: center;
+}
+.prow {
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  text-align: left;
+}
+.prow:hover {
+  background: var(--hover);
+}
+.prow.on {
+  background: var(--active);
+}
+
+/* Details zu einem Pod */
+.explorer {
+  position: relative;
+}
+.panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(440px, 100%);
+  padding: 22px 22px 28px;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+  box-shadow: -14px 0 34px rgba(0, 0, 0, 0.1);
+  overflow: auto;
+}
+.wrap {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.actions {
+  flex-wrap: wrap;
+}
+.cont {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.last {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.panel .code {
+  max-height: 170px;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.panel > .label {
+  padding-top: 8px;
+}
+.ev {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.evmsg {
+  flex-basis: 100%;
+  color: var(--fg2);
+  overflow-wrap: anywhere;
+}
+
+/* Konfiguration und Vergleich */
+.cfg {
+  border-bottom: 1px solid var(--line);
+}
+.chead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.chead:disabled {
+  cursor: default;
+}
+.chead .chev {
+  color: var(--fg3);
+  transform: rotate(-90deg);
+}
+.chead[aria-expanded='true'] .chev {
+  transform: none;
+}
+.chead:disabled .chev {
+  visibility: hidden;
+}
+.kv {
+  display: grid;
+  grid-template-columns: minmax(120px, 240px) minmax(0, 1fr) 26px;
+  gap: 12px;
+  align-items: start;
+  padding: 4px 2px 6px 24px;
+}
+.kv.three {
+  grid-template-columns: minmax(120px, 220px) minmax(0, 1fr) minmax(0, 1fr);
+}
+.k {
+  padding-top: 3px;
+  color: var(--fg2);
+  overflow-wrap: anywhere;
+}
+.v {
+  max-height: 180px;
+  margin: 0 -6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+button.v:hover {
+  background: var(--hover);
+}
+.pick {
+  margin: 12px 0 4px;
+}
+.pick .in {
+  width: auto;
+  min-width: 180px;
+  max-width: 320px;
+}
+.cmp td:first-child {
+  width: 40%;
+}
+.dot.still {
+  animation: none;
+}
+
+/* Logs */
+.page.fill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.page.fill > * {
+  flex: none;
+}
+.logbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 10px;
+}
+.logbar select.in {
+  width: auto;
+  max-width: 260px;
+}
+.logbar .search {
+  margin: 0;
+}
+.chipnote {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 4px 0 10px;
+  border-radius: 8px;
+  background: var(--code);
+  white-space: nowrap;
+}
+.lognote {
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.page.fill > .logview {
+  flex: 1;
+  min-height: 0;
+}
+.logview {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--code);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre;
+  overflow: auto;
+}
+.ll.err {
+  color: var(--err);
+}
+.ll.warn {
+  color: var(--warn);
+}
+.lt {
+  margin-right: 10px;
+  color: var(--fg3);
+}
+.lp {
+  margin-right: 10px;
+}
+
+/* Terminal */
+.backdrop:has(.termwin) {
+  padding-top: 6vh;
+}
+.termwin {
+  display: flex;
+  flex-direction: column;
+  width: min(1040px, calc(100vw - 48px));
+  height: min(660px, calc(100vh - 12vh));
+  border-radius: 12px;
+  background: var(--code);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.termwin header {
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.termwin header .in {
+  width: auto;
+}
+.term {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 4px 8px 12px;
+}

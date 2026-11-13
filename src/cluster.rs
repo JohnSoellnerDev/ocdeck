@@ -1,5 +1,8 @@
 //! Liest Cluster-Inhalte über `oc ... -o json` und reduziert sie auf das, was die Oberfläche zeigt.
 
+use std::collections::BTreeMap;
+
+use base64::Engine;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -57,6 +60,100 @@ pub struct RouteInfo {
     pub name: String,
     pub url: String,
     pub service: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Termination {
+    pub reason: String,
+    pub exit_code: Option<i64>,
+    pub finished: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ContainerDetail {
+    pub name: String,
+    pub image: String,
+    pub init: bool,
+    pub ready: bool,
+    pub restarts: u64,
+    /// Lesbarer Zustand, z. B. "läuft" oder "wartet: CrashLoopBackOff".
+    pub state: String,
+    /// Wie der vorherige Lauf dieses Containers endete.
+    pub last: Option<Termination>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct PodDetail {
+    pub name: String,
+    pub status: String,
+    pub severity: &'static str,
+    pub ready: String,
+    pub restarts: u64,
+    pub created: Option<String>,
+    pub node: Option<String>,
+    pub workload: Option<String>,
+    pub containers: Vec<ContainerDetail>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct EventInfo {
+    pub warning: bool,
+    pub reason: String,
+    pub message: String,
+    pub count: u64,
+    pub time: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct WorkloadInfo {
+    /// "deploy", "sts" oder "dc".
+    pub kind: &'static str,
+    pub name: String,
+    pub replicas: u64,
+    pub ready: u64,
+    pub images: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ConfigMapInfo {
+    pub name: String,
+    pub data: BTreeMap<String, String>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct SecretInfo {
+    pub name: String,
+    pub kind: String,
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct SecretValue {
+    /// Der Wert als Text; `None`, wenn er binär ist.
+    pub text: Option<String>,
+    pub bytes: usize,
+}
+
+/// Worauf ein Service zeigt: welche Pods und welcher Port darin.
+#[derive(Debug, PartialEq)]
+pub struct ServiceTarget {
+    pub selector: Vec<(String, String)>,
+    pub target_port: PortRef,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum PortRef {
+    Number(u16),
+    Name(String),
+}
+
+/// Ein Pod, auf den ein Forward zeigen kann.
+#[derive(Debug, PartialEq)]
+pub struct PodCandidate {
+    pub name: String,
+    /// Benannte Container-Ports.
+    pub ports: Vec<(String, u16)>,
 }
 
 fn parse(json: &str) -> Result<Value, OcError> {
@@ -278,6 +375,219 @@ pub fn parse_routes(json: &str) -> Result<Vec<RouteInfo>, OcError> {
     Ok(out)
 }
 
+fn termination(t: &Value) -> Termination {
+    Termination {
+        reason: text(t, "/reason").filter(|r| !r.is_empty()).unwrap_or_else(|| "Beendet".into()),
+        exit_code: t.get("exitCode").and_then(Value::as_i64),
+        finished: text(t, "/finishedAt"),
+        message: text(t, "/message").map(|m| m.trim().to_string()).filter(|m| !m.is_empty()),
+    }
+}
+
+fn container_state(c: &Value) -> String {
+    if c.pointer("/state/running").is_some() {
+        "läuft".into()
+    } else if let Some(w) = c.pointer("/state/waiting") {
+        format!("wartet: {}", text(w, "/reason").unwrap_or_else(|| "unbekannt".into()))
+    } else if let Some(t) = c.pointer("/state/terminated") {
+        format!("beendet: {}", termination(t).reason)
+    } else {
+        "unbekannt".into()
+    }
+}
+
+/// Einzelner Pod (Ausgabe von `oc get pod NAME -o json`) mit allem, was zur Fehlersuche hilft.
+pub fn parse_pod_detail(json: &str) -> Result<PodDetail, OcError> {
+    let p = parse(json)?;
+    let (status, ready, restarts) = pod_status(&p);
+    let mut containers = Vec::new();
+    for (init, spec_path, status_path) in
+        [(true, "/spec/initContainers", "/status/initContainerStatuses"), (false, "/spec/containers", "/status/containerStatuses")]
+    {
+        for spec in list(&p, spec_path) {
+            let name = text(spec, "/name").unwrap_or_default();
+            let st = list(&p, status_path).find(|s| s.get("name").and_then(Value::as_str) == Some(name.as_str()));
+            containers.push(ContainerDetail {
+                image: text(spec, "/image").unwrap_or_default(),
+                init,
+                ready: st.and_then(|s| s.get("ready")).and_then(Value::as_bool) == Some(true),
+                restarts: st.and_then(|s| s.get("restartCount")).and_then(Value::as_u64).unwrap_or(0),
+                state: st.map(container_state).unwrap_or_else(|| "noch nicht gestartet".into()),
+                last: st.and_then(|s| s.pointer("/lastState/terminated")).map(termination),
+                name,
+            });
+        }
+    }
+    Ok(PodDetail {
+        name: text(&p, "/metadata/name").unwrap_or_default(),
+        severity: severity(&status, &ready),
+        status,
+        ready,
+        restarts,
+        created: text(&p, "/metadata/creationTimestamp"),
+        node: text(&p, "/spec/nodeName"),
+        workload: workload(&p),
+        containers,
+    })
+}
+
+/// Ereignisse, neueste zuerst.
+pub fn parse_events(json: &str) -> Result<Vec<EventInfo>, OcError> {
+    let v = parse(json)?;
+    let mut out: Vec<EventInfo> = items(&v)
+        .map(|e| EventInfo {
+            warning: e.get("type").and_then(Value::as_str) == Some("Warning"),
+            reason: text(e, "/reason").unwrap_or_default(),
+            message: text(e, "/message").unwrap_or_default().trim().to_string(),
+            count: e.get("count").and_then(Value::as_u64).or_else(|| e.pointer("/series/count").and_then(Value::as_u64)).unwrap_or(1),
+            time: text(e, "/lastTimestamp")
+                .or_else(|| text(e, "/series/lastObservedTime"))
+                .or_else(|| text(e, "/eventTime"))
+                .or_else(|| text(e, "/metadata/creationTimestamp")),
+        })
+        .collect();
+    out.sort_by(|a, b| b.time.cmp(&a.time));
+    out.truncate(40);
+    Ok(out)
+}
+
+pub fn parse_workloads(json: &str, kind: &'static str) -> Result<Vec<WorkloadInfo>, OcError> {
+    let v = parse(json)?;
+    let mut out: Vec<WorkloadInfo> = items(&v)
+        .filter_map(|w| {
+            Some(WorkloadInfo {
+                kind,
+                name: text(w, "/metadata/name")?,
+                replicas: w.pointer("/spec/replicas").and_then(Value::as_u64).unwrap_or(1),
+                ready: w.pointer("/status/readyReplicas").and_then(Value::as_u64).unwrap_or(0),
+                images: list(w, "/spec/template/spec/containers").filter_map(|c| text(c, "/image")).collect(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// ConfigMaps ohne die vom Cluster selbst eingespielten Zertifikatsbündel.
+pub fn parse_configmaps(json: &str) -> Result<Vec<ConfigMapInfo>, OcError> {
+    let v = parse(json)?;
+    let mut out: Vec<ConfigMapInfo> = items(&v)
+        .filter_map(|c| {
+            let name = text(c, "/metadata/name")?;
+            if name == "kube-root-ca.crt" || name == "openshift-service-ca.crt" {
+                return None;
+            }
+            let mut data: BTreeMap<String, String> = c
+                .get("data")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                .collect();
+            for key in c.get("binaryData").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k) {
+                data.insert(key.clone(), "(binär)".into());
+            }
+            Some(ConfigMapInfo { name, data })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Secrets nur mit Namen und Schlüsseln, ohne Werte. Vom Cluster erzeugte Konto-Tokens bleiben draußen.
+pub fn parse_secrets(json: &str) -> Result<Vec<SecretInfo>, OcError> {
+    let v = parse(json)?;
+    let mut out: Vec<SecretInfo> = items(&v)
+        .filter_map(|s| {
+            let kind = text(s, "/type").unwrap_or_else(|| "Opaque".into());
+            if kind == "kubernetes.io/service-account-token" || kind == "kubernetes.io/dockercfg" {
+                return None;
+            }
+            Some(SecretInfo {
+                name: text(s, "/metadata/name")?,
+                kind,
+                keys: s.get("data").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k.clone()).collect(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Einzelner Wert aus `oc get secret NAME -o json`.
+pub fn secret_value(json: &str, key: &str) -> Result<SecretValue, OcError> {
+    let v = parse(json)?;
+    let raw = v
+        .get("data")
+        .and_then(|d| d.get(key))
+        .and_then(Value::as_str)
+        .ok_or_else(|| OcError::other(format!("Der Schlüssel „{key}“ fehlt in diesem Secret.")))?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw)
+        .map_err(|_| OcError::other("Der Wert ist nicht lesbar kodiert."))?;
+    let size = bytes.len();
+    Ok(SecretValue { text: String::from_utf8(bytes).ok(), bytes: size })
+}
+
+fn label_map(v: &Value, pointer: &str) -> Vec<(String, String)> {
+    v.pointer(pointer)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+        .collect()
+}
+
+/// Selector und Zielport eines Service für den Port `port`. `None`, wenn der Service den Port
+/// nicht kennt oder keine Pods auswählt.
+pub fn parse_service_target(json: &str, port: u16) -> Option<ServiceTarget> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let selector = label_map(&v, "/spec/selector");
+    if selector.is_empty() {
+        return None;
+    }
+    let entry = list(&v, "/spec/ports").find(|p| p.get("port").and_then(Value::as_u64) == Some(u64::from(port)))?;
+    let target_port = match entry.get("targetPort") {
+        Some(Value::String(name)) => PortRef::Name(name.clone()),
+        Some(Value::Number(n)) => PortRef::Number(u16::try_from(n.as_u64()?).ok()?),
+        _ => PortRef::Number(port),
+    };
+    Some(ServiceTarget { selector, target_port })
+}
+
+/// Labels, mit denen ein Deployment, StatefulSet oder eine DeploymentConfig seine Pods auswählt.
+pub fn parse_workload_selector(json: &str) -> Vec<(String, String)> {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return Vec::new() };
+    let labels = label_map(&v, "/spec/selector/matchLabels");
+    if labels.is_empty() { label_map(&v, "/spec/selector") } else { labels }
+}
+
+/// Wählt aus einer Pod-Liste den jüngsten, der bereit ist und nicht gerade beendet wird.
+pub fn pick_pod(json: &str) -> Option<PodCandidate> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    items(&v)
+        .filter(|p| {
+            p.pointer("/metadata/deletionTimestamp").is_none()
+                && p.pointer("/status/phase").and_then(Value::as_str) == Some("Running")
+                && list(p, "/status/conditions").any(|c| {
+                    c.get("type").and_then(Value::as_str) == Some("Ready")
+                        && c.get("status").and_then(Value::as_str) == Some("True")
+                })
+        })
+        .max_by_key(|p| text(p, "/metadata/creationTimestamp"))
+        .and_then(|p| {
+            Some(PodCandidate {
+                name: text(p, "/metadata/name")?,
+                ports: list(p, "/spec/containers")
+                    .flat_map(|c| list(c, "/ports"))
+                    .filter_map(|port| {
+                        Some((text(port, "/name")?, u16::try_from(port.get("containerPort")?.as_u64()?).ok()?))
+                    })
+                    .collect(),
+            })
+        })
+}
+
 pub async fn contexts(oc: &Oc) -> Result<Vec<ContextInfo>, OcError> {
     parse_contexts(&oc.run(None, &["config", "view", "-o", "json"]).await?)
 }
@@ -314,6 +624,49 @@ pub async fn pods(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<PodInfo
 pub async fn services(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ServiceInfo>, OcError> {
     let ns = format!("--namespace={namespace}");
     parse_services(&oc.run(Some(context), &["get", "services", &ns, "-o", "json"]).await?)
+}
+
+pub async fn pod_detail(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<PodDetail, OcError> {
+    let ns = format!("--namespace={namespace}");
+    parse_pod_detail(&oc.run(Some(context), &["get", "pod", name, &ns, "-o", "json"]).await?)
+}
+
+pub async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<Vec<EventInfo>, OcError> {
+    let ns = format!("--namespace={namespace}");
+    let field = format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={name}");
+    parse_events(&oc.run(Some(context), &["get", "events", &ns, &field, "-o", "json"]).await?)
+}
+
+/// Deployments und StatefulSets, auf OpenShift zusätzlich DeploymentConfigs.
+/// Fehlt für eine der Arten das Recht, bleibt sie einfach weg.
+pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool) -> Result<Vec<WorkloadInfo>, OcError> {
+    let ns = format!("--namespace={namespace}");
+    let mut out = parse_workloads(&oc.run(Some(context), &["get", "deployments.apps", &ns, "-o", "json"]).await?, "deploy")?;
+    if let Ok(json) = oc.run(Some(context), &["get", "statefulsets.apps", &ns, "-o", "json"]).await {
+        out.extend(parse_workloads(&json, "sts")?);
+    }
+    if openshift {
+        if let Ok(json) = oc.run(Some(context), &["get", "deploymentconfigs.apps.openshift.io", &ns, "-o", "json"]).await {
+            out.extend(parse_workloads(&json, "dc")?);
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+pub async fn configmaps(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ConfigMapInfo>, OcError> {
+    let ns = format!("--namespace={namespace}");
+    parse_configmaps(&oc.run(Some(context), &["get", "configmaps", &ns, "-o", "json"]).await?)
+}
+
+pub async fn secrets(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<SecretInfo>, OcError> {
+    let ns = format!("--namespace={namespace}");
+    parse_secrets(&oc.run(Some(context), &["get", "secrets", &ns, "-o", "json"]).await?)
+}
+
+pub async fn secret(oc: &Oc, context: &str, namespace: &str, name: &str, key: &str) -> Result<SecretValue, OcError> {
+    let ns = format!("--namespace={namespace}");
+    secret_value(&oc.run(Some(context), &["get", "secret", name, &ns, "-o", "json"]).await?, key)
 }
 
 pub async fn routes(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<RouteInfo>, OcError> {
@@ -424,6 +777,118 @@ mod tests {
         let mut p = pod(json!({"phase": "Running"}));
         p["metadata"]["ownerReferences"] = json!([{"kind": "StatefulSet", "name": "postgres"}]);
         assert_eq!(only(p).workload.as_deref(), Some("postgres"));
+    }
+
+    #[test]
+    fn pod_detail_shows_how_the_last_run_ended() {
+        let json = json!({
+            "metadata": {"name": "notification-worker-56cbc59b6d-pcgwc", "creationTimestamp": "2026-11-13T10:00:00Z",
+                "ownerReferences": [{"kind": "ReplicaSet", "name": "notification-worker-56cbc59b6d"}]},
+            "spec": {"nodeName": "node-1",
+                "initContainers": [{"name": "migrate", "image": "migrate:1"}],
+                "containers": [{"name": "worker", "image": "registry.example/worker:0.9.1"}]},
+            "status": {"phase": "Running",
+                "initContainerStatuses": [{"name": "migrate", "ready": true, "restartCount": 0,
+                    "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}}],
+                "containerStatuses": [{"name": "worker", "ready": false, "restartCount": 7,
+                    "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                    "lastState": {"terminated": {"exitCode": 1, "reason": "Error", "finishedAt": "2026-11-13T11:40:57Z",
+                        "message": " SMTP_HOST fehlt\n"}}}]}
+        });
+        let d = parse_pod_detail(&json.to_string()).unwrap();
+        assert_eq!((d.status.as_str(), d.severity, d.restarts, d.node.as_deref()), ("CrashLoopBackOff", "error", 7, Some("node-1")));
+        assert_eq!(d.containers.len(), 2);
+        assert!(d.containers[0].init && d.containers[0].state == "beendet: Completed");
+        let worker = &d.containers[1];
+        assert_eq!(worker.state, "wartet: CrashLoopBackOff");
+        let last = worker.last.as_ref().unwrap();
+        assert_eq!((last.reason.as_str(), last.exit_code, last.message.as_deref()), ("Error", Some(1), Some("SMTP_HOST fehlt")));
+    }
+
+    #[test]
+    fn events_come_newest_first() {
+        let json = json!({"items": [
+            {"type": "Normal", "reason": "Started", "message": "Container started", "count": 1, "lastTimestamp": "2026-11-13T11:40:57Z"},
+            {"type": "Warning", "reason": "BackOff", "message": "Back-off restarting failed container", "count": 12,
+                "lastTimestamp": "2026-11-13T11:45:00Z"},
+            {"type": "Normal", "reason": "Scheduled", "message": "ok", "eventTime": "2026-11-13T10:00:00.000000Z"}
+        ]});
+        let e = parse_events(&json.to_string()).unwrap();
+        assert_eq!(e.iter().map(|x| x.reason.as_str()).collect::<Vec<_>>(), vec!["BackOff", "Started", "Scheduled"]);
+        assert!(e[0].warning && e[0].count == 12 && e[2].count == 1);
+    }
+
+    #[test]
+    fn workloads_report_replicas_and_images() {
+        let json = json!({"items": [{"metadata": {"name": "payment-api"}, "spec": {"replicas": 2,
+            "template": {"spec": {"containers": [{"image": "registry.example/payment-api:1.42.0"}]}}},
+            "status": {"readyReplicas": 1}}]});
+        let w = parse_workloads(&json.to_string(), "deploy").unwrap().remove(0);
+        assert_eq!((w.kind, w.replicas, w.ready), ("deploy", 2, 1));
+        assert_eq!(w.images, vec!["registry.example/payment-api:1.42.0"]);
+    }
+
+    #[test]
+    fn config_lists_hide_cluster_internals_and_secret_values() {
+        let cms = json!({"items": [
+            {"metadata": {"name": "kube-root-ca.crt"}, "data": {"ca.crt": "..."}},
+            {"metadata": {"name": "payment-api-config"}, "data": {"LOG_LEVEL": "INFO"}, "binaryData": {"logo.png": "AAAA"}}
+        ]});
+        let c = parse_configmaps(&cms.to_string()).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].data["LOG_LEVEL"], "INFO");
+        assert_eq!(c[0].data["logo.png"], "(binär)");
+
+        let secrets = json!({"items": [
+            {"metadata": {"name": "default-token-abc"}, "type": "kubernetes.io/service-account-token", "data": {"token": "eA=="}},
+            {"metadata": {"name": "postgres-credentials"}, "type": "Opaque", "data": {"password": "czNjcjN0", "username": "YXBw"}}
+        ]});
+        let s = parse_secrets(&secrets.to_string()).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].keys, vec!["password", "username"]);
+        assert!(!serde_json::to_string(&s).unwrap().contains("czNjcjN0"));
+
+        let one = json!({"data": {"password": "czNjcjN0", "keystore": "//79/A=="}}).to_string();
+        assert_eq!(secret_value(&one, "password").unwrap(), SecretValue { text: Some("s3cr3t".into()), bytes: 6 });
+        assert_eq!(secret_value(&one, "keystore").unwrap(), SecretValue { text: None, bytes: 4 });
+        assert!(secret_value(&one, "fehlt").is_err());
+    }
+
+    #[test]
+    fn a_service_resolves_to_selector_and_target_port() {
+        let svc = json!({"spec": {"selector": {"app": "payment-api"}, "ports": [
+            {"name": "http", "port": 8080, "targetPort": "web"}, {"port": 9090, "targetPort": 9091}, {"port": 7000}]}}).to_string();
+        let named = parse_service_target(&svc, 8080).unwrap();
+        assert_eq!(named.selector, vec![("app".to_string(), "payment-api".to_string())]);
+        assert_eq!(named.target_port, PortRef::Name("web".into()));
+        assert_eq!(parse_service_target(&svc, 9090).unwrap().target_port, PortRef::Number(9091));
+        assert_eq!(parse_service_target(&svc, 7000).unwrap().target_port, PortRef::Number(7000));
+        assert_eq!(parse_service_target(&svc, 1234), None);
+        let headless = json!({"spec": {"ports": [{"port": 8080}]}}).to_string();
+        assert_eq!(parse_service_target(&headless, 8080), None);
+
+        let deploy = json!({"spec": {"selector": {"matchLabels": {"app": "x"}}}}).to_string();
+        assert_eq!(parse_workload_selector(&deploy), vec![("app".to_string(), "x".to_string())]);
+        let dc = json!({"spec": {"selector": {"deploymentconfig": "x"}}}).to_string();
+        assert_eq!(parse_workload_selector(&dc), vec![("deploymentconfig".to_string(), "x".to_string())]);
+    }
+
+    #[test]
+    fn the_newest_ready_pod_is_picked() {
+        let ready = |name: &str, created: &str| json!({
+            "metadata": {"name": name, "creationTimestamp": created},
+            "spec": {"containers": [{"ports": [{"name": "web", "containerPort": 8443}, {"containerPort": 9000}]}]},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+        });
+        let mut terminating = ready("neu-aber-endet", "2026-11-13T12:00:00Z");
+        terminating["metadata"]["deletionTimestamp"] = json!("2026-11-13T12:05:00Z");
+        let mut starting = ready("startet-noch", "2026-11-13T12:10:00Z");
+        starting["status"]["conditions"] = json!([{"type": "Ready", "status": "False"}]);
+        let pods = json!({"items": [ready("alt", "2026-11-13T09:00:00Z"), ready("neu", "2026-11-13T11:00:00Z"), terminating, starting]});
+        let pick = pick_pod(&pods.to_string()).unwrap();
+        assert_eq!(pick.name, "neu");
+        assert_eq!(pick.ports, vec![("web".to_string(), 8443)]);
+        assert_eq!(pick_pod(&json!({"items": []}).to_string()), None);
     }
 
     #[test]

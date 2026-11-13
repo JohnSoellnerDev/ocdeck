@@ -1,0 +1,117 @@
+//! Einstellungen und der gemerkte Zustand zwischen zwei Starts.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Favorite {
+    pub context: String,
+    pub namespace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    /// Cluster, in denen ocdeck nichts verändern darf (kein Löschen, Skalieren, Neustarten, keine Shell).
+    #[serde(default)]
+    pub protected_contexts: Vec<String>,
+    /// Gemerkte Namespaces; in ihnen wird auch auf abstürzende Pods geachtet.
+    #[serde(default)]
+    pub favorites: Vec<Favorite>,
+    #[serde(default = "yes")]
+    pub notifications: bool,
+    /// Beim Start die Forwards wieder einschalten, die zuletzt liefen.
+    #[serde(default = "yes")]
+    pub restore: bool,
+    /// Eingeschaltete Forwards als (Profil, Forward).
+    #[serde(default)]
+    pub running: Vec<(String, String)>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { protected_contexts: Vec::new(), favorites: Vec::new(), notifications: true, restore: true, running: Vec::new() }
+    }
+}
+
+pub struct SettingsStore {
+    path: PathBuf,
+    data: Mutex<Settings>,
+}
+
+impl SettingsStore {
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        let path = dir.join("settings.json");
+        let data = match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{} ist beschädigt: {e}", path.display()))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
+            Err(e) => return Err(format!("{} lässt sich nicht lesen: {e}", path.display())),
+        };
+        Ok(Self { path, data: Mutex::new(data) })
+    }
+
+    pub fn get(&self) -> Settings {
+        self.data.lock().unwrap().clone()
+    }
+
+    pub fn is_protected(&self, context: &str) -> bool {
+        self.data.lock().unwrap().protected_contexts.iter().any(|c| c == context)
+    }
+
+    /// Ändert die Einstellungen und schreibt sie sofort auf die Platte.
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+        let mut data = self.data.lock().unwrap();
+        let mut next = data.clone();
+        change(&mut next);
+        if next != *data {
+            let err = |e: io::Error| format!("Einstellungen konnten nicht gespeichert werden ({}): {e}", self.path.display());
+            if let Some(dir) = self.path.parent() {
+                fs::create_dir_all(dir).map_err(err)?;
+            }
+            let text = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
+            let tmp = self.path.with_extension("json.tmp");
+            fs::write(&tmp, text + "\n").map_err(err)?;
+            fs::rename(&tmp, &self.path).map_err(err)?;
+            *data = next;
+        }
+        Ok(data.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_a_restart_and_old_files_get_defaults() {
+        let dir = std::env::temp_dir().join(format!("ocdeck-settings-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::load(&dir).unwrap();
+        assert!(store.get().notifications && store.get().restore);
+        store
+            .update(|s| {
+                s.protected_contexts.push("prod".into());
+                s.running.push(("p".into(), "f".into()));
+                s.notifications = false;
+            })
+            .unwrap();
+        let again = SettingsStore::load(&dir).unwrap();
+        assert!(again.is_protected("prod") && !again.is_protected("dev"));
+        assert_eq!(again.get().running, vec![("p".to_string(), "f".to_string())]);
+        assert!(!again.get().notifications);
+
+        // Eine Datei aus einer älteren Version, der Felder fehlen.
+        fs::write(dir.join("settings.json"), r#"{"favorites":[{"context":"dev","namespace":"a"}]}"#).unwrap();
+        let old = SettingsStore::load(&dir).unwrap().get();
+        assert!(old.notifications && old.restore && old.favorites.len() == 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -7,20 +7,37 @@ kommen.
 ocdeck meldet sich nie selbst an. Es ruft das `oc` auf, mit dem du angemeldet bist,
 und zeigt jeden ausgeführten Befehl an.
 
-## Stand
+## Was es kann
 
-Fertig und getestet:
+**Profile und Forwards**
 
-- Cluster-Kontexte aus der kubeconfig, Prüfung der Anmeldung
-- Namespaces (auf OpenShift: Projekte) mit Suche und Favoriten, Pods, Services, Routes
-- Profile mit mehreren Forwards, gespeichert als JSON; jeder Forward einzeln schaltbar
-- Überwachung: Neuaufbau nach Pod-Neustart, Meldung bei belegtem Port
-- Block für die `application.properties` je Profil, Adressen per Klick kopieren
-- Schnellsuche mit ⌘K bzw. Strg+K: Profile, Namespaces, Cluster, Aktionen
+- Profile mit mehreren Forwards, jeder einzeln schaltbar
+- Ein Forward hängt an einem ausgesuchten Pod und wird beobachtet: Endet der Pod,
+  wechselt der Forward sofort auf einen anderen
+- Meldung bei belegtem lokalem Port, mit dem Programm, das ihn hält
+- Block für die `application.properties`, auf Wunsch direkt in eine Datei geschrieben
+- Beim Start laufen die Forwards wieder, die zuletzt an waren (abschaltbar)
+
+**Cluster**
+
+- Namespaces (auf OpenShift: Projekte) mit Suche und Favoriten
+- Pods nach Dienst gruppiert, mit Skalieren, Neustart und Löschen
+- Details zu einem Pod: Zustand der Container, Ende des letzten Laufs, Ereignisse
+- Live-Logs mehrerer Pods in einer Ansicht, mit Filter, dazu die Logs des vorherigen Laufs
+- Terminal im Pod
+- ConfigMaps und Secrets; Secret-Werte erst auf Klick
+- Vergleich zweier Namespaces: Versionen der Dienste und Unterschiede in den ConfigMaps
+- Schreibschutz je Cluster: dann gibt es kein Löschen, Skalieren, Neustarten und kein Terminal
+
+**Drumherum**
+
+- Schnellsuche mit ⌘K bzw. Strg+K
+- Anmelden per Knopf (`oc login --web`), wenn die Anmeldung abgelaufen ist
+- Benachrichtigung, wenn ein Forward dauerhaft abbricht oder ein Pod in einem
+  Favoriten-Namespace wiederholt abstürzt
 - Verlauf aller `oc`-Befehle
 
-Noch offen: Fenster mit Menüleisten-Icon (Tauri), ArgoCD-Sync, Logs, Shell,
-ConfigMaps und Secrets.
+Noch offen: ArgoCD-Sync.
 
 ## Bauen und starten
 
@@ -48,35 +65,89 @@ Start neu ist; ohne ihn nimmt die lokale Schnittstelle keine Anfragen an.
 | `--port N` | Port der Oberfläche (Standard 4780, `0` wählt einen freien) |
 | `--no-open` | Browser nicht öffnen, nur den Link ausgeben |
 | `--oc PFAD` | anderes `oc` verwenden |
-| `--config-dir ORDNER` | Ablage der Profile (Standard: Einstellungsordner des Systems, Unterordner `ocdeck`) |
+| `--config-dir ORDNER` | Ablage von Profilen und Einstellungen (Standard: Einstellungsordner des Systems, Unterordner `ocdeck`) |
+
+## Aus Skripten und der IDE
+
+| Befehl | Wirkung |
+| --- | --- |
+| `ocdeck up <profil>` | startet das Profil und wartet, bis alle Forwards stehen |
+| `ocdeck down <profil>` | stoppt es |
+| `ocdeck status` | zeigt Profile und Forwards |
+| `ocdeck open` | öffnet die Oberfläche des laufenden ocdeck |
+| `ocdeck quit` | beendet das laufende ocdeck samt Forwards |
+
+`ocdeck up` endet mit einem Fehler, wenn nicht alle Forwards stehen oder die
+Properties-Datei nicht geschrieben werden konnte. Läuft noch kein ocdeck, startet
+`up` eines im Hintergrund; es bleibt bestehen, bis du `ocdeck quit` aufrufst.
+
+In IntelliJ: Run-Konfiguration des Tests öffnen, unter „Before launch“ ein
+„External tool“ hinzufügen, als Programm den Pfad zu `ocdeck` und als Argumente
+`up "Name des Profils"` eintragen. Der Test startet dann erst, wenn die Forwards stehen.
+
+## Properties
+
+Jeder Forward kann eine Zeile für die `application.properties` tragen. Darin gilt:
+
+| Platzhalter | wird ersetzt durch |
+| --- | --- |
+| `{port}` | den lokalen Port des Forwards |
+| `{secret:name/schlüssel}` | den Wert aus einem Secret im Namespace des Profils |
+| `{configmap:name/schlüssel}` | den Wert aus einer ConfigMap |
+
+Trägst du im Profil eine Properties-Datei ein, schreibt ocdeck den Block bei jedem
+Start des Profils dorthin. Eine vorhandene Datei wird nur ersetzt, wenn sie von
+ocdeck stammt (erste Zeile `# ocdeck:`); so kann eine eigene `application.properties`
+nicht versehentlich verloren gehen. Enthält der Block Secret-Werte, ist die Datei nur
+für dich lesbar. Nimm eine eigene Datei wie `application-local.properties` und halte
+sie aus dem Repo heraus.
+
+## Fenster mit Icon in der Menüleiste
+
+Unter `app/` liegt eine Hülle, die dieselbe Oberfläche in einem eigenen Fenster zeigt
+und die Profile in der Menüleiste zum An- und Ausschalten anbietet:
+
+```sh
+cargo run --release -p ocdeck-app
+```
+
+Stand: Der Code besteht die Kompilierprüfung für macOS, gelaufen ist die Hülle aber
+noch auf keinem Mac. Läuft sie nicht, bleibt `./target/release/ocdeck` mit der
+Oberfläche im Browser der erprobte Weg.
 
 ## Bekannte Grenzen
 
-- `oc port-forward` bemerkt einen Pod-Neustart erst, wenn jemand den Forward benutzt.
-  Die erste Verbindung danach schlägt fehl, ocdeck baut den Forward dann binnen etwa
-  einer Sekunde neu auf.
-- Beim Beenden (Strg+C, Terminal schließen) nimmt ocdeck seine Forwards mit. Wird es
-  hart abgeschossen (`kill -9`), bleiben die `oc port-forward`-Prozesse übrig und
-  halten ihre Ports; ocdeck zeigt dann am Forward, welcher Prozess den Port belegt.
+- Beim Beenden (Strg+C, Terminal schließen, `ocdeck quit`) nimmt ocdeck seine Forwards
+  mit. Wird es hart abgeschossen (`kill -9`), bleiben die `oc port-forward`-Prozesse
+  übrig und halten ihre Ports; ocdeck zeigt dann am Forward, welcher Prozess den Port belegt.
+- Benachrichtigungen kommen auf macOS über `osascript` und erscheinen unter dem Namen
+  des Skript-Editors. Auf Linux braucht es `notify-send`.
+- „Anmelden“ ruft `oc login --web` auf; das verlangt ein `oc` ab Version 4.14.
 
 ## Aufbau
 
 - `src/oc.rs` startet `oc` und führt das Befehlsprotokoll.
-- `src/cluster.rs` liest Kontexte, Namespaces, Pods, Services und Routes.
-- `src/profiles.rs` speichert und prüft die Profile.
-- `src/forward.rs` überwacht die `oc port-forward`-Prozesse.
+- `src/cluster.rs` liest Kontexte, Namespaces, Pods, Workloads, Konfiguration.
+- `src/profiles.rs` speichert und prüft die Profile, `src/settings.rs` die Einstellungen.
+- `src/forward.rs` überwacht die `oc port-forward`-Prozesse und ihre Pods.
+- `src/props.rs` füllt die Platzhalter und schreibt die Properties-Datei.
+- `src/logs.rs` und `src/shell.rs` sind Logs und Terminal.
+- `src/watch.rs` und `src/notify.rs` melden Probleme.
 - `src/server.rs` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token).
+- `src/runtime.rs` und `src/main.rs` sind die Befehlszeile.
 - `ui/` ist die Oberfläche (Svelte); der Build wird in das Programm eingebettet.
+- `app/` ist die Fenster-Hülle (Tauri).
 
 ## Entwickeln und testen
 
 ```sh
 dev/cluster-up.sh        # Übungs-Cluster (kind in Docker) mit Demo-Diensten, alles unter .dev/
 cargo test               # Tests des Kerns
+node tests/api.cjs       # Schnittstelle und Befehlszeile gegen den Übungs-Cluster
 node tests/e2e.cjs       # bedient die echte Oberfläche gegen den Übungs-Cluster
 dev/cluster-stop.sh      # Übungs-Cluster anhalten (cluster-up.sh startet ihn wieder)
 dev/cluster-down.sh      # Übungs-Cluster ganz entfernen
 ```
 
-Der End-to-End-Test braucht `playwright-core` (Pfad in `PLAYWRIGHT_CORE`) und einen
-Chromium (Pfad in `CHROMIUM_BIN`).
+Der Oberflächen-Test braucht `playwright-core` (Pfad in `PLAYWRIGHT_CORE`) und einen
+Chromium (Pfad in `CHROMIUM_BIN`). `dev/make-icons.py` erzeugt die Icons der Fenster-Hülle.

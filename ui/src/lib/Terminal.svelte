@@ -1,0 +1,69 @@
+<script lang="ts">
+  // Terminal in einem Pod. Die Verbindung läuft über einen WebSocket zu `oc exec`.
+  import { FitAddon } from '@xterm/addon-fit';
+  import { Terminal } from '@xterm/xterm';
+  import '@xterm/xterm/css/xterm.css';
+  import { untrack } from 'svelte';
+  import { shellUrl } from './api';
+  import Icon from './Icon.svelte';
+  import { ui } from './state.svelte';
+
+  let host = $state<HTMLElement>();
+  let container = $state(untrack(() => ui.shell?.containers[0] ?? ''));
+
+  $effect(() => {
+    const session = ui.shell;
+    const target = container;
+    if (!session || !host) return;
+    const css = getComputedStyle(document.documentElement);
+    const color = (name: string) => css.getPropertyValue(name).trim();
+    const term = new Terminal({
+      fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+      fontSize: 12.5,
+      cursorBlink: true,
+      theme: { background: color('--code'), foreground: color('--fg'), cursor: color('--fg'), selectionBackground: color('--fg3') },
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(host);
+    fit.fit();
+    term.focus();
+
+    const socket = new WebSocket(shellUrl(session.context, session.namespace, session.pod, target));
+    socket.binaryType = 'arraybuffer';
+    const send = (message: object) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
+    socket.onopen = () => send({ t: 'r', c: term.cols, r: term.rows });
+    socket.onmessage = (e) => term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
+    socket.onclose = () => term.write('\r\n\x1b[2mSitzung beendet\x1b[0m\r\n');
+    const typed = term.onData((d) => send({ t: 'i', d }));
+    const resized = term.onResize(({ cols, rows }) => send({ t: 'r', c: cols, r: rows }));
+    const observer = new ResizeObserver(() => fit.fit());
+    observer.observe(host);
+    return () => {
+      observer.disconnect();
+      typed.dispose();
+      resized.dispose();
+      socket.onclose = null;
+      socket.close();
+      term.dispose();
+    };
+  });
+</script>
+
+{#if ui.shell}
+  <div class="backdrop">
+    <div class="termwin" role="dialog" aria-label="Terminal">
+      <header class="row">
+        <Icon name="terminal" />
+        <code class="grow ell">{ui.shell.pod}</code>
+        {#if ui.shell.containers.length > 1}
+          <select class="in" aria-label="Container" bind:value={container}>
+            {#each ui.shell.containers as c (c)}<option value={c}>{c}</option>{/each}
+          </select>
+        {/if}
+        <button class="icon" aria-label="Terminal schließen" onclick={() => (ui.shell = null)}><Icon name="x" /></button>
+      </header>
+      <div class="term" bind:this={host}></div>
+    </div>
+  </div>
+{/if}
