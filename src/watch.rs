@@ -1,7 +1,7 @@
 //! Hintergrundaufgaben, die den Nutzer auf Probleme hinweisen.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -31,9 +31,11 @@ fn alert(app: &App, text: String) {
 pub fn forward_alerts(app: Arc<App>) {
     let delay = seconds("OCDECK_ALERT_SECS", DEFAULT_ALERT_SECS);
     let mut events = app.events.subscribe();
-    let pending: Arc<Mutex<HashSet<(String, String)>>> = Arc::default();
+    // Je unterbrochenem Forward die Nummer der laufenden Wartezeit.
+    let pending: Arc<Mutex<HashMap<(String, String), u64>>> = Arc::default();
     tokio::spawn(async move {
         let mut last: HashMap<(String, String), FwState> = HashMap::new();
+        let mut serial = 0u64;
         loop {
             let status = match events.recv().await {
                 Ok(Event::Forward(s)) => s,
@@ -42,15 +44,28 @@ pub fn forward_alerts(app: Arc<App>) {
             };
             let key = (status.profile_id.clone(), status.forward_id.clone());
             let before = last.insert(key.clone(), status.state);
-            let broke = before == Some(FwState::Active)
-                && matches!(status.state, FwState::Reconnecting | FwState::PortBusy | FwState::Failed);
-            if !broke || !pending.lock().unwrap().insert(key.clone()) {
+            if matches!(status.state, FwState::Active | FwState::Stopped | FwState::Starting) {
+                // Wieder da, gestoppt oder vom Nutzer neu gestartet: Die Unterbrechung ist vorbei, die Wartezeit verfällt.
+                pending.lock().unwrap().remove(&key);
                 continue;
             }
+            if before != Some(FwState::Active) || pending.lock().unwrap().contains_key(&key) {
+                continue;
+            }
+            serial += 1;
+            let ticket = serial;
+            pending.lock().unwrap().insert(key.clone(), ticket);
             let (app, pending) = (app.clone(), pending.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(delay).await;
-                pending.lock().unwrap().remove(&key);
+                {
+                    // Nur melden, wenn der Forward seitdem durchgehend unterbrochen war.
+                    let mut pending = pending.lock().unwrap();
+                    if pending.get(&key) != Some(&ticket) {
+                        return;
+                    }
+                    pending.remove(&key);
+                }
                 let now = app.forwards.statuses().into_iter().find(|s| s.profile_id == key.0 && s.forward_id == key.1);
                 let Some(now) = now.filter(|s| !matches!(s.state, FwState::Active | FwState::Stopped)) else { return };
                 let Some(profile) = app.store.get(&key.0) else { return };

@@ -105,7 +105,16 @@ const portForwardProcesses = () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN });
   const context = await browser.newContext({ viewport: { width: 1180, height: 760 }, colorScheme: 'dark' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://127.0.0.1:${PORT}` });
+  // Alles, was die Oberfläche lädt oder anspricht, muss vom lokalen ocdeck kommen.
+  const own = (url) => new RegExp(`^(http|ws)://127\\.0\\.0\\.1:${PORT}/`).test(url) || /^(data|blob|about):/.test(url);
+  const traffic = { total: 0, foreign: [] };
+  const record = (url) => {
+    traffic.total += 1;
+    if (!own(url)) traffic.foreign.push(url);
+  };
+  context.on('request', (r) => record(r.url()));
   const page = await context.newPage();
+  page.on('websocket', (ws) => record(ws.url()));
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && pageErrors.push(m.text()));
@@ -334,8 +343,12 @@ const portForwardProcesses = () => {
     await logview.getByText('server is listening').first().waitFor({ timeout: 15000 });
     check('Live-Logs aller Pods in einer Ansicht', true);
     await page.waitForTimeout(500);
-    const times = await logview.locator('.lt').allInnerTexts();
-    check('Zeilen stehen in zeitlicher Reihenfolge', times.length > 3 && times.every((t, i) => i === 0 || times[i - 1] <= t), times.slice(0, 6).join(' '));
+    // Verglichen wird der volle Zeitstempel: Die angezeigte Uhrzeit allein springt über Mitternacht zurück.
+    const stamps = await logview.locator('.lt').evaluateAll((els) => els.map((e) => ({ at: e.dataset.t, shown: e.textContent })));
+    const times = stamps.map((s) => s.at);
+    check('Zeilen stehen in zeitlicher Reihenfolge', times.length > 3 && times.every((t, i) => t && (i === 0 || times[i - 1] <= t)), times.slice(0, 3).join(' '));
+    const otherDay = (iso) => new Date(iso).toDateString() !== new Date().toDateString();
+    check('Zeilen von einem anderen Tag zeigen das Datum', stamps.every((s) => /^\d\d\.\d\d\. /.test(s.shown) === otherDay(s.at)), stamps[0]?.shown);
     await page.getByLabel('Logs filtern').fill('Ready to accept');
     const filtered = await logview.locator('.ll').allInnerTexts();
     check('Filter zeigt nur passende Zeilen', filtered.length >= 1 && filtered.every((l) => l.includes('Ready to accept')), filtered.length + ' Zeilen');
@@ -450,6 +463,7 @@ const portForwardProcesses = () => {
     await page.getByText('ocdeck antwortet nicht mehr').waitFor({ timeout: 10000 });
     check('Oberfläche meldet, wenn ocdeck nicht mehr läuft', true);
 
+    check('Oberfläche spricht nur mit dem lokalen ocdeck', traffic.total > 20 && traffic.foreign.length === 0, traffic.foreign.slice(0, 3).join(' | ') || `${traffic.total} Anfragen`);
     const unexpected = pageErrors.filter((e) => !/Failed to load resource|ERR_CONNECTION_REFUSED|net::ERR/.test(e));
     check('Keine Fehler in der Browser-Konsole', unexpected.length === 0, unexpected.slice(0, 3).join(' | '));
   } catch (e) {

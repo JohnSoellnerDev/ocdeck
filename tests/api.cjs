@@ -60,10 +60,11 @@ function httpGet(port) {
     req.on('timeout', () => req.destroy());
   });
 }
-const portOpen = (port) =>
+const portOpen = (port, host = '127.0.0.1') =>
   new Promise((resolve) => {
-    const s = net.connect({ host: '127.0.0.1', port });
+    const s = net.connect({ host, port, timeout: 1500 });
     s.on('connect', () => (s.destroy(), resolve(true)));
+    s.on('timeout', () => (s.destroy(), resolve(false)));
     s.on('error', () => resolve(false));
   });
 
@@ -209,6 +210,13 @@ const allActive = (profile) => async () => {
     check('Der Forward nennt seinen Pod', apiPods.includes(firstPod), firstPod);
     check('Auch ein Deployment als Ziel wird aufgelöst', /^ledger-service-/.test(fwd.find((x) => x.forward_id === profile.forwards[2].id).pod || ''));
     check('HTTP kommt an', (await httpGet(API_PORT)) === 'payment-api in payments-dev' && (await httpGet(LEDGER_PORT)) === 'ledger-service in payments-dev');
+    // Oberfläche und Forwards hören nur auf 127.0.0.1: über die Netzwerk-Adressen des Rechners ist nichts davon erreichbar.
+    const ownAddresses = Object.values(os.networkInterfaces()).flat().filter((a) => a.family === 'IPv4' && !a.internal).map((a) => a.address);
+    const exposed = [];
+    for (const host of ownAddresses) {
+      for (const port of [PORT, API_PORT, REDIS_PORT]) if (await portOpen(port, host)) exposed.push(`${host}:${port}`);
+    }
+    check('Oberfläche und Forwards sind nur auf diesem Rechner erreichbar', exposed.length === 0, exposed.join(', ') || `${ownAddresses.length} Adressen geprüft`);
     const cmds = (await get('/commands')).body.commands;
     check('Befehlsprotokoll zeigt den Pod-Forward', cmds.some((c) => c.command.includes(`port-forward --namespace=${NS} pod/${firstPod} ${API_PORT}:8080`)));
 
@@ -331,9 +339,14 @@ const allActive = (profile) => async () => {
 
     // --- Protokoll bleibt kompakt ---
     for (let i = 0; i < 4; i++) await get('/pods' + scope());
-    const log = (await get('/commands')).body.commands;
-    // Eine gerade laufende Abfrage (die Hintergrundprüfung der Favoriten) hat kurzzeitig ihren eigenen Eintrag.
-    const podGets = log.filter((c) => c.command.endsWith(`get pods --namespace=${NS} -o json`) && c.duration_ms !== null);
+    // Läuft dieselbe Abfrage gerade (die Hintergrundprüfung der Favoriten), gilt der Eintrag so lange als laufend
+    // oder hat kurz einen Zwilling. Gezählt wird deshalb, sobald genau ein abgeschlossener Eintrag dasteht.
+    let podGets = [];
+    await until(async () => {
+      const log = (await get('/commands')).body.commands;
+      podGets = log.filter((c) => c.command.endsWith(`get pods --namespace=${NS} -o json`) && c.duration_ms !== null);
+      return podGets.length === 1 && podGets[0].runs >= 4;
+    }, 5000);
     check('Wiederholte Abfragen stehen nur einmal im Protokoll', podGets.length === 1 && podGets[0].runs >= 4, `${podGets.length} Einträge, ${podGets[0]?.runs}×`);
 
     // --- Anmelden: oc login --web wird mit der Adresse des Clusters aufgerufen ---

@@ -115,6 +115,20 @@ Stand: Der Code besteht die Kompilierprüfung für macOS, gelaufen ist die Hüll
 noch auf keinem Mac. Läuft sie nicht, bleibt `./target/release/ocdeck` mit der
 Oberfläche im Browser der erprobte Weg.
 
+## Was den Rechner verlässt
+
+ocdeck selbst baut keine Verbindung nach außen auf: kein Update-Abruf, keine Telemetrie,
+keine nachgeladenen Schriften oder Skripte. Oberfläche und Forwards hören nur auf
+127.0.0.1. Zum Cluster spricht allein dein `oc`, mit dem Ziel aus deiner kubeconfig;
+„Anmelden“ und Route-Links öffnen den Browser auf Adressen des Clusters.
+
+Die Tests halten das fest: `tests/e2e.cjs` schlägt fehl, sobald die Oberfläche etwas
+anderes als das lokale ocdeck anspricht, `tests/api.cjs`, sobald ein Port über eine
+Netzwerk-Adresse des Rechners erreichbar ist.
+
+Beim Bauen lädt `cargo` die Abhängigkeiten von crates.io (nur beim ersten Mal und wenn
+sich `Cargo.lock` ändert); danach geht es mit `cargo build --release --offline`.
+
 ## Bekannte Grenzen
 
 - Beim Beenden (Strg+C, Terminal schließen, `ocdeck quit`) nimmt ocdeck seine Forwards

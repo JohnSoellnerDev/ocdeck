@@ -34,7 +34,14 @@
 
   const shortName = (pod: string) => pod.replace(/-[a-z0-9]{8,10}-([a-z0-9]{5})$/, '-$1');
   const hue = (pod: string) => [...pod].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
-  const clock = (time: string | null) => (time ? new Date(time).toLocaleTimeString('de-DE') : '');
+  // Zeilen von einem anderen Tag bekommen das Datum dazu; sonst sähe die Reihenfolge über Mitternacht hinweg falsch aus.
+  function clock(time: string | null): string {
+    if (!time) return '';
+    const at = new Date(time);
+    const today = at.toDateString() === new Date().toDateString();
+    const day = today ? '' : at.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ';
+    return day + at.toLocaleTimeString('de-DE');
+  }
   const level = (text: string) => (/\b(ERROR|FATAL|SEVERE)\b/.test(text) ? ' err' : /\bWARN(ING)?\b/.test(text) ? ' warn' : '');
   const visible = (l: LogLine) => {
     const needle = filter.trim().toLowerCase();
@@ -47,6 +54,7 @@
     const time = document.createElement('span');
     time.className = 'lt';
     time.textContent = clock(l.time);
+    time.dataset.t = l.time ?? '';
     el.append(time);
     if (several) {
       const pod = document.createElement('span');
