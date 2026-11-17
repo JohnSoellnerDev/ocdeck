@@ -317,6 +317,32 @@ const portForwardProcesses = () => {
     await until(async () => (await page.locator('.side .nav[data-profile]').count()) === 1, 5000);
     check('Löschen fragt nach und entfernt das Profil', (await page.locator('.side .nav[data-profile]').count()) === 1);
 
+    // --- Adresse außerhalb des Namespace, über einen Pod ---
+    const EXT_PORT = 18391;
+    const extHost = 'payment-api.payments-test.svc.cluster.local';
+    await menu('Bearbeiten');
+    await button('Externe Adresse').click();
+    const extRow = page.locator('.fwedit.ext');
+    await field(extRow, 'Adresse').fill(extHost);
+    await field(extRow, 'Über Pod').fill('sts/redis');
+    await field(extRow, 'Port an der Adresse').pressSequentially('8080');
+    await page.keyboard.press('Tab');
+    check('Für die externe Adresse wird ein lokaler Port vorgeschlagen', (await field(extRow, 'Lokaler Port').inputValue()) !== '');
+    await field(extRow, 'Lokaler Port').fill(String(EXT_PORT));
+    await shot('07b-externe-adresse');
+    await button('Speichern').click();
+    await waitState(`${extHost}:8080`, 'active', 30000);
+    check('Die Adresse außerhalb ist über den Pod erreichbar', (await httpGet(EXT_PORT)) === 'payment-api in payments-test');
+    const extText = (await row(`${extHost}:8080`).innerText()).replace(/\s+/g, ' ');
+    const extPod = await row(`${extHost}:8080`).locator('[data-state]').getAttribute('data-pod');
+    check('Die Zeile nennt Adresse und Pod', extText.includes('über sts/redis') && extPod === 'redis-0', `${extText} / ${extPod}`);
+    await shot('07c-extern-aktiv');
+    await menu('Bearbeiten');
+    await page.locator('.fwedit.ext').getByRole('button', { name: 'Forward entfernen' }).click();
+    await button('Speichern').click();
+    await waitState('svc/payment-api', 'active');
+    check('Ohne die Zeile ist ihr Port wieder zu', (await httpGet(EXT_PORT)) === null && (await page.locator('.fwd').count()) === 2);
+
     // --- Pods nach Dienst gruppiert, Details zu einem Pod ---
     await openCluster();
     await button('payments-dev').click();

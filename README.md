@@ -14,6 +14,7 @@ und zeigt jeden ausgeführten Befehl an.
 - Profile mit mehreren Forwards, jeder einzeln schaltbar
 - Ein Forward hängt an einem ausgesuchten Pod und wird beobachtet: Endet der Pod,
   wechselt der Forward sofort auf einen anderen
+- Forwards auf Adressen außerhalb des Clusters, die nur von einem Pod aus erreichbar sind
 - Meldung bei belegtem lokalem Port, mit dem Programm, das ihn hält
 - Block für die `application.properties`, auf Wunsch direkt in eine Datei geschrieben
 - Beim Start laufen die Forwards wieder, die zuletzt an waren (abschaltbar)
@@ -102,6 +103,28 @@ nicht versehentlich verloren gehen. Enthält der Block Secret-Werte, ist die Dat
 für dich lesbar. Nimm eine eigene Datei wie `application-local.properties` und halte
 sie aus dem Repo heraus.
 
+## Adressen außerhalb des Clusters
+
+Manche Gegenstellen (eine Datenbank im Firmennetz, ein Partner-System) erreicht nur der
+Cluster, nicht dein Rechner. Dafür gibt es im Profil die Zeile „Externe Adresse“: Adresse
+und Port der Gegenstelle, dazu der Pod, über den die Verbindung laufen soll
+(`deploy/…`, `svc/…` oder `pod/…`). Lokal sieht das aus wie jeder andere Forward:
+`localhost:PORT`, mit `{port}` in der Property.
+
+Was im Pod geschieht, hängt davon ab, was er mitbringt:
+
+| Im Pod vorhanden | Weg |
+| --- | --- |
+| `socat` | ocdeck startet im Pod `socat TCP-LISTEN:…,bind=127.0.0.1,fork TCP:ADRESSE:PORT` und leitet mit `oc port-forward` darauf weiter. Zwei Prozesse für beliebig viele Verbindungen. |
+| `bash` (ohne socat) | ocdeck lauscht selbst auf dem lokalen Port und startet je Verbindung ein `oc exec`, das im Pod über `/dev/tcp` verbindet. |
+| nur `nc` | wie bei bash, mit `nc ADRESSE PORT` |
+
+Mit socat und bash prüft ocdeck beim Start, ob die Adresse vom Pod aus antwortet, und
+nennt sonst den Grund. Der Lauscher im Pod hört nur auf dessen 127.0.0.1 und beendet
+sich, sobald ocdeck den Forward stoppt oder selbst endet. Wird der Pod ersetzt, zieht
+der Forward auf den neuen um. Der Schreibschutz lässt diese Forwards zu, weil sie im
+Cluster nichts verändern.
+
 ## Fenster mit Icon in der Menüleiste
 
 Unter `app/` liegt eine Hülle, die dieselbe Oberfläche in einem eigenen Fenster zeigt
@@ -137,6 +160,12 @@ sich `Cargo.lock` ändert); danach geht es mit `cargo build --release --offline`
 - Benachrichtigungen kommen auf macOS über `osascript` und erscheinen unter dem Namen
   des Skript-Editors. Auf Linux braucht es `notify-send`.
 - „Anmelden“ ruft `oc login --web` auf; das verlangt ein `oc` ab Version 4.14.
+- Externe Adressen: Der Pod braucht `socat`, `bash` oder `nc`; ohne Shell geht es über
+  ihn nicht. IPv6-Adressen gehen nicht. Ohne socat kostet jede neue Verbindung einen
+  `oc exec`-Aufruf, das ist bei vielen kurzen Verbindungen spürbar langsamer.
+- Bei HTTPS-Gegenstellen passt das Zertifikat nicht zu `localhost`; der Client muss
+  dafür den Hostnamen der Gegenstelle auf 127.0.0.1 auflösen oder die Prüfung im
+  Testprofil lockern.
 
 ## Aufbau
 
@@ -144,6 +173,7 @@ sich `Cargo.lock` ändert); danach geht es mit `cargo build --release --offline`
 - `src/cluster.rs` liest Kontexte, Namespaces, Pods, Workloads, Konfiguration.
 - `src/profiles.rs` speichert und prüft die Profile, `src/settings.rs` die Einstellungen.
 - `src/forward.rs` überwacht die `oc port-forward`-Prozesse und ihre Pods.
+- `src/relay.rs` ist der Weg über einen Pod zu Adressen außerhalb.
 - `src/props.rs` füllt die Platzhalter und schreibt die Properties-Datei.
 - `src/logs.rs` und `src/shell.rs` sind Logs und Terminal.
 - `src/watch.rs` und `src/notify.rs` melden Probleme.

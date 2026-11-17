@@ -66,7 +66,15 @@ export type ServicePort = { name: string | null; port: number; target_port: stri
 export type ServiceInfo = { name: string; kind: string; ports: ServicePort[] };
 export type RouteInfo = { name: string; url: string; service: string | null };
 
-export type Forward = { id: string; target: string; remote_port: number; local_port: number; property: string };
+export type Forward = {
+  id: string;
+  target: string;
+  remote_port: number;
+  local_port: number;
+  property: string;
+  /** Adresse außerhalb; dann nennt `target` den Pod, über den es läuft, und `remote_port` den Port an der Adresse. */
+  host?: string;
+};
 
 export type Profile = {
   id: string;

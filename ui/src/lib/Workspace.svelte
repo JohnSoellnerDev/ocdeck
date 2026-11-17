@@ -11,6 +11,7 @@
     duplicateProfile,
     editProfile,
     emptyForward,
+    forwardLabel,
     forwardOn,
     forwardState,
     profileRunning,
@@ -100,14 +101,19 @@
       {@const state = status?.state ?? 'stopped'}
       {@const on = forwardOn(profile.id, f.id)}
       {@const [kind, name] = f.target.split('/')}
-      <div class="fwd" data-forward={f.target} data-restarts={status?.restarts ?? 0}>
+      {@const label = forwardLabel(f)}
+      <div class="fwd" data-forward={label} data-restarts={status?.restarts ?? 0}>
         <span
           class="dot {STATE_TONE[state]}"
           data-state={state}
           data-pod={status?.pod ?? ''}
           title={status?.pod ? `${STATE_LABEL[state]} · ${status.pod}` : STATE_LABEL[state]}
         ></span>
-        <code class="target ell"><span class="faint">{kind}/</span>{name}<span class="faint">:{f.remote_port}</span></code>
+        {#if f.host}
+          <code class="target ell" title="{label} über {f.target}">{f.host}<span class="faint">:{f.remote_port} über {f.target}</span></code>
+        {:else}
+          <code class="target ell"><span class="faint">{kind}/</span>{name}<span class="faint">:{f.remote_port}</span></code>
+        {/if}
         <span class="faint"><Icon name="arrow" size={14} /></span>
         <span class="local">
           <button class="addr" title="Adresse kopieren" onclick={() => copyText(`localhost:${f.local_port}`)}>
@@ -132,7 +138,7 @@
           class="switch"
           role="switch"
           aria-checked={on}
-          aria-label="{f.target} {on ? 'stoppen' : 'starten'}"
+          aria-label="{label} {on ? 'stoppen' : 'starten'}"
           onclick={() => attempt(() => toggleForward(profile, f))}
         >
           <span></span>

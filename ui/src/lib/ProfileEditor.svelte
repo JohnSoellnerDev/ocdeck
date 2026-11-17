@@ -1,11 +1,12 @@
 <script lang="ts">
   // Formular zum Anlegen und Bearbeiten eines Profils.
   // Namespaces und Services des gewählten Clusters werden als Vorschläge geladen.
+  // Eine Zeile kann statt auf einen Service auf eine Adresse außerhalb zeigen; sie nennt dann den Pod, über den es läuft.
   import { onMount, untrack } from 'svelte';
   import { api } from './api';
   import Icon from './Icon.svelte';
   import { addDraftForward, describe, saveDraft, suggestLocalPort, ui, type Draft, type DraftForward } from './state.svelte';
-  import type { NamespaceInfo, ServiceInfo } from './types';
+  import type { NamespaceInfo, ServiceInfo, WorkloadInfo } from './types';
 
   // Der Editor wird nur gezeigt, solange es einen Entwurf gibt. Der leere Ersatz fängt den
   // Moment ab, in dem der Entwurf schon weg ist, die Ansicht aber noch abgebaut wird.
@@ -14,6 +15,7 @@
 
   let namespaces = $state<NamespaceInfo[]>([]);
   let services = $state<ServiceInfo[]>([]);
+  let workloads = $state<WorkloadInfo[]>([]);
   let problem = $state<string | null>(null);
   let saving = $state(false);
   let nameInput = $state<HTMLInputElement>();
@@ -63,10 +65,38 @@
     };
   });
 
+  // Vorschläge für „über“: erst laden, wenn es eine Zeile mit externer Adresse gibt.
+  const anyExternal = $derived(draft.forwards.some((f) => f.external));
+  $effect(() => {
+    const context = draft.context;
+    const namespace = draft.namespace.trim();
+    workloads = [];
+    if (!anyExternal || !context || !validNamespace(namespace)) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      api.workloads(context, namespace).then(
+        (r) => current && (workloads = r.workloads),
+        () => current && (workloads = []),
+      );
+    }, 350);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  });
+
+  /** Bei einer externen Adresse den lokalen Port vorschlagen, sobald der Port feststeht. */
+  function portChosen(f: DraftForward) {
+    if (!f.external || f.remote_port == null || f.local_port != null) return;
+    const others = untrack(() => draft.forwards.filter((o) => o !== f).flatMap((o) => (o.local_port ? [o.local_port] : [])));
+    f.local_port = suggestLocalPort(f.remote_port, others);
+  }
+
   const serviceOf = (target: string) => services.find((s) => `svc/${s.name}` === target.trim());
 
   /** Nach der Wahl eines Service die Ports vorbelegen, soweit sie noch leer sind. */
   function targetChosen(f: DraftForward) {
+    if (f.external) return;
     const service = serviceOf(f.target);
     if (!service || service.ports.length === 0) return;
     if (f.remote_port == null) f.remote_port = service.ports[0].port;
@@ -136,6 +166,9 @@
   <datalist id="target-options">
     {#each services as s (s.name)}<option value="svc/{s.name}"></option>{/each}
   </datalist>
+  <datalist id="via-options">
+    {#each workloads as w (w.kind + w.name)}<option value="{w.kind}/{w.name}"></option>{/each}
+  </datalist>
 
   {#if draft.forwards.length > 0}
     <div class="cols">
@@ -147,18 +180,37 @@
     </div>
   {/if}
   {#each draft.forwards as f, i (i)}
-    {@const service = serviceOf(f.target)}
-    <div class="fwedit">
-      <input
-        class="in mono"
-        aria-label="Ziel"
-        bind:value={f.target}
-        list="target-options"
-        placeholder="svc/…"
-        autocomplete="off"
-        onchange={() => targetChosen(f)}
-      />
-      <input class="in mono" aria-label="Port im Cluster" type="number" min="1" max="65535" bind:value={f.remote_port} list="ports-{i}" />
+    {@const service = f.external ? undefined : serviceOf(f.target)}
+    <div class="fwedit" class:ext={f.external}>
+      {#if f.external}
+        <div class="stack">
+          <input class="in mono" aria-label="Adresse" bind:value={f.host} placeholder="10.20.30.40" autocomplete="off" spellcheck="false" />
+          <div class="via">
+            <span>über</span>
+            <input class="in mono" aria-label="Über Pod" bind:value={f.target} list="via-options" placeholder="deploy/…" autocomplete="off" />
+          </div>
+        </div>
+        <input
+          class="in mono"
+          aria-label="Port an der Adresse"
+          type="number"
+          min="1"
+          max="65535"
+          bind:value={f.remote_port}
+          onchange={() => portChosen(f)}
+        />
+      {:else}
+        <input
+          class="in mono"
+          aria-label="Ziel"
+          bind:value={f.target}
+          list="target-options"
+          placeholder="svc/…"
+          autocomplete="off"
+          onchange={() => targetChosen(f)}
+        />
+        <input class="in mono" aria-label="Port im Cluster" type="number" min="1" max="65535" bind:value={f.remote_port} list="ports-{i}" />
+      {/if}
       <input class="in mono" aria-label="Lokaler Port" type="number" min="1" max="65535" bind:value={f.local_port} />
       <input
         class="in mono"
@@ -175,5 +227,8 @@
       </datalist>
     </div>
   {/each}
-  <button type="button" class="addrow" onclick={addDraftForward}><Icon name="plus" size={14} />Forward</button>
+  <div class="row adds">
+    <button type="button" class="addrow" onclick={() => addDraftForward()}><Icon name="plus" size={14} />Forward</button>
+    <button type="button" class="addrow" onclick={() => addDraftForward(true)}><Icon name="plus" size={14} />Externe Adresse</button>
+  </div>
 </form>

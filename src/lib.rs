@@ -8,6 +8,7 @@ pub mod notify;
 pub mod oc;
 pub mod profiles;
 pub mod props;
+pub mod relay;
 pub mod runtime;
 pub mod server;
 pub mod settings;

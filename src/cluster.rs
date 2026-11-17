@@ -555,6 +555,11 @@ pub fn parse_service_target(json: &str, port: u16) -> Option<ServiceTarget> {
     Some(ServiceTarget { selector, target_port })
 }
 
+/// Labels, mit denen ein Service seine Pods auswählt.
+pub fn parse_service_selector(json: &str) -> Vec<(String, String)> {
+    serde_json::from_str::<Value>(json).map(|v| label_map(&v, "/spec/selector")).unwrap_or_default()
+}
+
 /// Labels, mit denen ein Deployment, StatefulSet oder eine DeploymentConfig seine Pods auswählt.
 pub fn parse_workload_selector(json: &str) -> Vec<(String, String)> {
     let Ok(v) = serde_json::from_str::<Value>(json) else { return Vec::new() };

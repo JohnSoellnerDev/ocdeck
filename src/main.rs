@@ -206,13 +206,13 @@ fn print_forwards(profile: &Value, states: &[(String, String, String)]) {
         let state = states.iter().find(|s| s.0 == text(f, "id"));
         let (name, detail) = state.map(|s| (s.1.as_str(), s.2.as_str())).unwrap_or(("stopped", ""));
         let note = if detail.is_empty() || name == "active" { String::new() } else { format!(" ({detail})") };
-        println!(
-            "  {}:{} -> localhost:{}  {}{note}",
-            text(f, "target"),
-            f.get("remote_port").and_then(Value::as_u64).unwrap_or(0),
-            f.get("local_port").and_then(Value::as_u64).unwrap_or(0),
-            label(name)
-        );
+        let remote = f.get("remote_port").and_then(Value::as_u64).unwrap_or(0);
+        // Bei einer Adresse außerhalb steht dabei, über welchen Pod es läuft.
+        let from = match text(f, "host") {
+            "" => format!("{}:{remote}", text(f, "target")),
+            host => format!("{host}:{remote} über {}", text(f, "target")),
+        };
+        println!("  {from} -> localhost:{}  {}{note}", f.get("local_port").and_then(Value::as_u64).unwrap_or(0), label(name));
     }
 }
 

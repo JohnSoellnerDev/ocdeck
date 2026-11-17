@@ -19,6 +19,9 @@ export type DraftForward = {
   remote_port: number | null;
   local_port: number | null;
   property: string;
+  /** Adresse außerhalb des Clusters; nur bei Zeilen mit `external`. */
+  host: string;
+  external: boolean;
 };
 
 /** Ein Profil in Bearbeitung. `id === null` heißt: neu. */
@@ -381,7 +384,7 @@ export function openNamespace(name: string) {
 export function findForward(context: string, namespace: string, service: string, port: number) {
   for (const profile of ui.profiles) {
     if (profile.context !== context || profile.namespace !== namespace) continue;
-    const forward = profile.forwards.find((f) => f.target === `svc/${service}` && f.remote_port === port);
+    const forward = profile.forwards.find((f) => !f.host && f.target === `svc/${service}` && f.remote_port === port);
     if (forward) return { profile, forward };
   }
   return null;
@@ -393,7 +396,20 @@ export async function deleteProfile(id: string) {
   if (ui.selected === id) ui.selected = ui.profiles[0]?.id ?? null;
 }
 
-export const emptyForward = (): DraftForward => ({ id: null, target: '', remote_port: null, local_port: null, property: '' });
+export const emptyForward = (external = false): DraftForward => ({
+  id: null,
+  target: '',
+  remote_port: null,
+  local_port: null,
+  property: '',
+  host: '',
+  external,
+});
+
+const toDraft = (f: Forward): DraftForward => ({ ...f, host: f.host ?? '', external: !!f.host });
+
+/** Wohin ein Forward führt, so wie es angezeigt wird: `svc/postgres` oder `10.20.30.40:1521`. */
+export const forwardLabel = (f: Forward) => (f.host ? `${f.host}:${f.remote_port}` : f.target);
 
 export function newDraft(prefill: Partial<Draft> = {}) {
   ui.draft = {
@@ -413,7 +429,7 @@ export function editProfile(profile: Profile, extra: DraftForward[] = []) {
     name: profile.name,
     context: profile.context,
     namespace: profile.namespace,
-    forwards: [...profile.forwards.map((f) => ({ ...f })), ...extra],
+    forwards: [...profile.forwards.map(toDraft), ...extra],
     properties_file: profile.properties_file,
   };
 }
@@ -424,14 +440,14 @@ export function duplicateProfile(profile: Profile) {
     name: `${profile.name} (Kopie)`,
     context: profile.context,
     namespace: profile.namespace,
-    forwards: profile.forwards.map((f) => ({ ...f, id: null })),
+    forwards: profile.forwards.map((f) => ({ ...toDraft(f), id: null })),
     // Zwei Profile sollen nicht in dieselbe Datei schreiben.
     properties_file: '',
   };
 }
 
-export function addDraftForward() {
-  ui.draft?.forwards.push(emptyForward());
+export function addDraftForward(external = false) {
+  ui.draft?.forwards.push(emptyForward(external));
 }
 
 /** Lokaler Port, der in keinem Profil vergeben ist; bevorzugt derselbe wie im Cluster. */
@@ -451,6 +467,8 @@ export function draftForwardFor(context: string, namespace: string, service: str
     remote_port: port,
     local_port: suggestLocalPort(port),
     property: '',
+    host: '',
+    external: false,
   };
   const existing = ui.profiles.find((p) => p.context === context && p.namespace === namespace);
   if (existing) editProfile(existing, [forward]);
@@ -464,10 +482,15 @@ export async function saveDraft(): Promise<void> {
   const d = ui.draft;
   if (!d) return;
   // Ganz leere Zeilen sind kein Fehler, sie werden einfach nicht gespeichert.
-  const rows = d.forwards.filter((f) => f.target.trim() || f.remote_port != null || f.local_port != null || f.property.trim());
+  const rows = d.forwards.filter(
+    (f) => f.target.trim() || f.host.trim() || f.remote_port != null || f.local_port != null || f.property.trim(),
+  );
   for (const f of rows) {
+    const name = (f.external ? f.host.trim() : f.target.trim()) || 'Forward';
+    if (f.external && !f.host.trim()) throw new Error('Externe Adresse: Bitte die Adresse eintragen, z. B. 10.20.30.40.');
+    if (f.external && !f.target.trim()) throw new Error(`${name}: Bitte angeben, über welchen Pod es läuft, z. B. deploy/payment-api.`);
     if (!validPort(f.remote_port) || !validPort(f.local_port)) {
-      throw new Error(`${f.target.trim() || 'Forward'}: Bitte beide Ports angeben (1 bis 65535).`);
+      throw new Error(`${name}: Bitte beide Ports angeben (1 bis 65535).`);
     }
   }
   const input: ProfileInput = {
@@ -481,6 +504,7 @@ export async function saveDraft(): Promise<void> {
       remote_port: f.remote_port as number,
       local_port: f.local_port as number,
       property: f.property,
+      host: f.external ? f.host.trim() : '',
     })),
   };
   const saved = d.id ? await api.updateProfile(d.id, input) : await api.createProfile(input);
