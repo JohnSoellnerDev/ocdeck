@@ -2,7 +2,8 @@
 //!
 //! Ein Profil gehört zu einem Kontext und einem Namespace und bündelt mehrere Forwards.
 //! Ziel eines Forwards ist ein Service oder Deployment, kein Pod-Name: Pods heißen nach
-//! jedem Rollout anders.
+//! jedem Rollout anders. Ein Forward kann stattdessen auf eine Adresse außerhalb zeigen,
+//! die nur vom Cluster aus erreichbar ist; dann nennt `target` den Pod, über den es läuft.
 
 use std::{
     fs, io,
@@ -23,6 +24,10 @@ pub struct Forward {
     /// `{secret:name/schlüssel}` und `{configmap:name/schlüssel}` durch Werte aus dem Namespace.
     #[serde(default)]
     pub property: String,
+    /// Adresse außerhalb (IP oder Hostname, wie der Pod sie sieht). Leer bei einem gewöhnlichen Forward.
+    /// Gesetzt heißt: `target` ist der Pod, über den die Verbindung läuft, `remote_port` der Port an dieser Adresse.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,6 +51,8 @@ pub struct ForwardInput {
     pub local_port: u16,
     #[serde(default)]
     pub property: String,
+    #[serde(default)]
+    pub host: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,7 +102,28 @@ pub fn valid_target(s: &str) -> bool {
     s.split_once('/').is_some_and(|(kind, name)| TARGET_KINDS.contains(&kind) && is_dns_name(name, true))
 }
 
+/// IPv4-Adresse oder Hostname. Der Wert landet in einem Befehl, der im Pod läuft; erlaubt sind deshalb nur
+/// Buchstaben, Ziffern, Punkt und Bindestrich.
+pub fn valid_host(s: &str) -> bool {
+    let edge = |c: char| c.is_ascii_alphanumeric();
+    !s.is_empty()
+        && s.len() <= 253
+        && s.starts_with(edge)
+        && s.ends_with(edge)
+        && s.chars().all(|c| edge(c) || c == '-' || c == '.')
+        && !s.contains("..")
+}
+
 impl Forward {
+    /// Wohin der Forward führt, so wie es der Nutzer liest: `svc/postgres` oder `10.20.30.40:1521`.
+    pub fn label(&self) -> String {
+        if self.host.is_empty() {
+            self.target.clone()
+        } else {
+            format!("{}:{}", self.host, self.remote_port)
+        }
+    }
+
     /// Die fertige Property-Zeile mit eingesetztem lokalem Port.
     pub fn rendered_property(&self) -> Option<String> {
         let line = self.property.trim();
@@ -128,17 +156,29 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, String> {
     let mut forwards = Vec::with_capacity(input.forwards.len());
     for f in input.forwards {
         let target = f.target.trim().to_string();
-        if !valid_target(&target) {
+        let host = f.host.trim().to_string();
+        if !host.is_empty() {
+            if host.contains(':') {
+                return Err(format!("„{host}“: Bitte nur die Adresse eintragen, der Port steht daneben. IPv6-Adressen gehen nicht."));
+            }
+            if !valid_host(&host) {
+                return Err(format!("„{host}“ ist keine gültige Adresse. Erwartet wird eine IP wie 10.20.30.40 oder ein Hostname."));
+            }
+            if !valid_target(&target) {
+                return Err(format!("{host}: Bitte angeben, über welchen Pod es läuft, z. B. deploy/payment-api."));
+            }
+        } else if !valid_target(&target) {
             return Err(format!("„{target}“ ist kein gültiges Ziel. Erwartet wird z. B. svc/postgres oder deploy/payment-api."));
         }
+        let target_label = if host.is_empty() { &target } else { &host };
         if f.remote_port == 0 || f.local_port == 0 {
-            return Err(format!("{target}: Ports müssen zwischen 1 und 65535 liegen."));
+            return Err(format!("{target_label}: Ports müssen zwischen 1 und 65535 liegen."));
         }
         if forwards.iter().any(|o: &Forward| o.local_port == f.local_port) {
             return Err(format!("Der lokale Port {} kommt in diesem Profil doppelt vor.", f.local_port));
         }
         if f.property.contains('\n') {
-            return Err(format!("{target}: Die Property muss in einer Zeile stehen."));
+            return Err(format!("{target_label}: Die Property muss in einer Zeile stehen."));
         }
         crate::props::lookups(&f.property)?;
         forwards.push(Forward {
@@ -147,6 +187,7 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, String> {
             remote_port: f.remote_port,
             local_port: f.local_port,
             property: f.property.trim().to_string(),
+            host,
         });
     }
     let properties_file = input.properties_file.trim().to_string();
@@ -255,7 +296,18 @@ mod tests {
     }
 
     fn fw(target: &str, remote: u16, local: u16, property: &str) -> ForwardInput {
-        ForwardInput { id: None, target: target.into(), remote_port: remote, local_port: local, property: property.into() }
+        ForwardInput {
+            id: None,
+            target: target.into(),
+            remote_port: remote,
+            local_port: local,
+            property: property.into(),
+            host: String::new(),
+        }
+    }
+
+    fn ext(host: &str, via: &str, remote: u16, local: u16) -> ForwardInput {
+        ForwardInput { host: host.into(), ..fw(via, remote, local, "db.url=jdbc:oracle:thin:@localhost:{port}/X") }
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -313,6 +365,24 @@ mod tests {
         assert!(build("p".into(), ProfileInput { properties_file: "relativ.properties".into(), ..input(vec![]) }).is_err());
         let with_file = build("p".into(), ProfileInput { properties_file: " ~/x/app.properties ".into(), ..input(vec![]) });
         assert_eq!(with_file.unwrap().properties_file, "~/x/app.properties");
+    }
+
+    #[test]
+    fn a_forward_can_point_at_an_address_outside_and_names_the_pod_it_goes_through() {
+        let p = build("p".into(), input(vec![ext(" 10.20.30.40 ", "deploy/payment-api", 1521, 11521)])).unwrap();
+        assert_eq!(p.forwards[0].host, "10.20.30.40");
+        assert_eq!(p.forwards[0].label(), "10.20.30.40:1521");
+        assert_eq!(p.properties(), "db.url=jdbc:oracle:thin:@localhost:11521/X");
+        assert!(build("p".into(), input(vec![ext("db.partner.example", "pod/toolbox-1", 5432, 15432)])).is_ok());
+        // Ohne Pod geht es nicht, und die Adresse darf nichts enthalten, was eine Shell anders lesen könnte.
+        assert!(build("p".into(), input(vec![ext("10.20.30.40", "", 1521, 11521)])).unwrap_err().contains("über welchen Pod"));
+        for bad in ["10.0.0.1;id", "a b", "$(id)", "-x", "x-", "a..b", "host:1521", "[::1]", "a/b", "a'b"] {
+            assert!(build("p".into(), input(vec![ext(bad, "deploy/x", 80, 8080)])).is_err(), "{bad}");
+        }
+        // Gewöhnliche Forwards behalten ihr Dateiformat: kein leeres Feld.
+        let plain = build("p".into(), input(vec![fw("svc/a", 80, 8080, "")])).unwrap();
+        assert_eq!(plain.forwards[0].label(), "svc/a");
+        assert!(!serde_json::to_string(&plain).unwrap().contains("host"));
     }
 
     #[test]

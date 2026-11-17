@@ -69,7 +69,7 @@ pub fn forward_alerts(app: Arc<App>) {
                 let now = app.forwards.statuses().into_iter().find(|s| s.profile_id == key.0 && s.forward_id == key.1);
                 let Some(now) = now.filter(|s| !matches!(s.state, FwState::Active | FwState::Stopped)) else { return };
                 let Some(profile) = app.store.get(&key.0) else { return };
-                let target = profile.forwards.iter().find(|f| f.id == key.1).map(|f| f.target.clone()).unwrap_or_default();
+                let target = profile.forwards.iter().find(|f| f.id == key.1).map(|f| f.label()).unwrap_or_default();
                 let reason = now.detail.map(|d| format!(": {d}")).unwrap_or_default();
                 alert(&app, format!("{}: {target} ist unterbrochen{reason}", profile.name));
             });

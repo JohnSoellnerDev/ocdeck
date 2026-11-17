@@ -28,5 +28,8 @@ done
 # Nach einem Neustart des Clusters melden die Deployments kurz noch den alten Stand; deshalb auf die Pods selbst warten.
 sleep 5
 "$BIN/oc" -n payments-dev wait --for=condition=Ready pod -l 'app in (payment-api,ledger-service,redis)' --timeout=180s
+for d in toolbox runner cache gateway; do
+  "$BIN/oc" -n payments-ext rollout status "deploy/$d" --timeout=240s
+done
 "$BIN/oc" get pods -A --field-selector metadata.namespace!=kube-system
 echo "Fertig. KUBECONFIG=$KUBECONFIG"

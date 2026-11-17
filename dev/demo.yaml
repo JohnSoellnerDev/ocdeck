@@ -7,6 +7,11 @@ apiVersion: v1
 kind: Namespace
 metadata: {name: payments-test}
 ---
+# Für Forwards auf Adressen außerhalb des Namespace: Pods mit unterschiedlichem Werkzeug.
+apiVersion: v1
+kind: Namespace
+metadata: {name: payments-ext}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: payment-api, namespace: payments-dev}
@@ -143,3 +148,79 @@ type: Opaque
 stringData:
   username: payments_app
   password: uebungs-passwort
+---
+# toolbox hat socat (und spielt zugleich die "externe" Gegenstelle: ein Echo auf Port 7000).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: toolbox, namespace: payments-ext}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: toolbox}}
+  template:
+    metadata: {labels: {app: toolbox}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: socat
+          image: alpine/socat:1.8.0.3
+          args: ["TCP-LISTEN:7000,fork,reuseaddr", "EXEC:cat"]
+          ports: [{containerPort: 7000}]
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: echo, namespace: payments-ext}
+spec:
+  selector: {app: toolbox}
+  ports: [{name: echo, port: 7000, targetPort: 7000}]
+---
+# runner hat bash, aber kein socat.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: runner, namespace: payments-ext}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: runner}}
+  template:
+    metadata: {labels: {app: runner}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: bash
+          image: bash:5.2
+          command: ["sleep", "infinity"]
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 64Mi}}
+---
+# cache hat nur nc (busybox).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cache, namespace: payments-ext}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: cache}}
+  template:
+    metadata: {labels: {app: cache}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--save", "", "--appendonly", "no"]
+          resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+# gateway hat gar keine Shell.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gateway, namespace: payments-ext}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: gateway}}
+  template:
+    metadata: {labels: {app: gateway}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: app
+          image: hashicorp/http-echo:1.0
+          args: ["-listen=:8080", "-text=gateway in payments-ext"]
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 32Mi}}
