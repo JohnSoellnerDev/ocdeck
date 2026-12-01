@@ -1,6 +1,6 @@
 [package]
 name = "ocdeck-app"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "ocdeck als eigenes Fenster mit Icon in der Menüleiste"
 publish = false
