@@ -6,7 +6,7 @@
 
 use std::{
     collections::VecDeque,
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex,
@@ -20,7 +20,7 @@ use tokio::{process::Command, sync::broadcast};
 use crate::events::Event;
 
 const LOG_CAPACITY: usize = 200;
-const RUN_TIMEOUT: Duration = Duration::from_secs(25);
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CommandRecord {
@@ -52,6 +52,8 @@ pub enum OcErrorKind {
     NotFound,
     /// Es gibt gerade keinen bereiten Pod hinter dem Ziel.
     NoPod,
+    /// Im Container gibt es schon etwas unter dem Namen, oder es wurde inzwischen geändert.
+    Conflict,
     Other,
 }
 
@@ -256,6 +258,19 @@ impl Oc {
 
     /// Wie `run`, aber mit eigener Wartezeit (z. B. für die Anmeldung im Browser).
     pub async fn run_within(&self, limit: Duration, context: Option<&str>, args: &[&str]) -> Result<String, OcError> {
+        let stdout = self.run_raw(limit, context, args, explain).await?;
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
+    }
+
+    /// Wie `run_within`, liefert aber die rohen Bytes der Standardausgabe. `explain` deutet die
+    /// Fehlerausgabe, wenn der Befehl scheitert.
+    pub async fn run_raw(
+        &self,
+        limit: Duration,
+        context: Option<&str>,
+        args: &[&str],
+        explain: impl FnOnce(&str, ExitStatus) -> OcError,
+    ) -> Result<Vec<u8>, OcError> {
         let full = Self::full_args(context, args);
         let id = self.log_start(&full);
         let started = Instant::now();
@@ -282,18 +297,23 @@ impl Oc {
         };
         if output.status.success() {
             self.log_finish(id, output.status.code(), started.elapsed(), None);
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            Ok(output.stdout)
         } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let message = match tidy_stderr(&stderr) {
-                m if m.is_empty() => format!("oc endete mit {}", output.status),
-                m => m,
-            };
-            self.log_finish(id, output.status.code(), started.elapsed(), Some(message.clone()));
-            // Die Ursache steht manchmal nur in den Protokollzeilen, deshalb die ganze Ausgabe einordnen.
-            Err(OcError { kind: classify(&stderr), message })
+            let error = explain(&String::from_utf8_lossy(&output.stderr), output.status);
+            self.log_finish(id, output.status.code(), started.elapsed(), Some(error.message.clone()));
+            Err(error)
         }
     }
+}
+
+/// Die übliche Deutung einer Fehlerausgabe von `oc`.
+pub fn explain(stderr: &str, status: ExitStatus) -> OcError {
+    let message = match tidy_stderr(stderr) {
+        m if m.is_empty() => format!("oc endete mit {status}"),
+        m => m,
+    };
+    // Die Ursache steht manchmal nur in den Protokollzeilen, deshalb die ganze Ausgabe einordnen.
+    OcError { kind: classify(stderr), message }
 }
 
 #[cfg(test)]

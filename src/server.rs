@@ -4,6 +4,7 @@
 //! `x-ocdeck-token`. Eine fremde Webseite im Browser kann diesen Kopf nicht setzen und
 //! damit keine `oc`-Befehle auslösen. Das Terminal läuft über einen WebSocket, der keine
 //! eigenen Köpfe kennt; dort kommt das Token als Parameter und die Herkunft wird geprüft.
+//! Downloads holt der Browser über einen Link; der trägt einen Schein, der nur einmal gilt.
 
 use std::{
     collections::HashMap,
@@ -13,6 +14,7 @@ use std::{
 };
 
 use axum::{
+    body::Body,
     extract::{ws::WebSocketUpgrade, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::{self, Next},
@@ -33,9 +35,10 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use crate::{
     cluster,
     events::Event,
+    files,
     forward::ForwardManager,
     logs,
-    oc::{Oc, OcError},
+    oc::{Oc, OcError, OcErrorKind},
     profiles::{valid_context, valid_namespace, valid_resource_name, Profile, ProfileInput, Store},
     props,
     settings::{Favorite, SettingsStore},
@@ -55,6 +58,8 @@ pub struct App {
     pub openshift: Mutex<HashMap<String, bool>>,
     /// Wird ausgelöst, wenn ocdeck sich beenden soll (`ocdeck quit`).
     pub quit: Notify,
+    /// Offene Download-Links für Dateien aus Containern.
+    pub downloads: files::Tickets,
 }
 
 impl App {
@@ -102,7 +107,8 @@ impl ApiError {
 impl From<OcError> for ApiError {
     fn from(e: OcError) -> Self {
         let kind = serde_json::to_value(e.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-        Self { status: StatusCode::BAD_GATEWAY, kind, message: e.message }
+        let status = if e.kind == OcErrorKind::Conflict { StatusCode::CONFLICT } else { StatusCode::BAD_GATEWAY };
+        Self { status, kind, message: e.message }
     }
 }
 
@@ -140,6 +146,24 @@ struct Scope {
     since: Option<u32>,
     #[serde(default)]
     token: Option<String>,
+    /// Pfad im Container.
+    #[serde(default)]
+    path: Option<String>,
+    /// Mehrere Pfade, je Zeile einer.
+    #[serde(default)]
+    paths: Option<String>,
+    /// Änderungszeit, die eine Datei beim Speichern noch haben muss.
+    #[serde(default)]
+    expect: Option<u64>,
+    /// Beim Schreiben: Es darf noch nichts unter dem Namen geben.
+    #[serde(default)]
+    new: Option<bool>,
+    /// Ein Ordner statt einer Datei.
+    #[serde(default)]
+    dir: Option<bool>,
+    /// Beim Löschen eines Ordners auch seinen Inhalt.
+    #[serde(default)]
+    recursive: Option<bool>,
 }
 
 impl Scope {
@@ -175,6 +199,30 @@ impl Scope {
         };
         Ok(format!("{resource}/{}", self.name()?))
     }
+    /// Pod und Container, in deren Dateien gelesen oder geschrieben wird.
+    fn files(&self) -> Result<files::Target, ApiError> {
+        let (context, namespace, pod) = (self.context()?, self.namespace()?, self.name()?);
+        let container = self.container.as_deref().filter(|c| !c.is_empty());
+        if container.is_some_and(|c| !valid_resource_name(c)) {
+            return Err(ApiError::bad_request("Ungültiger Container."));
+        }
+        Ok(files::Target {
+            context: context.to_string(),
+            namespace: namespace.to_string(),
+            pod: pod.to_string(),
+            container: container.map(str::to_string),
+        })
+    }
+    fn path(&self) -> Result<&str, ApiError> {
+        self.path.as_deref().filter(|p| files::valid_path(p)).ok_or_else(|| ApiError::bad_request("Ungültiger Pfad."))
+    }
+    /// Ein Pfad, an dem etwas geändert werden darf (nicht die Wurzel, ohne `..`).
+    fn changeable_path(&self) -> Result<&str, ApiError> {
+        self.path
+            .as_deref()
+            .filter(|p| files::changeable_path(p))
+            .ok_or_else(|| ApiError::bad_request("Ungültiger Pfad."))
+    }
 }
 
 pub fn router(app: AppState) -> Router {
@@ -197,6 +245,13 @@ pub fn router(app: AppState) -> Router {
         .route("/logs", get(follow_logs))
         .route("/logs/previous", get(previous_logs))
         .route("/shell", get(open_shell))
+        .route("/files/list", get(list_files))
+        .route("/files/read", get(read_file))
+        .route("/files/write", put(write_file))
+        .route("/files/delete", post(delete_file))
+        .route("/files/mkdir", post(make_dir))
+        .route("/files/link", post(download_link))
+        .route("/files/download", get(download_file))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/profiles", get(list_profiles).post(create_profile))
         .route("/profiles/{id}", put(update_profile).delete(delete_profile))
@@ -220,9 +275,10 @@ pub fn router(app: AppState) -> Router {
 async fn guard(State(app): State<AppState>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
     // Das Terminal prüft sein Token selbst, weil ein WebSocket keine eigenen Köpfe senden kann.
-    let is_shell = req.uri().path() == "/shell";
+    // Ein Download kommt über einen Link aus dem Browser und trägt dafür einen eigenen Schein.
+    let checks_itself = matches!(req.uri().path(), "/shell" | "/files/download");
     let token_ok = req.headers().get("x-ocdeck-token").and_then(|h| h.to_str().ok()) == Some(app.token.as_str());
-    if !app.is_local(host) || !(token_ok || is_shell) {
+    if !app.is_local(host) || !(token_ok || checks_itself) {
         return ApiError::denied().into_response();
     }
     next.run(req).await
@@ -402,6 +458,83 @@ async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Quer
             upgrade.on_upgrade(move |socket| shell::session(socket, oc, args))
         }
         Err(e) => e.into_response(),
+    }
+}
+
+async fn list_files(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    let target = q.files()?;
+    let paths: Vec<&str> = q.paths.as_deref().unwrap_or_default().split('\n').filter(|p| !p.is_empty()).collect();
+    // `.` steht für das Arbeitsverzeichnis des Containers.
+    if paths.len() > 64 || !paths.iter().all(|p| *p == "." || files::valid_path(p)) {
+        return Err(ApiError::bad_request("Ungültiger Pfad."));
+    }
+    Ok(Json(json!({"listings": files::list(&app.oc, &target, &paths).await?})))
+}
+
+async fn read_file(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    let (target, path) = (q.files()?, q.path()?);
+    Ok(Json(json!(files::read(&app.oc, &target, path).await?)))
+}
+
+/// Schreibt den Körper der Anfrage in eine Datei. Für Speichern im Editor und Hochladen; große
+/// Dateien fließen durch, ohne ganz im Speicher zu landen.
+async fn write_file(State(app): State<AppState>, Query(q): Query<Scope>, body: Body) -> ApiResult {
+    let (target, path) = (q.files()?, q.changeable_path()?);
+    writable(&app, &target.context)?;
+    let new = q.new.unwrap_or(false);
+    Ok(Json(json!(files::write(&app.oc, &target, path, q.expect, new, body.into_data_stream()).await?)))
+}
+
+async fn delete_file(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (target, path) = (q.files()?, q.changeable_path()?);
+    writable(&app, &target.context)?;
+    files::delete(&app.oc, &target, path, q.recursive.unwrap_or(false)).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn make_dir(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (target, path) = (q.files()?, q.changeable_path()?);
+    writable(&app, &target.context)?;
+    files::mkdir(&app.oc, &target, path).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Prüft, ob sich die Datei oder der Ordner herunterladen lässt, und gibt einen Link dafür aus.
+async fn download_link(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let dir = q.dir.unwrap_or(false);
+    let path = if dir { q.changeable_path()? } else { q.path()? };
+    let download = files::Download { target: q.files()?, path: path.to_string(), dir };
+    files::check_download(&app.oc, &download).await?;
+    let name = download.file_name();
+    let ticket = app.downloads.issue(download);
+    Ok(Json(json!({"url": format!("/api/files/download?ticket={ticket}"), "name": name})))
+}
+
+#[derive(Deserialize)]
+struct TicketQuery {
+    #[serde(default)]
+    ticket: String,
+}
+
+async fn download_file(State(app): State<AppState>, Query(q): Query<TicketQuery>) -> Response {
+    let Some(download) = app.downloads.redeem(&q.ticket) else {
+        return (StatusCode::GONE, "Der Download-Link ist abgelaufen. Bitte in ocdeck neu herunterladen.").into_response();
+    };
+    match files::download(app.oc.clone(), &download).await {
+        Ok(stream) => {
+            let kind = if download.dir { "application/x-tar" } else { "application/octet-stream" };
+            let disposition = files::content_disposition(&download.file_name());
+            let mut response = Body::from_stream(stream).into_response();
+            let headers = response.headers_mut();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+            if let Ok(value) = HeaderValue::from_str(&disposition) {
+                headers.insert(header::CONTENT_DISPOSITION, value);
+            }
+            headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, e.message).into_response(),
     }
 }
 

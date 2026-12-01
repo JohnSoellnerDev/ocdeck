@@ -73,6 +73,8 @@ export const ui = $state({
   logPrevious: null as string | null,
   /** Offenes Terminal. */
   shell: null as { context: string; namespace: string; pod: string; containers: string[] } | null,
+  /** Offene Dateiansicht eines Pods. */
+  files: null as { context: string; namespace: string; pod: string; containers: string[] } | null,
 });
 
 /** Darf ocdeck in diesem Cluster nichts verändern? */

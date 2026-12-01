@@ -8,7 +8,9 @@ import type {
   ConfigMapInfo,
   ContextInfo,
   EventInfo,
+  FileContent,
   ForwardStatus,
+  Listing,
   LogLine,
   LogMessage,
   NamespaceInfo,
@@ -24,6 +26,7 @@ import type {
   Settings,
   Started,
   WorkloadInfo,
+  Written,
 } from './types';
 
 const TOKEN_KEY = 'ocdeck-token';
@@ -78,10 +81,55 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
+/** Wie `call`, aber mit rohem Körper statt JSON, etwa für Dateien. */
+async function send<T>(method: string, path: string, body: BodyInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch('/api' + path, {
+      method,
+      headers: { 'x-ocdeck-token': token, 'content-type': 'application/octet-stream' },
+      body,
+    });
+  } catch {
+    throw new ApiError('offline', 'ocdeck antwortet nicht. Läuft das Programm noch?');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(data?.error?.kind ?? 'other', data?.error?.message ?? `Unerwartete Antwort (${res.status})`);
+  }
+  return data as T;
+}
+
 const query = (params: Record<string, string>) => '?' + new URLSearchParams(params).toString();
 const scope = (context: string, namespace?: string) => query(namespace === undefined ? { context } : { context, namespace });
 
 export type WorkloadRef = { context: string; namespace: string; kind: WorkloadInfo['kind']; name: string };
+
+/** Ein Container, in dessen Dateien gelesen wird; `name` ist der Pod. */
+export type FileTarget = { context: string; namespace: string; name: string; container: string };
+
+/** Dateien in einem Container. Pfade sind immer absolut. */
+export const files = {
+  /** Listet Ordner; ohne Pfad das Arbeitsverzeichnis des Containers. */
+  list: (t: FileTarget, paths: string[]) =>
+    call<{ listings: Listing[] }>('GET', '/files/list' + query({ ...t, paths: paths.join('\n') })),
+  read: (t: FileTarget, path: string) => call<FileContent>('GET', '/files/read' + query({ ...t, path })),
+  /**
+   * Schreibt eine Datei. `expect` ist die Änderungszeit beim Laden: Hat sich die Datei seitdem
+   * geändert, kommt ein Fehler der Art `conflict`. `create` verlangt, dass es den Namen noch nicht gibt.
+   */
+  write: (t: FileTarget, path: string, body: BodyInit, opts: { expect?: number | null; create?: boolean } = {}) => {
+    const params: Record<string, string> = { ...t, path };
+    if (opts.expect != null) params.expect = String(opts.expect);
+    if (opts.create) params.new = 'true';
+    return send<Written>('PUT', '/files/write' + query(params), body);
+  },
+  remove: (t: FileTarget, path: string, recursive = false) => call<{ ok: true }>('POST', '/files/delete', { ...t, path, recursive }),
+  mkdir: (t: FileTarget, path: string) => call<{ ok: true }>('POST', '/files/mkdir', { ...t, path }),
+  /** Prüft den Download und liefert einen Link, der einmal gilt. */
+  link: (t: FileTarget, path: string, dir: boolean) =>
+    call<{ url: string; name: string }>('POST', '/files/link', { ...t, path, dir }),
+};
 
 export const api = {
   contexts: () => call<{ contexts: ContextInfo[] }>('GET', '/contexts'),

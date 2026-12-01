@@ -6,6 +6,7 @@
   import Palette from './lib/Palette.svelte';
   import ProfileEditor from './lib/ProfileEditor.svelte';
   import SettingsMenu from './lib/SettingsMenu.svelte';
+  import Files from './lib/Files.svelte';
   import Terminal from './lib/Terminal.svelte';
   import Workspace from './lib/Workspace.svelte';
   import {
@@ -153,6 +154,7 @@
 
   {#if ui.palette}<Palette />{/if}
   {#if ui.shell}<Terminal />{/if}
+  {#if ui.files}<Files />{/if}
 {/if}
 
 {#if ui.toast}

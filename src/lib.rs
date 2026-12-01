@@ -2,6 +2,7 @@
 
 pub mod cluster;
 pub mod events;
+pub mod files;
 pub mod forward;
 pub mod logs;
 pub mod notify;
@@ -85,6 +86,7 @@ pub async fn launch(options: Options) -> Result<Instance, String> {
         config_dir: options.config_dir.display().to_string(),
         openshift: Mutex::new(HashMap::new()),
         quit: Notify::new(),
+        downloads: Default::default(),
     });
 
     let remembered = app.settings.get();
