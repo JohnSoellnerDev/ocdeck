@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Nur auf GitHub: Das selbst betriebene Gitea liest .github/workflows/ auch, hat aber nur einen Linux-Runner.
+    if: github.server_url == 'https://github.com'
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      # Sonst wandelt Git auf Windows die Zeilenenden um, und eingebettet würde nicht dieselbe ui/dist wie im Repo.
+      - name: Zeilenenden unverändert lassen
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Nur der Kern: Die Fenster-Hülle (app/) braucht auf Linux zusätzliche Systembibliotheken.
+      - run: cargo test --locked -p ocdeck
+
+  ui:
+    # Nur auf GitHub (siehe oben).
+    if: github.server_url == 'https://github.com'
+    name: Oberfläche
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      # Die Dateinamen in ui/dist tragen einen Hash ihres Inhalts: Weicht der Build vom eingecheckten ab,
+      # gibt es geänderte, gelöschte oder neue Dateien.
+      - name: ui/dist passt zum Quellcode
+        run: |
+          if [ -n "$(git status --porcelain -- dist)" ]; then
+            git status --short -- dist
+            git diff --stat -- dist
+            echo "::error::ui/dist passt nicht zum Quellcode unter ui/. Bitte in ui/ 'npm ci && npm run build' ausführen und ui/dist committen."
+            exit 1
+          fi
