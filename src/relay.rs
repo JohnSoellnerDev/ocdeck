@@ -271,6 +271,8 @@ mod tests {
         }
     }
 
+    // Die beiden folgenden Tests brauchen `cat` und `sh`; die gibt es auf Windows nicht verlässlich.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_connection_is_handed_to_the_command_and_back() {
         // Statt `oc exec` läuft hier `cat`: Was hineingeht, kommt unverändert zurück.
@@ -293,6 +295,7 @@ mod tests {
         server.abort();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_command_that_fails_is_reported_with_its_reason() {
         // `sh -c` steht für ein `oc exec`, dessen Befehl im Pod die Adresse nicht erreicht.

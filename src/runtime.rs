@@ -39,6 +39,7 @@ pub fn write(dir: &Path, runtime: &Runtime) -> Result<(), String> {
     let text = serde_json::to_string(runtime).map_err(|e| e.to_string())?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
+    // Auf Windows liegt der Ordner unter %APPDATA%, das nur der eigene Nutzer lesen darf.
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

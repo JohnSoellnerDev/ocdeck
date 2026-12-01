@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{self, BufRead},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use base64::Engine;
@@ -132,15 +132,21 @@ pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, OcError> {
 }
 
 /// `~/…` auf den Benutzerordner abbilden; sonst muss der Pfad absolut sein.
+/// Auf Windows heißt das `C:\…` oder `\\server\…`, und `~\…` geht auch.
 pub fn expand_path(path: &str) -> Result<PathBuf, String> {
     let path = path.trim();
-    if let Some(rest) = path.strip_prefix("~/") {
+    let in_home = path.strip_prefix("~/").or_else(|| if cfg!(windows) { path.strip_prefix("~\\") } else { None });
+    if let Some(rest) = in_home {
         return dirs::home_dir().map(|h| h.join(rest)).ok_or_else(|| "Der Benutzerordner ist nicht bekannt.".to_string());
     }
-    if path.starts_with('/') {
+    if Path::new(path).is_absolute() {
         return Ok(PathBuf::from(path));
     }
-    Err("Der Dateipfad muss mit / oder ~/ beginnen.".into())
+    if cfg!(windows) {
+        Err("Der Dateipfad muss vollständig sein (etwa C:\\…) oder mit ~\\ beginnen.".into())
+    } else {
+        Err("Der Dateipfad muss mit / oder ~/ beginnen.".into())
+    }
 }
 
 /// Schreibt den Block in die Datei. Eine vorhandene Datei wird nur ersetzt, wenn sie von ocdeck stammt.
