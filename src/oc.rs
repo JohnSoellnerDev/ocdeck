@@ -183,6 +183,12 @@ impl Oc {
     pub fn command(&self, full_args: &[String]) -> Command {
         let mut cmd = Command::new(&self.bin);
         cmd.args(full_args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        // Mit Konsole teilen die `oc`-Prozesse sie und enden mit ihr, wenn das Fenster geschlossen wird.
+        // Ohne (Fenster-Hülle, Start im Hintergrund) bekäme sonst jeder ein eigenes Fenster.
+        #[cfg(windows)]
+        if !has_console() {
+            hide_window(&mut cmd);
+        }
         cmd
     }
 
@@ -314,6 +320,20 @@ pub fn explain(stderr: &str, status: ExitStatus) -> OcError {
     };
     // Die Ursache steht manchmal nur in den Protokollzeilen, deshalb die ganze Ausgabe einordnen.
     OcError { kind: classify(stderr), message }
+}
+
+/// Windows: startet ein Konsolenprogramm ohne eigenes Fenster.
+#[cfg(windows)]
+pub(crate) fn hide_window(cmd: &mut Command) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// Windows: Hat ocdeck ein Konsolenfenster?
+#[cfg(windows)]
+fn has_console() -> bool {
+    // SAFETY: GetConsoleWindow hat keine Vorbedingungen und liefert nur einen Wert.
+    !unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() }.is_null()
 }
 
 #[cfg(test)]

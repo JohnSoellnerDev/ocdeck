@@ -751,17 +751,54 @@ async fn port_in_use(port: u16) -> Option<String> {
 }
 
 /// Fragt `lsof`, welcher Prozess auf dem Port lauscht. Geht auf macOS und Linux.
+#[cfg(not(windows))]
 async fn port_owner(port: u16) -> Option<String> {
-    let output = tokio::time::timeout(
-        Duration::from_secs(2),
-        Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"]).output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    parse_lsof(&String::from_utf8_lossy(&output.stdout))
+    let output = quick_output(Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"])).await?;
+    parse_lsof(&output)
 }
 
+/// Windows: `netstat` nennt die Prozessnummer, `tasklist` den Namen dazu.
+#[cfg(windows)]
+async fn port_owner(port: u16) -> Option<String> {
+    let pid = parse_netstat(&quick_output(Command::new("netstat").args(["-a", "-n", "-o"])).await?, port)?;
+    let names = quick_output(Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])).await;
+    Some(match names.as_deref().and_then(parse_tasklist) {
+        Some(name) => format!("{name} (PID {pid})"),
+        None => format!("PID {pid}"),
+    })
+}
+
+/// Standardausgabe eines kurzen Hilfsprogramms; `None`, wenn es fehlt oder nicht binnen 2 Sekunden fertig ist.
+async fn quick_output(cmd: &mut Command) -> Option<String> {
+    cmd.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    crate::oc::hide_window(cmd);
+    let output = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await.ok()?.ok()?;
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Sucht in der Ausgabe von `netstat -ano` den Prozess, der auf dem Port lauscht.
+/// Der Zustand („LISTENING“, auf Deutsch „ABHÖREN“) hängt von der Sprache ab; ein lauschender
+/// Socket hat aber immer die Gegenstelle 0.0.0.0:0 bzw. [::]:0.
+#[cfg(any(windows, test))]
+fn parse_netstat(text: &str, port: u16) -> Option<u32> {
+    let suffix = format!(":{port}");
+    text.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [proto, local, remote, .., pid] = fields.as_slice() else { return None };
+        let listening = proto.eq_ignore_ascii_case("TCP") && local.ends_with(&suffix) && matches!(*remote, "0.0.0.0:0" | "[::]:0");
+        listening.then(|| pid.parse().ok()).flatten()
+    })
+}
+
+/// Der Programmname aus `tasklist /FO CSV /NH`: das erste Feld der ersten Zeile.
+#[cfg(any(windows, test))]
+fn parse_tasklist(text: &str) -> Option<String> {
+    let name = text.lines().next()?.strip_prefix('"')?.split('"').next()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(not(windows))]
 fn parse_lsof(text: &str) -> Option<String> {
     let pid = text.lines().find_map(|l| l.strip_prefix('p'))?;
     match text.lines().find_map(|l| l.strip_prefix('c')) {
@@ -780,11 +817,28 @@ mod tests {
         assert_eq!(secs, vec![1, 2, 4, 8, 15, 15, 15]);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn lsof_output_names_the_process() {
         assert_eq!(parse_lsof("p4312\ncpostgres\nf7\n").as_deref(), Some("postgres (PID 4312)"));
         assert_eq!(parse_lsof("p99\n").as_deref(), Some("PID 99"));
         assert_eq!(parse_lsof(""), None);
+    }
+
+    #[test]
+    fn netstat_and_tasklist_output_names_the_process() {
+        let netstat = "\r\nAktive Verbindungen\r\n\r\n  Proto  Lokale Adresse         Remoteadresse          Status           PID\r\n\
+                       \x20 TCP    0.0.0.0:135            0.0.0.0:0              ABHÖREN         1104\r\n\
+                       \x20 TCP    127.0.0.1:54321        127.0.0.1:5432         HERGESTELLT     9001\r\n\
+                       \x20 TCP    127.0.0.1:5432         0.0.0.0:0              ABHÖREN         4312\r\n\
+                       \x20 TCP    [::1]:8080             [::]:0                 LISTENING       77\r\n";
+        assert_eq!(parse_netstat(netstat, 5432), Some(4312));
+        assert_eq!(parse_netstat(netstat, 8080), Some(77));
+        // Nur eine ausgehende Verbindung von diesem Port aus, kein Lauscher.
+        assert_eq!(parse_netstat(netstat, 54321), None);
+        assert_eq!(parse_netstat(netstat, 35), None);
+        assert_eq!(parse_tasklist("\"postgres.exe\",\"4312\",\"Console\",\"1\",\"12.345 K\"\r\n").as_deref(), Some("postgres.exe"));
+        assert_eq!(parse_tasklist("INFORMATION: Es werden keine Aufgaben mit den angegebenen Kriterien ausgeführt.\r\n"), None);
     }
 
     #[tokio::test]

@@ -145,6 +145,17 @@ async fn shutdown_signal() {
             _ => ctrl_c.await,
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
+        // Schließen des Konsolenfensters und Abmelden sollen die Forwards ebenso beenden wie Strg+C.
+        match (ctrl_close(), ctrl_break(), ctrl_shutdown()) {
+            (Ok(mut close), Ok(mut brk), Ok(mut down)) => {
+                tokio::select! { _ = ctrl_c => {}, _ = close.recv() => {}, _ = brk.recv() => {}, _ = down.recv() => {} }
+            }
+            _ => ctrl_c.await,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     ctrl_c.await;
 }

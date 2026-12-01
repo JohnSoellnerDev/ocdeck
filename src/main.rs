@@ -133,7 +133,26 @@ async fn ensure_running(cli: &Cli, dir: &Path) -> Result<Runtime, String> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    cmd.spawn().map_err(|e| format!("ocdeck ließ sich nicht im Hintergrund starten: {e}"))?;
+    #[cfg(windows)]
+    let spawned = {
+        // Eigene Prozessgruppe und eine eigene, unsichtbare Konsole: Das Hintergrund-ocdeck soll
+        // weiterlaufen, wenn der Aufrufer endet oder sein Fenster geschlossen wird. Mit
+        // DETACHED_PROCESS hätte es gar keine Konsole, dann öffnete jedes `oc`, das es startet, ein Fenster.
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+        // Manche Aufrufer (IDEs, CI-Dienste) beenden mit sich alle Prozesse ihres Jobs. Aus dem Job
+        // heraus geht es nur, wenn er das erlaubt; sonst Start im Job.
+        match cmd.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => cmd.creation_flags(flags).spawn(),
+            other => other,
+        }
+    };
+    #[cfg(not(windows))]
+    let spawned = cmd.spawn();
+    spawned.map_err(|e| format!("ocdeck ließ sich nicht im Hintergrund starten: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(150)).await;
