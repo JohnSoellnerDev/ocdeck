@@ -25,6 +25,7 @@ done
 "$BIN/oc" apply -f dev/demo.yaml
 "$BIN/oc" -n payments-dev rollout status deploy/payment-api --timeout=180s
 "$BIN/oc" -n payments-dev rollout status sts/redis --timeout=180s
+"$BIN/oc" -n payments-dev rollout status deploy/report-service --timeout=180s
 # Nach einem Neustart des Clusters melden die Deployments kurz noch den alten Stand; deshalb auf die Pods selbst warten.
 sleep 5
 "$BIN/oc" -n payments-dev wait --for=condition=Ready pod -l 'app in (payment-api,ledger-service,redis)' --timeout=180s

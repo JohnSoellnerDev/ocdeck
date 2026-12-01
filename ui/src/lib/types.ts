@@ -125,6 +125,32 @@ export type CommandRecord = {
   runs: number;
 };
 
+export type FileKind = 'dir' | 'file' | 'other' | 'broken';
+export type FileEntry = {
+  name: string;
+  /** Bei einem Verweis die Art seines Ziels; `broken`, wenn es das Ziel nicht gibt. */
+  kind: FileKind;
+  link: boolean;
+  size: number | null;
+  /** Sekunden seit 1970. */
+  modified: number | null;
+  /** Rechte wie bei `ls -l`, etwa `rw-r--r--`. */
+  mode: string | null;
+  user: string | null;
+  group: string | null;
+};
+export type Listing = { path: string; entries: FileEntry[]; error: string | null; truncated: boolean };
+export type FileContent = {
+  path: string;
+  size: number | null;
+  modified: number | null;
+  writable: boolean;
+  too_large: boolean;
+  binary: boolean;
+  text: string | null;
+};
+export type Written = { size: number | null; modified: number | null };
+
 export type ServerEvent =
   | { type: 'command'; data: CommandRecord }
   | { type: 'forward'; data: ForwardStatus }

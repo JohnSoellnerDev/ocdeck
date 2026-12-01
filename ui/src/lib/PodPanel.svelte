@@ -48,6 +48,11 @@
     };
   });
 
+  function openFiles() {
+    if (!detail) return;
+    ui.files = { context, namespace, pod: name, containers: detail.containers.filter((c) => !c.init).map((c) => c.name) };
+  }
+
   function openShell() {
     if (!detail) return;
     ui.shell = { context, namespace, pod: name, containers: detail.containers.filter((c) => !c.init).map((c) => c.name) };
@@ -80,6 +85,7 @@
       {#if detail.restarts > 0}
         <button class="btn sm" onclick={() => showLogs(name, name)}>Vorheriger Lauf</button>
       {/if}
+      <button class="btn sm" onclick={openFiles}>Dateien</button>
       {#if !locked}
         <button class="btn sm" onclick={openShell}>Shell</button>
         <span class="sp"></span>

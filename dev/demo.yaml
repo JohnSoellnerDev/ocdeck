@@ -224,3 +224,57 @@ spec:
           image: hashicorp/http-echo:1.0
           args: ["-listen=:8080", "-text=gateway in payments-ext"]
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 32Mi}}
+---
+# Ein Dienst mit Dateien zum Ansehen: Debian (GNU-Werkzeuge), läuft nicht als root,
+# die Konfiguration kommt schreibgeschützt aus einer ConfigMap, /app/data ist beschreibbar.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: report-service-config, namespace: payments-dev}
+data:
+  application.yaml: |
+    server:
+      port: 8080
+    reports:
+      schedule: "0 6 * * *"
+      output: /app/data/reports
+      currency: EUR
+  logback.xml: |
+    <configuration>
+      <root level="INFO"><appender-ref ref="STDOUT"/></root>
+    </configuration>
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: report-service, namespace: payments-dev}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: report-service}}
+  template:
+    metadata: {labels: {app: report-service}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      containers:
+        - name: app
+          image: debian:bookworm-slim
+          workingDir: /app
+          command:
+            - sh
+            - -c
+            - |
+              mkdir -p data/reports data/cache
+              printf 'datum;umsatz;buchungen\n2026-11-28;18234.50;412\n2026-11-29;20111.00;455\n2026-11-30;17650.25;398\n' > data/reports/2026-11.csv
+              printf '# Notizen\n\nDer Export läuft jeden Morgen um 6 Uhr.\n' > data/NOTES.md
+              seq 1 400000 > data/cache/export.log
+              head -c 65536 /dev/urandom > data/cache/snapshot.bin
+              echo 'Bericht wird gestartet'
+              exec sleep infinity
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 64Mi}}
+          volumeMounts:
+            - {name: config, mountPath: /app/config}
+            - {name: data, mountPath: /app/data}
+      volumes:
+        - name: config
+          configMap: {name: report-service-config}
+        - name: data
+          emptyDir: {}

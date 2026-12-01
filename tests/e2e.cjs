@@ -361,7 +361,18 @@ const portForwardProcesses = () => {
     // --- Logs ---
     await panel.getByRole('button', { name: 'Vorheriger Lauf' }).click();
     const logview = page.locator('.logview');
-    await logview.getByText('SMTP_HOST ist nicht gesetzt').first().waitFor({ timeout: 10000 });
+    // Direkt nach einem Absturz liefert der Cluster die alten Logs für ein paar Sekunden nicht
+    // ("unable to retrieve container logs"); dann später noch einmal anfordern.
+    const previousShown = await until(async () => {
+      if ((await logview.getByText('SMTP_HOST ist nicht gesetzt').count()) > 0) return true;
+      if ((await logview.getByText('unable to retrieve container logs').count()) === 0) return false;
+      await button('Zurück zu den laufenden Logs').click();
+      await page.getByRole('tab', { name: /Pods/ }).click();
+      await page.locator('[data-pod^="notification-worker-"]').click();
+      await panel.getByRole('button', { name: 'Vorheriger Lauf' }).click();
+      return false;
+    }, 60000, 4000);
+    if (!previousShown) await logview.getByText('SMTP_HOST ist nicht gesetzt').first().waitFor({ timeout: 1000 });
     check('Logs des vorherigen Laufs', (await page.locator('.chipnote').count()) === 1);
     await button('Zurück zu den laufenden Logs').click();
     await page.getByLabel('Pods auswählen').selectOption('all');
@@ -442,6 +453,108 @@ const portForwardProcesses = () => {
     check('Terminal schließt sauber', (await page.locator('.termwin').count()) === 0 && !!(await until(() => countProc('[o]c .*exec --stdin --tty') === 0, 5000)));
     await button('Details schließen').click();
 
+    // --- Dateien im Container ---
+    const fwin = page.locator('.filewin');
+    const entry = (name) => fwin.locator(`.frow[data-entry="${name}"]`);
+    const editor = fwin.locator('textarea.fedit');
+    const inReport = (cmd) => oc('exec', '-n', 'payments-dev', `deploy/report-service`, '--', 'sh', '-c', cmd);
+    const openFilesOf = async (pod) => {
+      await page.locator(`[data-pod="${pod}"]`).click();
+      await panel.getByRole('button', { name: 'Dateien', exact: true }).click();
+    };
+    const reportPod = await page.locator('[data-pod^="report-service-"]').first().getAttribute('data-pod');
+    await openFilesOf(reportPod);
+    await entry('config').waitFor({ timeout: 15000 });
+    const crumbText = async () => (await fwin.locator('.crumbs').innerText()).replace(/\s/g, '');
+    check('Dateien öffnen im Arbeitsverzeichnis', (await crumbText()) === '/app', await crumbText());
+    check('Der Baum ist bis dorthin aufgeklappt', (await fwin.locator('.tname[data-path="/app/data"]').count()) === 1 && (await fwin.locator('.tname[data-path="/etc"]').count()) === 1);
+    await entry('data').locator('.fname').click();
+    await entry('NOTES.md').waitFor({ timeout: 10000 });
+    check('Ordner zeigt Größe, Datum, Rechte und Besitzer', /NOTES\.md\s+52 B\s+\d\d\.\d\d\.\d\d, \d\d:\d\d\s+rw-r--r--/.test(await entry('NOTES.md').innerText()), (await entry('NOTES.md').innerText()).replace(/\n/g, ' | '));
+    await fwin.locator('.tname[data-path="/app/data/reports"]').click();
+    await entry('2026-11.csv').waitFor({ timeout: 10000 });
+    await shot('14-dateien');
+
+    await entry('2026-11.csv').locator('.fname').click();
+    await editor.waitFor({ timeout: 10000 });
+    check('Datei öffnet im Editor', (await editor.inputValue()).startsWith('datum;umsatz;buchungen'));
+    await editor.press('Control+End');
+    await editor.pressSequentially('2026-12-01;19020.75;431\n');
+    await button('Speichern').waitFor({ timeout: 3000 });
+    await shot('15-datei-bearbeiten');
+    await page.keyboard.press('Control+s');
+    await page.getByText('Gespeichert').waitFor({ timeout: 10000 });
+    check('Speichern (Strg+S) schreibt in den Pod', inReport('cat /app/data/reports/2026-11.csv').includes('2026-12-01;19020.75;431'));
+
+    // Jemand ändert die Datei im Pod, während sie offen ist.
+    inReport('sleep 1; echo "2026-12-02;1;1" >> /app/data/reports/2026-11.csv');
+    await editor.press('Control+End');
+    await editor.pressSequentially('lokal\n');
+    await button('Speichern').click();
+    await fwin.getByText('inzwischen im Container geändert').waitFor({ timeout: 10000 });
+    check('Änderung im Pod wird beim Speichern erkannt', !inReport('cat /app/data/reports/2026-11.csv').includes('lokal'));
+    await button('Neu laden').click();
+    check('Neu laden zeigt den Stand im Pod', !!(await until(async () => (await editor.inputValue()).includes('2026-12-02;1;1'), 10000)));
+
+    // Ungespeichertes geht nicht stillschweigend verloren.
+    await editor.press('Control+End');
+    await editor.pressSequentially('nicht speichern\n');
+    await fwin.locator('.tname[data-path="/app/data/NOTES.md"]').click();
+    await fwin.locator('.fbar').waitFor({ timeout: 3000 });
+    check('Wechsel mit ungespeicherten Änderungen fragt nach', (await editor.inputValue()).includes('nicht speichern'));
+    await fwin.locator('.fbar').getByRole('button', { name: 'Verwerfen' }).click();
+    check('Verwerfen wechselt zur anderen Datei', !!(await until(async () => (await editor.inputValue()).includes('jeden Morgen'), 10000)));
+
+    const go = async (target) => {
+      await fwin.getByLabel('Pfad öffnen').fill(target);
+      await fwin.getByLabel('Pfad öffnen').press('Enter');
+    };
+    await go('/app/config/application.yaml');
+    await fwin.getByText('Nur lesbar').waitFor({ timeout: 10000 });
+    check('Eingebundene ConfigMap ist nur lesbar', (await editor.getAttribute('readonly')) !== null && (await editor.inputValue()).includes('currency: EUR'));
+    await go('/app/data/cache/export.log');
+    await fwin.getByText('zu groß für die Ansicht').waitFor({ timeout: 10000 });
+    await shot('16-datei-gross');
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), fwin.locator('.fempty').getByRole('button', { name: 'Herunterladen' }).click()]);
+    const downloaded = fs.readFileSync(await download.path());
+    check('Große Datei lässt sich herunterladen', download.suggestedFilename() === 'export.log' && downloaded.length > 2 * 1024 * 1024 && downloaded.subarray(0, 6).toString() === '1\n2\n3\n', `${downloaded.length} Bytes`);
+
+    await go('/app/data');
+    await entry('NOTES.md').waitFor({ timeout: 10000 });
+    const upload = { name: 'hallo.txt', mimeType: 'text/plain', buffer: Buffer.from('Hallo aus dem Test\n') };
+    await fwin.locator('input[type=file]').setInputFiles(upload);
+    await entry('hallo.txt').waitFor({ timeout: 10000 });
+    check('Hochladen legt die Datei im Pod an', inReport('cat /app/data/hallo.txt') === 'Hallo aus dem Test\n');
+    await fwin.locator('input[type=file]').setInputFiles({ ...upload, buffer: Buffer.from('Zweite Fassung\n') });
+    await fwin.getByText('gibt es in diesem Ordner schon').waitFor({ timeout: 10000 });
+    check('Gleicher Name wird nicht ungefragt ersetzt', inReport('cat /app/data/hallo.txt') === 'Hallo aus dem Test\n');
+    await fwin.getByRole('button', { name: 'Ersetzen' }).click();
+    check('Ersetzen nach Rückfrage', !!(await until(() => inReport('cat /app/data/hallo.txt') === 'Zweite Fassung\n', 10000)));
+    await entry('hallo.txt').hover();
+    await entry('hallo.txt').getByRole('button', { name: 'hallo.txt löschen' }).click();
+    await entry('hallo.txt').getByRole('button', { name: 'Löschen?' }).click();
+    check('Datei löschen nach Rückfrage', !!(await until(async () => (await entry('hallo.txt').count()) === 0, 10000)));
+    await fwin.getByRole('button', { name: 'Neuer Ordner' }).click();
+    await fwin.getByLabel('Name des neuen Ordners').fill('archiv');
+    await fwin.getByRole('button', { name: 'Anlegen' }).click();
+    await entry('archiv').waitFor({ timeout: 10000 });
+    await entry('archiv').locator('.fname').click();
+    await fwin.getByRole('button', { name: 'Ordner löschen' }).click();
+    await fwin.getByRole('button', { name: 'Ordner samt Inhalt löschen?' }).click();
+    check('Ordner anlegen und wieder löschen', !!(await until(async () => (await entry('archiv').count()) === 0 && (await crumbText()) === '/app/data', 10000)));
+    await button('Dateien schließen').click();
+    check('Dateien schließen', (await fwin.count()) === 0);
+    await button('Details schließen').click();
+
+    const noShellPod = await page.locator('[data-pod^="ledger-service-"]').first().getAttribute('data-pod');
+    await openFilesOf(noShellPod);
+    await fwin.getByText('keine Shell').waitFor({ timeout: 15000 });
+    check('Container ohne Shell: Meldung statt leerer Ansicht', true);
+    await shot('17-dateien-ohne-shell');
+    await page.keyboard.press('Escape');
+    check('Escape schließt die Dateien', !!(await until(async () => (await fwin.count()) === 0, 3000)));
+    await button('Details schließen').click();
+
     // --- Schreibschutz ---
     const protect = async () => {
       await button('Einstellungen').click();
@@ -456,6 +569,16 @@ const portForwardProcesses = () => {
     await page.locator('[data-pod="redis-0"]').click();
     await panel.locator('.cont').first().waitFor({ timeout: 10000 });
     check('Schreibschutz nimmt Shell und Löschen weg', (await panel.getByRole('button', { name: 'Shell', exact: true }).count()) === 0 && (await panel.getByRole('button', { name: 'Pod löschen' }).count()) === 0 && (await panel.getByRole('button', { name: 'Logs', exact: true }).count()) === 1);
+    await button('Details schließen').click();
+    await openFilesOf(reportPod);
+    await entry('data').waitFor({ timeout: 15000 });
+    await go('/app/data/NOTES.md');
+    await fwin.getByText('Schreibgeschützter Cluster').waitFor({ timeout: 10000 });
+    check('Schreibschutz: Dateien nur lesen', (await editor.getAttribute('readonly')) !== null && (await fwin.getByRole('button', { name: 'Datei löschen' }).count()) === 0);
+    await go('/app/data');
+    await entry('NOTES.md').waitFor({ timeout: 10000 });
+    check('Schreibschutz: kein Hochladen, Herunterladen bleibt', (await fwin.getByRole('button', { name: 'Hochladen' }).count()) === 0 && (await fwin.getByRole('button', { name: 'Ordner als .tar herunterladen' }).count()) === 1);
+    await button('Dateien schließen').click();
     await button('Details schließen').click();
     await protect();
     check('Schreibschutz lässt sich wieder aufheben', !!(await until(async () => (await page.locator('.ctx .lock').count()) === 0, 5000)));
