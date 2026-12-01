@@ -470,7 +470,7 @@ const portForwardProcesses = () => {
     check('Der Baum ist bis dorthin aufgeklappt', (await fwin.locator('.tname[data-path="/app/data"]').count()) === 1 && (await fwin.locator('.tname[data-path="/etc"]').count()) === 1);
     await entry('data').locator('.fname').click();
     await entry('NOTES.md').waitFor({ timeout: 10000 });
-    check('Ordner zeigt Größe, Datum, Rechte und Besitzer', /NOTES\.md\s+52 B\s+\d\d\.\d\d\.\d\d, \d\d:\d\d\s+rw-r--r--/.test(await entry('NOTES.md').innerText()), (await entry('NOTES.md').innerText()).replace(/\n/g, ' | '));
+    check('Ordner zeigt Größe, Datum, Rechte und Besitzer', /NOTES\.md\s+52 B\s+\d\d\.\d\d\.\d\d, \d\d:\d\d\s+rw-r--r--\s+1000:1000/.test(await entry('NOTES.md').innerText()), (await entry('NOTES.md').innerText()).replace(/\n/g, ' | '));
     await fwin.locator('.tname[data-path="/app/data/reports"]').click();
     await entry('2026-11.csv').waitFor({ timeout: 10000 });
     await shot('14-dateien');

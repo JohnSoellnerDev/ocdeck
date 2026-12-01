@@ -34,7 +34,7 @@ const TICKET_LIFETIME: Duration = Duration::from_secs(60);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// Listet die Ordner aus den Argumenten. `.` steht für das Arbeitsverzeichnis des Containers.
-/// Je Ordner eine Zeile `D pfad`, dann `S modus größe zeit nutzer gruppe name` je Eintrag
+/// Je Ordner eine Zeile `D pfad`, dann `S modus größe zeit nutzer gruppe uid gid name` je Eintrag
 /// (ohne `stat`: `F art name`), dann `L art name` je Verweis mit dem, worauf er zeigt.
 /// `X grund`, wenn sich der Ordner nicht lesen lässt.
 const LIST: &str = r#"for d do
@@ -46,7 +46,7 @@ const LIST: &str = r#"for d do
   fi
   [ -r . ] || { echo X denied; continue; }
   if command -v stat >/dev/null 2>&1; then
-    stat -c 'S %f %s %Y %U %G %n' -- * .[!.]* ..?* 2>/dev/null
+    stat -c 'S %f %s %Y %U %G %u %g %n' -- * .[!.]* ..?* 2>/dev/null
   else
     for f in * .[!.]* ..?*; do
       if [ -L "$f" ]; then echo "F l $f"; elif [ -d "$f" ]; then echo "F d $f"; elif [ -e "$f" ]; then echo "F f $f"; fi
@@ -202,15 +202,16 @@ fn permissions(mode: u32) -> String {
     out
 }
 
-fn known(field: &str) -> Option<String> {
-    (field != "-" && field != "UNKNOWN").then(|| field.to_string())
+/// Der Name, oder die Nummer, wenn es zu ihr keinen Namen gibt (auf OpenShift die Regel).
+fn known(name: &str, id: &str) -> Option<String> {
+    [name, id].into_iter().find(|f| !f.is_empty() && *f != "-" && *f != "UNKNOWN").map(str::to_string)
 }
 
-/// Eine Zeile `S modus größe zeit nutzer gruppe name`.
+/// Eine Zeile `S modus größe zeit nutzer gruppe uid gid name`.
 fn parse_stat(line: &str) -> Option<Entry> {
-    let mut parts = line.splitn(6, ' ');
-    let (mode, size, modified, user, group, name) =
-        (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let mut parts = line.splitn(8, ' ');
+    let (mode, size, modified, user, group) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let (uid, gid, name) = (parts.next()?, parts.next()?, parts.next()?);
     let mode = u32::from_str_radix(mode, 16).ok()?;
     let (kind, link) = match mode & 0o170000 {
         0o040000 => (Kind::Dir, false),
@@ -226,8 +227,8 @@ fn parse_stat(line: &str) -> Option<Entry> {
         size: size.parse().ok(),
         modified: modified.parse().ok(),
         mode: Some(permissions(mode)),
-        user: known(user),
-        group: known(group),
+        user: known(user, uid),
+        group: known(group, gid),
     })
 }
 
@@ -712,12 +713,12 @@ mod tests {
     #[test]
     fn listings_are_parsed_sorted_and_links_resolved() {
         let out = "D /app/config\n\
-            S a1ff 23 1796158523 root UNKNOWN application.yaml\n\
-            S 45ed 4096 1796158523 root UNKNOWN ..2026_12_01\n\
-            S a1ff 32 1796158523 root UNKNOWN ..data\n\
-            S 81a4 52 1796158536 UNKNOWN UNKNOWN Notes mit Leerzeichen.md\n\
-            S 2190 0 1796158536 root root tty\n\
-            S a1ff 7 1796158536 root root kaputt\n\
+            S a1ff 23 1796158523 root UNKNOWN 0 1000 application.yaml\n\
+            S 45ed 4096 1796158523 root UNKNOWN 0 1000 ..2026_12_01\n\
+            S a1ff 32 1796158523 root UNKNOWN 0 1000 ..data\n\
+            S 81a4 52 1796158536 UNKNOWN UNKNOWN 1000680000 1000 Notes mit Leerzeichen.md\n\
+            S 2190 0 1796158536 root root 0 0 tty\n\
+            S a1ff 7 1796158536 root root 0 0 kaputt\n\
             L f application.yaml\n\
             L d ..data\n\
             L x kaputt\n\
@@ -734,7 +735,8 @@ mod tests {
         assert_eq!(entry("tty").kind, Kind::Other);
         let notes = entry("Notes mit Leerzeichen.md");
         assert_eq!((notes.size, notes.modified, notes.mode.as_deref()), (Some(52), Some(1796158536), Some("rw-r--r--")));
-        assert_eq!((notes.user.as_deref(), notes.group.as_deref()), (None, None));
+        assert_eq!((notes.user.as_deref(), notes.group.as_deref()), (Some("1000680000"), Some("1000")));
+        assert_eq!((entry("tty").user.as_deref(), entry("tty").group.as_deref()), (Some("root"), Some("root")));
         assert_eq!(entry("..2026_12_01").mode.as_deref(), Some("rwxr-sr-x"));
         assert!(listings[1].entries.is_empty());
         assert!(listings[1].error.as_deref().unwrap().contains("nicht lesen"));
