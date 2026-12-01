@@ -1,6 +1,6 @@
 name: Release
 
-# Ein Tag wie v0.4.0 baut ocdeck für alle Ziele und legt dazu ein GitHub-Release an.
+# Ein Tag wie v0.5.0 baut ocdeck für alle Ziele und legt dazu ein GitHub-Release an.
 on:
   push:
     tags: ['v*']
