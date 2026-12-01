@@ -19,13 +19,24 @@ dirs = "6"
 futures-util = "0.3"
 mime_guess = "2"
 open = "5"
-pty-process = { version = "0.5", features = ["async"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "net", "time", "sync", "signal", "io-util", "fs"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 uuid = { version = "1", features = ["v4"] }
+
+# Das Terminal im Pod braucht ein Pseudo-Terminal: auf Unix direkt mit tokio, auf Windows über ConPTY.
+[target.'cfg(unix)'.dependencies]
+pty-process = { version = "0.5", features = ["async"] }
+
+[target.'cfg(windows)'.dependencies]
+portable-pty = "0.9"
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+# Auf Unix nur für die Tests: So läuft der Windows-Weg des Terminals (Threads statt tokio) auch hier.
+[target.'cfg(unix)'.dev-dependencies]
+portable-pty = "0.9"
 
 # Für die Fenster-Hülle gilt dasselbe Release-Profil, weil Profile nur an der Wurzel stehen dürfen.
 [profile.release]

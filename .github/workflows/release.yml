@@ -1,0 +1,158 @@
+name: Release
+
+# Ein Tag wie v0.4.0 baut ocdeck für alle Ziele und legt dazu ein GitHub-Release an.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    # Nur auf GitHub: Das selbst betriebene Gitea liest .github/workflows/ auch, hat aber nur einen Linux-Runner.
+    if: github.server_url == 'https://github.com'
+    name: Version prüfen
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Tag und Cargo.toml vergleichen
+        id: check
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "ocdeck") | .version')
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Der Tag $GITHUB_REF_NAME passt nicht zur Version $version in Cargo.toml. Erwartet wird der Tag v$version, oder die Version in Cargo.toml wird angepasst."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  ui:
+    # Nur auf GitHub (siehe oben).
+    if: github.server_url == 'https://github.com'
+    name: Oberfläche bauen
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Bauen
+        working-directory: ui
+        run: npm ci && npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ui-dist
+          path: ui/dist
+          if-no-files-found: error
+
+  build:
+    # Nur auf GitHub (siehe oben).
+    if: github.server_url == 'https://github.com'
+    name: Bauen (${{ matrix.target }})
+    needs: [version, ui]
+    strategy:
+      matrix:
+        include:
+          # Ein älteres Ubuntu, damit das Programm auch mit einer älteren glibc läuft.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Eingebettet wird die eben aus dem Quellcode gebaute Oberfläche, nicht die eingecheckte.
+      - name: Eingecheckte Oberfläche entfernen
+        shell: bash
+        run: rm -rf ui/dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Bauen
+        shell: bash
+        run: cargo build --release --locked -p ocdeck --target "$TARGET"
+      - name: Packen (tar.gz)
+        if: runner.os != 'Windows'
+        run: |
+          name="ocdeck-$VERSION-$TARGET"
+          mkdir "$name"
+          cp "target/$TARGET/release/ocdeck" README.md LICENSE "$name/"
+          # Auf macOS sonst mit ._-Dateien für erweiterte Attribute.
+          COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
+          echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
+      - name: Packen (zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "ocdeck-$env:VERSION-$env:TARGET"
+          New-Item -ItemType Directory -Path $name | Out-Null
+          Copy-Item -Path "target/$env:TARGET/release/ocdeck.exe", README.md, LICENSE -Destination $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          Add-Content -Path $env:GITHUB_ENV -Value "ARCHIVE=$name.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive-${{ matrix.target }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  release:
+    # Nur auf GitHub (siehe oben).
+    if: github.server_url == 'https://github.com'
+    name: Release anlegen
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: archive-*
+          path: archives
+          merge-multiple: true
+      - name: Prüfsummen
+        working-directory: archives
+        run: |
+          sha256sum -- ocdeck-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # Eine Version wie 1.0.0-rc.1 wird als Vorabversion veröffentlicht.
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" archives/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "ocdeck $VERSION" \
+            --generate-notes \
+            --verify-tag \
+            "${prerelease[@]}"
