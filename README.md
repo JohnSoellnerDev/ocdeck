@@ -1,65 +1,215 @@
 # ocdeck
 
-Lokale Oberfläche für `oc`: Namespaces und Pods durchsehen und Port-Forwards als
-gespeicherte Profile starten, damit lokale Integrationstests an Dienste im Cluster
-kommen.
+ocdeck ist eine lokale Oberfläche für `oc`, das Kommandozeilen-Werkzeug von OpenShift.
+Du siehst Namespaces, Pods, Logs und Konfiguration eines Clusters, schaust dir die Dateien
+in einem Pod an und startest Port-Forwards als gespeicherte Profile, damit deine lokalen
+Tests an die Dienste im Cluster kommen.
 
-ocdeck meldet sich nie selbst an. Es ruft das `oc` auf, mit dem du angemeldet bist,
-und zeigt jeden ausgeführten Befehl an.
+ocdeck meldet sich nie selbst an. Es ruft das `oc` auf, mit dem du angemeldet bist, und
+zeigt jeden Befehl, den es ausführt. Es läuft nur auf deinem Rechner.
+
+![Pods eines Namespace, nach Dienst gruppiert](docs/screenshots/pods.png)
 
 ## Was es kann
 
-**Profile und Forwards**
+**Port-Forwards als Profile**
 
-- Profile mit mehreren Forwards, jeder einzeln schaltbar
-- Ein Forward hängt an einem ausgesuchten Pod und wird beobachtet: Endet der Pod,
-  wechselt der Forward sofort auf einen anderen
-- Forwards auf Adressen außerhalb des Clusters, die nur von einem Pod aus erreichbar sind
-- Meldung bei belegtem lokalem Port, mit dem Programm, das ihn hält
-- Block für die `application.properties`, auf Wunsch direkt in eine Datei geschrieben
-- Beim Start laufen die Forwards wieder, die zuletzt an waren (abschaltbar)
+- Ein Profil fasst mehrere Forwards zusammen, jeder lässt sich einzeln schalten.
+- Ein Forward hängt an einem Pod. Endet der Pod, wechselt der Forward sofort auf einen anderen.
+- Forwards auf Adressen außerhalb des Clusters, die nur ein Pod erreicht (eine Datenbank im
+  Firmennetz, ein Partner-System).
+- Ist ein lokaler Port belegt, nennt ocdeck das Programm, das ihn hält.
+- Zu jedem Profil ein Block für die `application.properties`, auf Wunsch direkt in eine Datei geschrieben.
+- Beim Start laufen die Forwards wieder, die zuletzt an waren (abschaltbar).
 
 **Cluster**
 
-- Namespaces (auf OpenShift: Projekte) mit Suche und Favoriten
-- Pods nach Dienst gruppiert, mit Skalieren, Neustart und Löschen
-- Details zu einem Pod: Zustand der Container, Ende des letzten Laufs, Ereignisse
-- Live-Logs mehrerer Pods in einer Ansicht, mit Filter, dazu die Logs des vorherigen Laufs
-- Terminal im Pod
-- ConfigMaps und Secrets; Secret-Werte erst auf Klick
-- Vergleich zweier Namespaces: Versionen der Dienste und Unterschiede in den ConfigMaps
-- Schreibschutz je Cluster: dann gibt es kein Löschen, Skalieren, Neustarten und kein Terminal
+- Namespaces (auf OpenShift: Projekte) mit Suche und Favoriten.
+- Pods nach Dienst gruppiert, mit Skalieren, Neustart und Löschen.
+- Details zu einem Pod: Zustand der Container, Ende des letzten Laufs, Ereignisse.
+- Live-Logs mehrerer Pods in einer Ansicht, mit Filter, dazu die Logs des vorherigen Laufs.
+- Dateien in einem Pod: als Baum durchsehen, lesen, bearbeiten, hoch- und herunterladen.
+- Terminal im Pod.
+- ConfigMaps und Secrets; Secret-Werte erst auf Klick.
+- Vergleich zweier Namespaces: Versionen der Dienste und Unterschiede in den ConfigMaps.
+- Schreibschutz je Cluster: Dann verändert ocdeck dort nichts.
 
 **Drumherum**
 
-- Schnellsuche mit ⌘K bzw. Strg+K
-- Anmelden per Knopf (`oc login --web`), wenn die Anmeldung abgelaufen ist
+- Schnellsuche mit ⌘K bzw. Strg+K.
+- Anmelden per Knopf (`oc login --web`), wenn die Anmeldung abgelaufen ist.
 - Benachrichtigung, wenn ein Forward dauerhaft abbricht oder ein Pod in einem
-  Favoriten-Namespace wiederholt abstürzt
-- Verlauf aller `oc`-Befehle
+  Favoriten-Namespace wiederholt abstürzt.
+- Verlauf aller `oc`-Befehle.
+- Befehle für Skripte und die IDE: `ocdeck up <profil>` wartet, bis alle Forwards stehen.
 
-Noch offen: ArgoCD-Sync.
+## Installation
 
-## Bauen und starten
+Du brauchst `oc` im PATH und eine Anmeldung an deinem Cluster (`oc login`). Ein gewöhnliches
+Kubernetes geht auch, solange `oc` mit ihm spricht.
 
-Voraussetzungen: Rust (rustup) und `oc` im PATH.
+### Fertiges Programm
+
+Auf der Seite [Releases](../../releases) liegt zu jeder Version ein Archiv je System:
+
+| System | Datei |
+| --- | --- |
+| Linux (x86_64) | `ocdeck-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux (ARM) | `ocdeck-<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS mit Apple-Chip | `ocdeck-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS mit Intel-Chip | `ocdeck-<version>-x86_64-apple-darwin.tar.gz` |
+| Windows | `ocdeck-<version>-x86_64-pc-windows-msvc.zip` |
+
+Im Archiv steckt ein einzelnes Programm. Leg es in einen Ordner, der im PATH liegt.
+
+Linux und macOS:
 
 ```sh
+tar -xzf ocdeck-*.tar.gz
+mkdir -p ~/.local/bin && mv ocdeck ~/.local/bin/
+```
+
+Auf macOS ist das Programm nicht von Apple beglaubigt. Damit es startet, entferne einmal
+die Markierung, die der Browser beim Herunterladen setzt:
+
+```sh
+xattr -d com.apple.quarantine ~/.local/bin/ocdeck
+```
+
+Auf Windows packst du `ocdeck.exe` aus der ZIP-Datei in einen Ordner im PATH. Weil das
+Programm nicht signiert ist, warnt Windows beim ersten Start („Weitere Informationen“, dann
+„Trotzdem ausführen“). ocdeck braucht Windows 10 ab Version 1809 und `oc.exe` im PATH
+(oder `--oc C:\Pfad\zu\oc.exe`).
+
+Die Linux-Programme sind auf Ubuntu 22.04 gebaut und laufen auf aktuellen Distributionen.
+Für sehr alte Systeme wie RHEL 8 baust du ocdeck am besten selbst.
+
+Neben den Archiven liegt `SHA256SUMS.txt` mit den Prüfsummen, falls du die Dateien prüfen willst.
+
+### Selbst bauen
+
+Mit Rust (über [rustup](https://rustup.rs)):
+
+```sh
+git clone <adresse dieses repositorys>
+cd ocdeck
 cargo build --release
 ./target/release/ocdeck
 ```
 
-Die gebaute Oberfläche (`ui/dist`) liegt mit im Repo, damit zum Bauen nur Rust nötig
-ist. Node.js brauchst du erst, wenn du unter `ui/` etwas änderst:
+Die gebaute Oberfläche (`ui/dist`) liegt mit im Repository. Zum Bauen brauchst du deshalb
+nur Rust, kein Node.js.
+
+## Erste Schritte
+
+Diese Anleitung führt einmal durch die wichtigsten Teile. Sie dauert etwa zehn Minuten.
+
+### 1. Anmelden und starten
+
+Melde dich wie gewohnt an und starte ocdeck:
 
 ```sh
-cd ui && npm install && npm run build
+oc login --web --server=https://api.mein-cluster.example:6443
+ocdeck
 ```
 
-Danach `ui/dist` mit committen.
+ocdeck öffnet die Oberfläche im Browser. Der Link enthält ein Token, das bei jedem Start
+neu ist. Ohne dieses Token beantwortet ocdeck keine Anfrage, auch nicht von anderen
+Webseiten in deinem Browser. Schließt du den Tab, holt `ocdeck open` ihn zurück.
 
-ocdeck öffnet die Oberfläche im Browser. Der Link enthält ein Token, das bei jedem
-Start neu ist; ohne ihn nimmt die lokale Schnittstelle keine Anfragen an.
+Links oben wählst du den Cluster. Der Punkt davor ist grün, wenn die Anmeldung gilt. Ist sie
+abgelaufen, erscheint dort ein Knopf „Anmelden“.
+
+### 2. Einen Namespace ansehen
+
+Klick unten links auf „Cluster“ und wähle einen Namespace. Mit dem Stern merkst du ihn dir
+als Favoriten; Favoriten stehen oben, und ocdeck meldet dir, wenn dort ein Pod wiederholt
+abstürzt.
+
+Im Reiter „Pods“ siehst du die Pods nach Dienst gruppiert. Ein Klick auf einen Pod öffnet
+seine Details: Zustand der Container, wie der letzte Lauf endete, Ereignisse. Von dort aus
+kommst du zu Logs, Dateien und Terminal.
+
+### 3. Ein Profil für Port-Forwards anlegen
+
+Ein Profil sammelt die Dienste, die deine lokale Anwendung oder deine Tests brauchen.
+
+1. Öffne im Namespace den Reiter „Services“.
+2. Klick bei einem Dienst auf den Port, zum Beispiel `8080`. ocdeck legt ein Profil an
+   (oder ergänzt das vorhandene) und schlägt einen freien lokalen Port vor.
+3. Trag bei Bedarf eine Property ein, etwa `payment.api.url=http://localhost:{port}`.
+4. Speichere und klick auf „Starten“.
+
+![Ein laufendes Profil mit zwei Forwards](docs/screenshots/profil.png)
+
+Jeder Forward hat einen eigenen Schalter. Der Punkt davor zeigt, ob er steht. Wird ein
+Pod ersetzt, zieht der Forward von selbst auf den neuen um.
+
+### 4. Properties für deine Tests
+
+Unter den Forwards steht der Block für die `application.properties`, mit den echten lokalen
+Ports. „Kopieren“ legt ihn in die Zwischenablage. Trägst du im Profil eine Datei ein,
+schreibt ocdeck den Block bei jedem Start dorthin. Mehr dazu unter [Properties](#properties).
+
+### 5. Aus der IDE oder einem Skript starten
+
+```sh
+ocdeck up "Mein Profil"
+```
+
+`up` startet das Profil und kehrt erst zurück, wenn alle Forwards stehen. Läuft noch kein
+ocdeck, startet es eines im Hintergrund. In IntelliJ trägst du das in der Run-Konfiguration
+deines Tests unter „Before launch“ als „External tool“ ein: Programm ist der Pfad zu
+`ocdeck`, Argumente sind `up "Mein Profil"`. Der Test startet dann erst, wenn die Forwards stehen.
+
+### 6. Dateien in einem Pod ansehen und ändern
+
+Öffne die Details eines Pods und klick auf „Dateien“.
+
+![Dateien in einem Pod](docs/screenshots/dateien.png)
+
+- Die Ansicht beginnt im Arbeitsverzeichnis des Containers. Links ist der Baum, rechts der
+  gewählte Ordner mit Größe, Änderungsdatum, Rechten und Besitzer.
+- Oben links tippst du einen Pfad ein, um direkt dorthin zu springen.
+- Ein Klick auf eine Textdatei öffnet sie. Du kannst sie direkt bearbeiten und mit
+  „Speichern“ oder Strg+S (⌘S) zurückschreiben.
+- „Herunterladen“ speichert eine Datei auf deinem Rechner; ein Ordner kommt als `.tar`-Archiv.
+- „Hochladen“ oder Dateien in die Ansicht ziehen legt sie im gewählten Ordner ab.
+  Gibt es den Namen schon, fragt ocdeck nach.
+- Hat ein Pod mehrere Container, wählst du oben rechts, in welchen du schaust.
+
+![Eine Datei im Pod bearbeiten](docs/screenshots/datei-bearbeiten.png)
+
+Wurde die Datei im Pod geändert, während du sie offen hattest, speichert ocdeck nicht
+einfach darüber, sondern fragt. Ungespeicherte Änderungen gehen beim Wechsel zu einer anderen
+Datei nicht verloren; ocdeck fragt auch hier nach.
+
+Was nicht geht, sagt ocdeck mit Grund: Dateien aus einer ConfigMap oder einem Secret sind im
+Pod schreibgeschützt, und oft läuft der Container mit einem Benutzer, der nur in bestimmte
+Ordner schreiben darf. Wie das funktioniert und wo die Grenzen liegen, steht unter
+[Dateien in Pods](#dateien-in-pods).
+
+### 7. Schreibschutz für heikle Cluster
+
+Im Menü mit den Reglern (oben links) schaltest du für den gewählten Cluster den
+Schreibschutz ein. Dann gibt es dort kein Löschen, Skalieren, Neustarten, kein Terminal und
+keine Änderungen an Dateien. Ansehen, Logs lesen, Dateien herunterladen und Port-Forwards
+gehen weiter.
+
+## Befehlszeile
+
+| Befehl | Wirkung |
+| --- | --- |
+| `ocdeck` | startet ocdeck und öffnet die Oberfläche |
+| `ocdeck up <profil>` | startet das Profil und wartet, bis alle Forwards stehen |
+| `ocdeck down <profil>` | stoppt es |
+| `ocdeck status` | zeigt Profile und Forwards |
+| `ocdeck open` | öffnet die Oberfläche des laufenden ocdeck |
+| `ocdeck quit` | beendet das laufende ocdeck samt Forwards |
+
+`ocdeck up` endet mit einem Fehler, wenn nicht alle Forwards stehen oder die
+Properties-Datei nicht geschrieben werden konnte. Ein im Hintergrund gestartetes ocdeck
+bleibt bestehen, bis du `ocdeck quit` aufrufst.
 
 | Option | Bedeutung |
 | --- | --- |
@@ -68,23 +218,8 @@ Start neu ist; ohne ihn nimmt die lokale Schnittstelle keine Anfragen an.
 | `--oc PFAD` | anderes `oc` verwenden |
 | `--config-dir ORDNER` | Ablage von Profilen und Einstellungen (Standard: Einstellungsordner des Systems, Unterordner `ocdeck`) |
 
-## Aus Skripten und der IDE
-
-| Befehl | Wirkung |
-| --- | --- |
-| `ocdeck up <profil>` | startet das Profil und wartet, bis alle Forwards stehen |
-| `ocdeck down <profil>` | stoppt es |
-| `ocdeck status` | zeigt Profile und Forwards |
-| `ocdeck open` | öffnet die Oberfläche des laufenden ocdeck |
-| `ocdeck quit` | beendet das laufende ocdeck samt Forwards |
-
-`ocdeck up` endet mit einem Fehler, wenn nicht alle Forwards stehen oder die
-Properties-Datei nicht geschrieben werden konnte. Läuft noch kein ocdeck, startet
-`up` eines im Hintergrund; es bleibt bestehen, bis du `ocdeck quit` aufrufst.
-
-In IntelliJ: Run-Konfiguration des Tests öffnen, unter „Before launch“ ein
-„External tool“ hinzufügen, als Programm den Pfad zu `ocdeck` und als Argumente
-`up "Name des Profils"` eintragen. Der Test startet dann erst, wenn die Forwards stehen.
+Statt der Optionen gehen auch die Umgebungsvariablen `OCDECK_PORT`, `OCDECK_OC` und
+`OCDECK_CONFIG_DIR`.
 
 ## Properties
 
@@ -97,19 +232,19 @@ Jeder Forward kann eine Zeile für die `application.properties` tragen. Darin gi
 | `{configmap:name/schlüssel}` | den Wert aus einer ConfigMap |
 
 Trägst du im Profil eine Properties-Datei ein, schreibt ocdeck den Block bei jedem
-Start des Profils dorthin. Eine vorhandene Datei wird nur ersetzt, wenn sie von
-ocdeck stammt (erste Zeile `# ocdeck:`); so kann eine eigene `application.properties`
+Start des Profils dorthin. Der Pfad ist vollständig (`/…`, auf Windows `C:\…`) oder beginnt
+mit `~/` für deinen Benutzerordner. Eine vorhandene Datei wird nur ersetzt, wenn sie von
+ocdeck stammt (erste Zeile `# ocdeck:`). So kann eine eigene `application.properties`
 nicht versehentlich verloren gehen. Enthält der Block Secret-Werte, ist die Datei nur
 für dich lesbar. Nimm eine eigene Datei wie `application-local.properties` und halte
-sie aus dem Repo heraus.
+sie aus dem Repository heraus.
 
 ## Adressen außerhalb des Clusters
 
-Manche Gegenstellen (eine Datenbank im Firmennetz, ein Partner-System) erreicht nur der
-Cluster, nicht dein Rechner. Dafür gibt es im Profil die Zeile „Externe Adresse“: Adresse
-und Port der Gegenstelle, dazu der Pod, über den die Verbindung laufen soll
-(`deploy/…`, `svc/…` oder `pod/…`). Lokal sieht das aus wie jeder andere Forward:
-`localhost:PORT`, mit `{port}` in der Property.
+Manche Gegenstellen erreicht nur der Cluster, nicht dein Rechner. Dafür gibt es im Profil
+die Zeile „Externe Adresse“: Adresse und Port der Gegenstelle, dazu der Pod, über den die
+Verbindung laufen soll (`deploy/…`, `svc/…` oder `pod/…`). Lokal sieht das aus wie jeder
+andere Forward: `localhost:PORT`, mit `{port}` in der Property.
 
 Was im Pod geschieht, hängt davon ab, was er mitbringt:
 
@@ -125,6 +260,60 @@ sich, sobald ocdeck den Forward stoppt oder selbst endet. Wird der Pod ersetzt, 
 der Forward auf den neuen um. Der Schreibschutz lässt diese Forwards zu, weil sie im
 Cluster nichts verändern.
 
+## Dateien in Pods
+
+ocdeck liest und schreibt Dateien über `oc exec` mit einem kurzen `sh`-Skript im Container,
+so wie du es auch von Hand tun würdest. Die Pfade gehen dabei als Argumente an das Skript,
+nie in den Skripttext; ein Dateiname wird also nie als Befehl ausgeführt. Jeder Aufruf steht
+im Befehlsverlauf.
+
+- Gebraucht werden `sh` und die üblichen Werkzeuge (`stat`, `head`, `cat`). Die gibt es in
+  Images auf Basis von Alpine (busybox), Debian, Ubuntu oder Red Hat UBI. Für das Herunterladen
+  eines Ordners braucht der Container außerdem `tar`.
+- Container ohne Shell, etwa aus distroless-Images, lassen sich nicht ansehen. ocdeck sagt
+  das, statt eine leere Liste zu zeigen.
+- Die Ansicht zeigt Textdateien bis 2 MB. Größere Dateien und Binärdateien gibt es zum
+  Herunterladen, ohne Größengrenze.
+- Ein Ordner zeigt höchstens 5000 Einträge.
+- ocdeck handelt mit den Rechten des Benutzers im Container. Was der nicht darf, darf ocdeck
+  auch nicht. Auf OpenShift ist das meist ein Benutzer ohne Root-Rechte.
+- Änderungen an Dateien gelten nur für diesen einen Pod. Wird er neu gestartet, ist alles
+  weg, was nicht auf einem Volume liegt. Für dauerhafte Änderungen gehört die Datei in das
+  Image, eine ConfigMap oder ein Volume.
+
+## Was den Rechner verlässt
+
+ocdeck selbst baut keine Verbindung nach außen auf: kein Update-Abruf, keine Telemetrie,
+keine nachgeladenen Schriften oder Skripte. Oberfläche und Forwards hören nur auf
+127.0.0.1. Zum Cluster spricht allein dein `oc`, mit dem Ziel aus deiner kubeconfig.
+„Anmelden“ und Route-Links öffnen den Browser auf Adressen des Clusters.
+
+Die Tests halten das fest: `tests/e2e.cjs` schlägt fehl, sobald die Oberfläche etwas
+anderes als das lokale ocdeck anspricht, `tests/api.cjs`, sobald ein Port über eine
+Netzwerk-Adresse des Rechners erreichbar ist.
+
+Beim Bauen lädt `cargo` die Abhängigkeiten von crates.io (nur beim ersten Mal und wenn
+sich `Cargo.lock` ändert). Danach geht es mit `cargo build --release --offline`.
+
+## Bekannte Grenzen
+
+- Beim Beenden (Strg+C, Terminal schließen, `ocdeck quit`) nimmt ocdeck seine Forwards
+  mit. Wird es hart abgeschossen (`kill -9`), bleiben die `oc port-forward`-Prozesse
+  übrig und halten ihre Ports; ocdeck zeigt dann am Forward, welcher Prozess den Port belegt.
+- Benachrichtigungen kommen auf macOS über `osascript` und erscheinen unter dem Namen
+  des Skript-Editors. Auf Linux braucht es `notify-send`. Auf Windows kommen sie über
+  PowerShell und erscheinen als „Windows PowerShell“; wo PowerShell gesperrt ist, bleiben sie aus.
+- Windows: Der Windows-Build wird automatisch gebaut und geprüft, ist aber noch wenig im
+  Alltag erprobt. Terminal, Benachrichtigungen und der Hinweis auf belegte Ports nutzen dort
+  eigene Wege (ConPTY, PowerShell, `netstat`). Rückmeldungen dazu helfen.
+- „Anmelden“ ruft `oc login --web` auf; das verlangt ein `oc` ab Version 4.14.
+- Externe Adressen: Der Pod braucht `socat`, `bash` oder `nc`. IPv6-Adressen gehen nicht.
+  Ohne socat kostet jede neue Verbindung einen `oc exec`-Aufruf, das ist bei vielen kurzen
+  Verbindungen spürbar langsamer.
+- Bei HTTPS-Gegenstellen passt das Zertifikat nicht zu `localhost`. Der Client muss dafür
+  den Hostnamen der Gegenstelle auf 127.0.0.1 auflösen oder die Prüfung im Testprofil lockern.
+- Dateien: siehe [Dateien in Pods](#dateien-in-pods).
+
 ## Fenster mit Icon in der Menüleiste
 
 Unter `app/` liegt eine Hülle, die dieselbe Oberfläche in einem eigenen Fenster zeigt
@@ -134,40 +323,13 @@ und die Profile in der Menüleiste zum An- und Ausschalten anbietet:
 cargo run --release -p ocdeck-app
 ```
 
-Stand: Der Code besteht die Kompilierprüfung für macOS, gelaufen ist die Hülle aber
-noch auf keinem Mac. Läuft sie nicht, bleibt `./target/release/ocdeck` mit der
-Oberfläche im Browser der erprobte Weg.
+Die Hülle ist noch nicht Teil der Releases. Ihr Code besteht die Kompilierprüfung für macOS,
+gelaufen ist sie aber noch auf keinem Mac. Downloads aus Pods öffnet sie im Standardbrowser.
+Der erprobte Weg ist `ocdeck` mit der Oberfläche im Browser.
 
-## Was den Rechner verlässt
+## Entwickeln
 
-ocdeck selbst baut keine Verbindung nach außen auf: kein Update-Abruf, keine Telemetrie,
-keine nachgeladenen Schriften oder Skripte. Oberfläche und Forwards hören nur auf
-127.0.0.1. Zum Cluster spricht allein dein `oc`, mit dem Ziel aus deiner kubeconfig;
-„Anmelden“ und Route-Links öffnen den Browser auf Adressen des Clusters.
-
-Die Tests halten das fest: `tests/e2e.cjs` schlägt fehl, sobald die Oberfläche etwas
-anderes als das lokale ocdeck anspricht, `tests/api.cjs`, sobald ein Port über eine
-Netzwerk-Adresse des Rechners erreichbar ist.
-
-Beim Bauen lädt `cargo` die Abhängigkeiten von crates.io (nur beim ersten Mal und wenn
-sich `Cargo.lock` ändert); danach geht es mit `cargo build --release --offline`.
-
-## Bekannte Grenzen
-
-- Beim Beenden (Strg+C, Terminal schließen, `ocdeck quit`) nimmt ocdeck seine Forwards
-  mit. Wird es hart abgeschossen (`kill -9`), bleiben die `oc port-forward`-Prozesse
-  übrig und halten ihre Ports; ocdeck zeigt dann am Forward, welcher Prozess den Port belegt.
-- Benachrichtigungen kommen auf macOS über `osascript` und erscheinen unter dem Namen
-  des Skript-Editors. Auf Linux braucht es `notify-send`.
-- „Anmelden“ ruft `oc login --web` auf; das verlangt ein `oc` ab Version 4.14.
-- Externe Adressen: Der Pod braucht `socat`, `bash` oder `nc`; ohne Shell geht es über
-  ihn nicht. IPv6-Adressen gehen nicht. Ohne socat kostet jede neue Verbindung einen
-  `oc exec`-Aufruf, das ist bei vielen kurzen Verbindungen spürbar langsamer.
-- Bei HTTPS-Gegenstellen passt das Zertifikat nicht zu `localhost`; der Client muss
-  dafür den Hostnamen der Gegenstelle auf 127.0.0.1 auflösen oder die Prüfung im
-  Testprofil lockern.
-
-## Aufbau
+### Aufbau
 
 - `src/oc.rs` startet `oc` und führt das Befehlsprotokoll.
 - `src/cluster.rs` liest Kontexte, Namespaces, Pods, Workloads, Konfiguration.
@@ -176,22 +338,56 @@ sich `Cargo.lock` ändert); danach geht es mit `cargo build --release --offline`
 - `src/relay.rs` ist der Weg über einen Pod zu Adressen außerhalb.
 - `src/props.rs` füllt die Platzhalter und schreibt die Properties-Datei.
 - `src/logs.rs` und `src/shell.rs` sind Logs und Terminal.
+- `src/files.rs` sind die Dateien in einem Container.
 - `src/watch.rs` und `src/notify.rs` melden Probleme.
 - `src/server.rs` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token).
 - `src/runtime.rs` und `src/main.rs` sind die Befehlszeile.
-- `ui/` ist die Oberfläche (Svelte); der Build wird in das Programm eingebettet.
+- `ui/` ist die Oberfläche (Svelte); ihr Build wird in das Programm eingebettet.
 - `app/` ist die Fenster-Hülle (Tauri).
 
-## Entwickeln und testen
+### Oberfläche ändern
+
+Für Änderungen unter `ui/` brauchst du Node.js:
 
 ```sh
-dev/cluster-up.sh        # Übungs-Cluster (kind in Docker) mit Demo-Diensten, alles unter .dev/
+cd ui && npm install && npm run check && npm run build
+```
+
+Danach `ui/dist` mit committen. Die Prüfung in GitHub Actions baut die Oberfläche neu und
+schlägt fehl, wenn `ui/dist` nicht zum Quelltext passt.
+
+### Testen
+
+Die Tests laufen gegen einen kleinen Übungs-Cluster (kind in Docker) mit Demo-Diensten.
+Alles dafür landet unter `.dev/`; deine `~/.kube/config` bleibt unberührt.
+
+```sh
+dev/cluster-up.sh        # Übungs-Cluster anlegen oder wieder starten
 cargo test               # Tests des Kerns
 node tests/api.cjs       # Schnittstelle und Befehlszeile gegen den Übungs-Cluster
 node tests/e2e.cjs       # bedient die echte Oberfläche gegen den Übungs-Cluster
-dev/cluster-stop.sh      # Übungs-Cluster anhalten (cluster-up.sh startet ihn wieder)
+dev/cluster-stop.sh      # Übungs-Cluster anhalten
 dev/cluster-down.sh      # Übungs-Cluster ganz entfernen
 ```
 
 Der Oberflächen-Test braucht `playwright-core` (Pfad in `PLAYWRIGHT_CORE`) und einen
-Chromium (Pfad in `CHROMIUM_BIN`). `dev/make-icons.py` erzeugt die Icons der Fenster-Hülle.
+Chromium (Pfad in `CHROMIUM_BIN`). Er legt Bildschirmfotos ab (Ordner in `SHOTS`).
+`dev/make-icons.py` erzeugt die Icons der Fenster-Hülle.
+
+### Eine Version veröffentlichen
+
+1. Version in `Cargo.toml`, `app/Cargo.toml` und `app/tauri.conf.json` erhöhen und committen.
+2. Ein Tag mit derselben Version setzen und pushen:
+
+   ```sh
+   git tag v0.5.0
+   git push origin v0.5.0
+   ```
+
+GitHub Actions baut dann ocdeck für Linux, macOS und Windows und legt ein Release mit den
+Archiven und ihren Prüfsummen an. Passt das Tag nicht zur Version in `Cargo.toml`, bricht der
+Lauf ab, bevor etwas veröffentlicht wird.
+
+## Lizenz
+
+MIT, siehe [LICENSE](LICENSE).
