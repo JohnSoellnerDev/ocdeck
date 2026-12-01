@@ -126,7 +126,21 @@ pub async fn previous(oc: &Oc, context: &str, namespace: &str, pod: &str, tail: 
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     // `full_args` hat den Kontext schon eingesetzt.
     let text = oc.run(None, &refs).await?;
+    let lines: Vec<LogLine> = text.lines().filter(|l| !l.is_empty()).map(|l| parse_line(l, pod)).collect();
+    if !previous_is_gone(&lines) {
+        return Ok(lines);
+    }
+    // Wartet der Container auf seinen Neustart, ist sein letzter Lauf der aktuelle; `--previous`
+    // meint dann den Lauf davor, den der Cluster oft schon weggeräumt hat.
+    let args = log_args(context, namespace, pod, Window::Tail(tail), &[]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let text = oc.run(None, &refs).await?;
     Ok(text.lines().filter(|l| !l.is_empty()).map(|l| parse_line(l, pod)).collect())
+}
+
+/// Kam statt Logs nur die Meldung, dass es den vorherigen Container nicht mehr gibt?
+fn previous_is_gone(lines: &[LogLine]) -> bool {
+    !lines.is_empty() && lines.iter().all(|l| l.text.starts_with("unable to retrieve container logs"))
 }
 
 #[cfg(test)]
@@ -140,6 +154,15 @@ mod tests {
         assert_eq!(l.container, "app");
         assert_eq!(l.time.as_deref(), Some("2026-11-13T11:40:57.392192312Z"));
         assert_eq!(l.text, "2026/11/13 [INFO] server is listening");
+    }
+
+    #[test]
+    fn a_previous_run_that_is_gone_is_recognised() {
+        let gone = parse_line("unable to retrieve container logs for containerd://88ff08310a9d", "worker-1");
+        assert!(previous_is_gone(&[gone.clone()]));
+        let real = parse_line("[pod/worker-1/worker] 2026-12-01T21:39:33.1Z SMTP_HOST ist nicht gesetzt", "worker-1");
+        assert!(!previous_is_gone(&[gone, real]));
+        assert!(!previous_is_gone(&[]));
     }
 
     #[test]
