@@ -50,7 +50,32 @@ export type PodDetail = {
 
 export type EventInfo = { warning: boolean; reason: string; message: string; count: number; time: string | null };
 
-export type WorkloadInfo = { kind: 'deploy' | 'sts' | 'dc'; name: string; replicas: number; ready: number; images: string[] };
+/** Wahrscheinliche Ursache, warum ein Pod nicht läuft. */
+export type Diagnosis = {
+  cause: string;
+  hint: string | null;
+  /** Meldung des Clusters, wenn die Ursache sie nicht schon wiedergibt. */
+  detail: string | null;
+  /** Container, dessen letzte Log-Zeilen den Grund zeigen dürften. */
+  logs: { container: string; previous: boolean } | null;
+};
+
+export type WorkloadInfo = {
+  kind: 'deploy' | 'sts' | 'dc';
+  name: string;
+  replicas: number;
+  ready: number;
+  images: string[];
+  /** Läuft der Debug-Agent von ocdeck in den Pods? */
+  debug: boolean;
+  /** Warum keine neuen Pods entstehen. */
+  problem: Diagnosis | null;
+};
+
+/** Ein offener Forward zum Debug-Agenten eines Workloads. */
+export type DebugSession = { context: string; namespace: string; target: string; port: number; forward_id: string };
+
+export type LoggerInfo = { name: string; configured: string | null; effective: string | null; group: boolean };
 
 export type ConfigMapInfo = { name: string; data: Record<string, string> };
 export type SecretInfo = { name: string; kind: string; keys: string[] };

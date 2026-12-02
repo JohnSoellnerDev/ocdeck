@@ -1,6 +1,9 @@
 //! ocdeck als Bibliothek: der Kern, den das Programm und die Fenster-Hülle gemeinsam nutzen.
 
+pub mod actuator;
 pub mod cluster;
+pub mod debug;
+pub mod diagnose;
 pub mod events;
 pub mod files;
 pub mod forward;
@@ -87,6 +90,8 @@ pub async fn launch(options: Options) -> Result<Instance, String> {
         openshift: Mutex::new(HashMap::new()),
         quit: Notify::new(),
         downloads: Default::default(),
+        debug: Default::default(),
+        actuators: Mutex::new(HashMap::new()),
     });
 
     let remembered = app.settings.get();

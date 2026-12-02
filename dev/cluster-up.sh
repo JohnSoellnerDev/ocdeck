@@ -22,7 +22,7 @@ for _ in $(seq 1 60); do
   "$BIN/oc" get --raw=/readyz >/dev/null 2>&1 && break
   sleep 2
 done
-"$BIN/oc" apply -f dev/demo.yaml
+"$BIN/oc" apply -f dev/demo.yaml -f dev/orders.yaml
 "$BIN/oc" -n payments-dev rollout status deploy/payment-api --timeout=180s
 "$BIN/oc" -n payments-dev rollout status sts/redis --timeout=180s
 "$BIN/oc" -n payments-dev rollout status deploy/report-service --timeout=180s
@@ -32,5 +32,7 @@ sleep 5
 for d in toolbox runner cache gateway; do
   "$BIN/oc" -n payments-ext rollout status "deploy/$d" --timeout=240s
 done
+# Das JDK-Image ist groß; beim ersten Mal dauert das Laden.
+"$BIN/oc" -n orders-dev rollout status deploy/orders-api --timeout=600s
 "$BIN/oc" get pods -A --field-selector metadata.namespace!=kube-system
 echo "Fertig. KUBECONFIG=$KUBECONFIG"

@@ -33,7 +33,7 @@ use tokio::sync::{broadcast, Notify};
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
 use crate::{
-    cluster,
+    actuator, cluster, debug,
     events::Event,
     files,
     forward::ForwardManager,
@@ -60,12 +60,17 @@ pub struct App {
     pub quit: Notify,
     /// Offene Download-Links für Dateien aus Containern.
     pub downloads: files::Tickets,
+    /// Forwards zu Debug-Agenten in Pods.
+    pub debug: debug::Sessions,
+    /// Wo der Actuator eines Workloads antwortet, sobald er einmal gefunden wurde.
+    pub actuators: Mutex<HashMap<String, actuator::Endpoint>>,
 }
 
 impl App {
     /// Merkt sich, welche Forwards eingeschaltet sind, damit der nächste Start sie fortsetzen kann.
     pub fn remember_running(&self) {
-        let on = self.forwards.switched_on();
+        // Debug-Forwards gehören zu keinem Profil; sie startet der Nutzer jedes Mal selbst.
+        let on: Vec<_> = self.forwards.switched_on().into_iter().filter(|(p, _)| p != debug::FORWARD_PROFILE).collect();
         let _ = self.settings.update(|s| s.running = on);
     }
 
@@ -141,6 +146,9 @@ struct Scope {
     replicas: Option<u32>,
     #[serde(default)]
     tail: Option<u32>,
+    /// Logs des Laufs vor dem letzten Neustart.
+    #[serde(default)]
+    previous: Option<bool>,
     /// Logs erst ab so vielen Sekunden in der Vergangenheit (statt `tail`).
     #[serde(default)]
     since: Option<u32>,
@@ -164,6 +172,12 @@ struct Scope {
     /// Beim Löschen eines Ordners auch seinen Inhalt.
     #[serde(default)]
     recursive: Option<bool>,
+    /// Name eines Loggers, z. B. `com.example` oder `ROOT`.
+    #[serde(default)]
+    logger: Option<String>,
+    /// Log-Level; fehlt er, wird der Logger zurückgesetzt.
+    #[serde(default)]
+    level: Option<String>,
 }
 
 impl Scope {
@@ -239,11 +253,18 @@ pub fn router(app: AppState) -> Router {
         .route("/workloads", get(workloads))
         .route("/workloads/restart", post(restart_workload))
         .route("/workloads/scale", post(scale_workload))
+        .route("/debug", get(debug_sessions))
+        .route("/debug/start", post(start_debug))
+        .route("/debug/connect", post(connect_debug))
+        .route("/debug/disconnect", post(disconnect_debug))
+        .route("/debug/stop", post(stop_debug))
+        .route("/loggers", get(loggers).post(set_logger))
         .route("/configmaps", get(configmaps))
         .route("/secrets", get(secrets))
         .route("/secret", get(secret))
         .route("/logs", get(follow_logs))
         .route("/logs/previous", get(previous_logs))
+        .route("/logs/tail", get(log_tail))
         .route("/shell", get(open_shell))
         .route("/files/list", get(list_files))
         .route("/files/read", get(read_file))
@@ -339,10 +360,7 @@ async fn pods(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult 
 
 async fn pod(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
-    let detail = cluster::pod_detail(&app.oc, context, namespace, name).await?;
-    // Ohne Recht auf Ereignisse bleibt die Liste leer; der Rest ist trotzdem nützlich.
-    let events = cluster::pod_events(&app.oc, context, namespace, name).await.unwrap_or_default();
-    Ok(Json(json!({"pod": detail, "events": events})))
+    Ok(Json(json!(cluster::pod_report(&app.oc, context, namespace, name).await?)))
 }
 
 async fn delete_pod(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
@@ -390,6 +408,114 @@ async fn scale_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> Ap
     Ok(Json(json!({"ok": true})))
 }
 
+async fn debug_sessions(State(app): State<AppState>) -> ApiResult {
+    Ok(Json(json!({"sessions": app.debug.list()})))
+}
+
+/// Schaltet den Debug-Agenten im Workload ein (seine Pods starten dabei neu) und öffnet den Forward zu ihm.
+async fn start_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    writable(&app, context)?;
+    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let container = debug::app_container(&workload).ok_or_else(|| ApiError::bad_request("Der Workload hat keinen Container."))?;
+    let name = cluster::text(container, "/name").unwrap_or_default();
+    let current = debug::tool_options(container);
+    if current == debug::ToolOptions::Unset {
+        let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await.unwrap_or_default();
+        if debug::set_elsewhere(&app.oc, context, namespace, container, pods.first()).await {
+            return Err(ApiError::bad_request(
+                "JAVA_TOOL_OPTIONS kommt im Container aus dem Image oder über envFrom. Ein eigener Wert würde ihn verdecken, deshalb ändert ocdeck nichts.",
+            ));
+        }
+    }
+    if let Some(value) = debug::with_agent(&current).map_err(ApiError::bad_request)? {
+        debug::set_tool_options(&app.oc, context, namespace, &target, &name, Some(&value)).await?;
+    }
+    let session = app.debug.connect(&app.forwards, context, namespace, &target).map_err(ApiError::bad_request)?;
+    Ok(Json(json!(session)))
+}
+
+/// Öffnet nur den Forward, etwa wenn der Agent schon vor dem Start von ocdeck eingeschaltet war.
+async fn connect_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    let session = app.debug.connect(&app.forwards, context, namespace, &target).map_err(ApiError::bad_request)?;
+    Ok(Json(json!(session)))
+}
+
+/// Schließt nur den Forward; der Agent bleibt im Workload. Geht auch im Schreibschutz.
+async fn disconnect_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    app.debug.disconnect(&app.forwards, context, namespace, &target).await;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Schließt den Forward und nimmt den Agenten wieder heraus; die Pods starten dabei neu.
+async fn stop_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    writable(&app, context)?;
+    app.debug.disconnect(&app.forwards, context, namespace, &target).await;
+    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    if let Some(container) = debug::app_container(&workload) {
+        if let Some(value) = debug::without_agent(&debug::tool_options(container)) {
+            let name = cluster::text(container, "/name").unwrap_or_default();
+            debug::set_tool_options(&app.oc, context, namespace, &target, &name, value.as_deref()).await?;
+        }
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Die Logger eines Dienstes, gelesen aus seinem neuesten bereiten Pod.
+async fn loggers(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await?;
+    let pod = pods.first().ok_or_else(|| ApiError::bad_request("Gerade ist kein Pod bereit."))?;
+    let (endpoint, list) = actuator::find(&app.oc, context, namespace, pod).await?;
+    app.actuators.lock().unwrap().insert(cluster::workload_key(context, namespace, &target), endpoint);
+    Ok(Json(json!({"pods": pods.len(), "levels": list.levels, "loggers": list.loggers})))
+}
+
+/// Setzt den Level eines Loggers in allen bereiten Pods des Dienstes.
+async fn set_logger(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    let logger = q.logger.as_deref().filter(|l| actuator::valid_logger(l)).ok_or_else(|| ApiError::bad_request("Ungültiger Logger."))?;
+    let level = q.level.as_deref();
+    if level.is_some_and(|l| !actuator::valid_level(l)) {
+        return Err(ApiError::bad_request("Ungültiger Log-Level."));
+    }
+    writable(&app, context)?;
+    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await?;
+    let first = pods.first().ok_or_else(|| ApiError::bad_request("Gerade ist kein Pod bereit."))?;
+    let key = cluster::workload_key(context, namespace, &target);
+    let known = app.actuators.lock().unwrap().get(&key).cloned();
+    let endpoint = match known {
+        Some(e) => e,
+        None => {
+            let (e, _) = actuator::find(&app.oc, context, namespace, first).await?;
+            app.actuators.lock().unwrap().insert(key, e.clone());
+            e
+        }
+    };
+    let names: Vec<String> = pods.iter().filter_map(|p| cluster::text(p, "/metadata/name")).collect();
+    // Je Pod ein kurzer Forward, höchstens fünf auf einmal.
+    let mut results = Vec::with_capacity(names.len());
+    for batch in names.chunks(5) {
+        let set = batch.iter().map(|pod| actuator::set_level(&app.oc, context, namespace, pod, &endpoint, logger, level));
+        results.extend(futures_util::future::join_all(set).await);
+    }
+    let failed: Vec<Value> = names
+        .iter()
+        .zip(results)
+        .filter_map(|(pod, r)| r.err().map(|message| json!({"pod": pod, "message": message})))
+        .collect();
+    if failed.len() == names.len() {
+        let message = failed[0]["message"].as_str().unwrap_or_default().to_string();
+        return Err(ApiError::new(StatusCode::BAD_GATEWAY, "other", message));
+    }
+    Ok(Json(json!({"pods": names.len(), "failed": failed})))
+}
+
 async fn configmaps(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     Ok(Json(json!({"configmaps": cluster::configmaps(&app.oc, q.context()?, q.namespace()?).await?})))
 }
@@ -430,6 +556,16 @@ async fn follow_logs(
 
 async fn previous_logs(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let lines = logs::previous(&app.oc, q.context()?, q.namespace()?, q.name()?, q.tail(500)).await?;
+    Ok(Json(json!({"lines": lines})))
+}
+
+/// Die letzten Zeilen eines Containers, für die Diagnose eines Pods.
+async fn log_tail(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    // Pod und Container werden wie bei den Dateien angegeben und geprüft.
+    let target = q.files()?;
+    let container = target.container.as_deref().ok_or_else(|| ApiError::bad_request("Container fehlt."))?;
+    let lines = logs::tail(&app.oc, &target.context, &target.namespace, &target.pod, container, q.previous.unwrap_or(false), q.tail(20))
+        .await?;
     Ok(Json(json!({"lines": lines})))
 }
 

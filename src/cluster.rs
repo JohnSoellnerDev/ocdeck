@@ -6,7 +6,10 @@ use base64::Engine;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::oc::{Oc, OcError, OcErrorKind};
+use crate::{
+    diagnose::{self, Diagnosis},
+    oc::{Oc, OcError, OcErrorKind},
+};
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct ContextInfo {
@@ -96,7 +99,15 @@ pub struct PodDetail {
     pub containers: Vec<ContainerDetail>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+/// Ein Pod mit allem, was zur Fehlersuche hilft.
+#[derive(Debug, Serialize)]
+pub struct PodReport {
+    pub pod: PodDetail,
+    pub events: Vec<EventInfo>,
+    pub diagnosis: Option<Diagnosis>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EventInfo {
     pub warning: bool,
     pub reason: String,
@@ -113,6 +124,10 @@ pub struct WorkloadInfo {
     pub replicas: u64,
     pub ready: u64,
     pub images: Vec<String>,
+    /// Läuft der Debug-Agent von ocdeck in den Pods?
+    pub debug: bool,
+    /// Warum keine neuen Pods entstehen, etwa wegen der Quota.
+    pub problem: Option<Diagnosis>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -156,19 +171,19 @@ pub struct PodCandidate {
     pub ports: Vec<(String, u16)>,
 }
 
-fn parse(json: &str) -> Result<Value, OcError> {
+pub(crate) fn parse(json: &str) -> Result<Value, OcError> {
     serde_json::from_str(json).map_err(|e| OcError::other(format!("Unerwartete Ausgabe von oc: {e}")))
 }
 
-fn text(v: &Value, pointer: &str) -> Option<String> {
+pub(crate) fn text(v: &Value, pointer: &str) -> Option<String> {
     v.pointer(pointer).and_then(Value::as_str).map(str::to_string)
 }
 
-fn items(v: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn items(v: &Value) -> impl Iterator<Item = &Value> {
     v.get("items").and_then(Value::as_array).into_iter().flatten()
 }
 
-fn list<'a>(v: &'a Value, pointer: &str) -> impl Iterator<Item = &'a Value> {
+pub(crate) fn list<'a>(v: &'a Value, pointer: &str) -> impl Iterator<Item = &'a Value> {
     v.pointer(pointer).and_then(Value::as_array).into_iter().flatten()
 }
 
@@ -398,15 +413,18 @@ fn container_state(c: &Value) -> String {
 
 /// Einzelner Pod (Ausgabe von `oc get pod NAME -o json`) mit allem, was zur Fehlersuche hilft.
 pub fn parse_pod_detail(json: &str) -> Result<PodDetail, OcError> {
-    let p = parse(json)?;
-    let (status, ready, restarts) = pod_status(&p);
+    Ok(pod_detail(&parse(json)?))
+}
+
+fn pod_detail(p: &Value) -> PodDetail {
+    let (status, ready, restarts) = pod_status(p);
     let mut containers = Vec::new();
     for (init, spec_path, status_path) in
         [(true, "/spec/initContainers", "/status/initContainerStatuses"), (false, "/spec/containers", "/status/containerStatuses")]
     {
-        for spec in list(&p, spec_path) {
+        for spec in list(p, spec_path) {
             let name = text(spec, "/name").unwrap_or_default();
-            let st = list(&p, status_path).find(|s| s.get("name").and_then(Value::as_str) == Some(name.as_str()));
+            let st = list(p, status_path).find(|s| s.get("name").and_then(Value::as_str) == Some(name.as_str()));
             containers.push(ContainerDetail {
                 image: text(spec, "/image").unwrap_or_default(),
                 init,
@@ -418,17 +436,17 @@ pub fn parse_pod_detail(json: &str) -> Result<PodDetail, OcError> {
             });
         }
     }
-    Ok(PodDetail {
-        name: text(&p, "/metadata/name").unwrap_or_default(),
+    PodDetail {
+        name: text(p, "/metadata/name").unwrap_or_default(),
         severity: severity(&status, &ready),
         status,
         ready,
         restarts,
-        created: text(&p, "/metadata/creationTimestamp"),
-        node: text(&p, "/spec/nodeName"),
-        workload: workload(&p),
+        created: text(p, "/metadata/creationTimestamp"),
+        node: text(p, "/spec/nodeName"),
+        workload: workload(p),
         containers,
-    })
+    }
 }
 
 /// Ereignisse, neueste zuerst.
@@ -461,6 +479,8 @@ pub fn parse_workloads(json: &str, kind: &'static str) -> Result<Vec<WorkloadInf
                 replicas: w.pointer("/spec/replicas").and_then(Value::as_u64).unwrap_or(1),
                 ready: w.pointer("/status/readyReplicas").and_then(Value::as_u64).unwrap_or(0),
                 images: list(w, "/spec/template/spec/containers").filter_map(|c| text(c, "/image")).collect(),
+                debug: list(w, "/spec/template/spec/containers").any(crate::debug::has_agent),
+                problem: diagnose::workload(w),
             })
         })
         .collect();
@@ -562,23 +582,38 @@ pub fn parse_service_selector(json: &str) -> Vec<(String, String)> {
 
 /// Labels, mit denen ein Deployment, StatefulSet oder eine DeploymentConfig seine Pods auswählt.
 pub fn parse_workload_selector(json: &str) -> Vec<(String, String)> {
-    let Ok(v) = serde_json::from_str::<Value>(json) else { return Vec::new() };
-    let labels = label_map(&v, "/spec/selector/matchLabels");
-    if labels.is_empty() { label_map(&v, "/spec/selector") } else { labels }
+    serde_json::from_str::<Value>(json).map(|v| workload_selector(&v)).unwrap_or_default()
+}
+
+fn workload_selector(v: &Value) -> Vec<(String, String)> {
+    let labels = label_map(v, "/spec/selector/matchLabels");
+    if labels.is_empty() { label_map(v, "/spec/selector") } else { labels }
+}
+
+/// Kennung eines Workloads über Cluster und Namespace hinweg, etwa für Zwischenspeicher.
+pub fn workload_key(context: &str, namespace: &str, target: &str) -> String {
+    format!("{context}|{namespace}|{target}")
+}
+
+/// Läuft der Pod, ist bereit und wird nicht gerade beendet?
+pub(crate) fn is_ready(p: &Value) -> bool {
+    p.pointer("/metadata/deletionTimestamp").is_none()
+        && p.pointer("/status/phase").and_then(Value::as_str) == Some("Running")
+        && list(p, "/status/conditions").any(|c| {
+            c.get("type").and_then(Value::as_str) == Some("Ready") && c.get("status").and_then(Value::as_str) == Some("True")
+        })
 }
 
 /// Wählt aus einer Pod-Liste den jüngsten, der bereit ist und nicht gerade beendet wird.
 pub fn pick_pod(json: &str) -> Option<PodCandidate> {
+    pick_pod_where(json, |_| true)
+}
+
+/// Wie `pick_pod`, aber nur unter den Pods, für die `wanted` gilt.
+pub fn pick_pod_where(json: &str, wanted: fn(&Value) -> bool) -> Option<PodCandidate> {
     let v: Value = serde_json::from_str(json).ok()?;
     items(&v)
-        .filter(|p| {
-            p.pointer("/metadata/deletionTimestamp").is_none()
-                && p.pointer("/status/phase").and_then(Value::as_str) == Some("Running")
-                && list(p, "/status/conditions").any(|c| {
-                    c.get("type").and_then(Value::as_str) == Some("Ready")
-                        && c.get("status").and_then(Value::as_str) == Some("True")
-                })
-        })
+        .filter(|p| is_ready(p) && wanted(p))
         .max_by_key(|p| text(p, "/metadata/creationTimestamp"))
         .and_then(|p| {
             Some(PodCandidate {
@@ -631,14 +666,23 @@ pub async fn services(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<Ser
     parse_services(&oc.run(Some(context), &["get", "services", &ns, "-o", "json"]).await?)
 }
 
-pub async fn pod_detail(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<PodDetail, OcError> {
+/// Details, Ereignisse und Diagnose eines Pods. Ohne Recht auf Ereignisse bleibt deren Liste leer.
+pub async fn pod_report(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<PodReport, OcError> {
     let ns = format!("--namespace={namespace}");
-    parse_pod_detail(&oc.run(Some(context), &["get", "pod", name, &ns, "-o", "json"]).await?)
+    let raw = parse(&oc.run(Some(context), &["get", "pod", name, &ns, "-o", "json"]).await?)?;
+    let uid = text(&raw, "/metadata/uid").unwrap_or_default();
+    let events = pod_events(oc, context, namespace, name, &uid).await.unwrap_or_default();
+    Ok(PodReport { pod: pod_detail(&raw), diagnosis: diagnose::pod(&raw, &events), events })
 }
 
-pub async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<Vec<EventInfo>, OcError> {
+/// Ereignisse eines Pods. Mit `uid` nur die dieses Pods, nicht die eines gleichnamigen Vorgängers
+/// (StatefulSet-Pods heißen nach einem Neustart wieder gleich).
+async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str, uid: &str) -> Result<Vec<EventInfo>, OcError> {
     let ns = format!("--namespace={namespace}");
-    let field = format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={name}");
+    let mut field = format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={name}");
+    if !uid.is_empty() && uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        field.push_str(&format!(",involvedObject.uid={uid}"));
+    }
     parse_events(&oc.run(Some(context), &["get", "events", &ns, &field, "-o", "json"]).await?)
 }
 
@@ -657,6 +701,31 @@ pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool)
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// Die Pods zu einem Selector, als Ausgabe von `oc get pods -o json`.
+pub async fn selected_pods(oc: &Oc, context: &str, namespace: &str, selector: &[(String, String)]) -> Result<String, OcError> {
+    let ns = format!("--namespace={namespace}");
+    let labels = selector.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",");
+    oc.run(Some(context), &["get", "pods", &ns, &format!("--selector={labels}"), "-o", "json"]).await
+}
+
+/// Ein Workload als JSON, etwa `deployment/payment-api`.
+pub async fn workload_json(oc: &Oc, context: &str, namespace: &str, target: &str) -> Result<Value, OcError> {
+    let ns = format!("--namespace={namespace}");
+    parse(&oc.run(Some(context), &["get", target, &ns, "-o", "json"]).await?)
+}
+
+/// Die bereiten Pods eines Workloads (JSON von `workload_json`), neueste zuerst.
+pub async fn ready_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, OcError> {
+    let selector = workload_selector(workload);
+    if selector.is_empty() {
+        return Err(OcError::other("Der Workload wählt keine Pods aus."));
+    }
+    let v = parse(&selected_pods(oc, context, namespace, &selector).await?)?;
+    let mut pods: Vec<Value> = items(&v).filter(|p| is_ready(p)).cloned().collect();
+    pods.sort_by_key(|p| std::cmp::Reverse(text(p, "/metadata/creationTimestamp")));
+    Ok(pods)
 }
 
 pub async fn configmaps(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ConfigMapInfo>, OcError> {

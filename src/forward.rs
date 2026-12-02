@@ -17,6 +17,7 @@ use std::{
 };
 
 use serde::Serialize;
+use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, BufReader, Lines},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
@@ -69,7 +70,8 @@ pub struct ForwardStatus {
     pub restarts: u32,
 }
 
-type Key = (String, String);
+/// (Profil, Forward).
+pub type Key = (String, String);
 
 struct Running {
     stop: watch::Sender<bool>,
@@ -114,6 +116,8 @@ struct Spec {
     local_port: u16,
     /// Adresse außerhalb; dann ist `target` der Pod, über den es läuft.
     host: Option<String>,
+    /// Nur Pods, für die das gilt, kommen als Ziel in Frage.
+    pod_filter: Option<fn(&Value) -> bool>,
 }
 
 /// Wohin der nächste `oc port-forward` zeigt.
@@ -158,20 +162,49 @@ impl ForwardManager {
     }
 
     pub fn start(&self, profile: &Profile, forward: &Forward) {
-        let key = (profile.id.clone(), forward.id.clone());
-        let mut running = self.running.lock().unwrap();
-        if running.get(&key).is_some_and(|r| !r.task.is_finished()) {
-            return;
-        }
-        let spec = Spec {
-            key: key.clone(),
+        self.launch(Spec {
+            key: (profile.id.clone(), forward.id.clone()),
             context: profile.context.clone(),
             namespace: profile.namespace.clone(),
             target: forward.target.clone(),
             remote_port: forward.remote_port,
             local_port: forward.local_port,
             host: (!forward.host.is_empty()).then(|| forward.host.clone()),
-        };
+            pod_filter: None,
+        });
+    }
+
+    /// Ein Forward außerhalb der Profile, etwa zum Debug-Agenten. `key` darf keinem Profil gehören;
+    /// `pod_filter` beschränkt die Pods, auf die er zeigen darf.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_extra(
+        &self,
+        key: Key,
+        context: &str,
+        namespace: &str,
+        target: &str,
+        remote_port: u16,
+        local_port: u16,
+        pod_filter: fn(&Value) -> bool,
+    ) {
+        self.launch(Spec {
+            key,
+            context: context.to_string(),
+            namespace: namespace.to_string(),
+            target: target.to_string(),
+            remote_port,
+            local_port,
+            host: None,
+            pod_filter: Some(pod_filter),
+        });
+    }
+
+    fn launch(&self, spec: Spec) {
+        let mut running = self.running.lock().unwrap();
+        if running.get(&spec.key).is_some_and(|r| !r.task.is_finished()) {
+            return;
+        }
+        let key = spec.key.clone();
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(supervise(self.shared.clone(), spec, stop_rx));
         running.insert(key, Running { stop, task });
@@ -207,6 +240,11 @@ impl ForwardManager {
             let _ = r.task.await;
             self.shared.set(&key, FwState::Stopped, None, None, 0);
         }
+    }
+
+    /// Vergisst den Zustand eines einzelnen Forwards.
+    pub fn forget_forward(&self, profile_id: &str, forward_id: &str) {
+        self.shared.status.lock().unwrap().remove(&(profile_id.to_string(), forward_id.to_string()));
     }
 
     /// Vergisst die Zustände eines gelöschten Profils.
@@ -274,9 +312,8 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, OcError> {
     if selector.is_empty() {
         return Ok(Plan::AsGiven);
     }
-    let labels = selector.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",");
-    let json = oc.run(context, &["get", "pods", &ns, &format!("--selector={labels}"), "-o", "json"]).await?;
-    let Some(pod) = cluster::pick_pod(&json) else {
+    let json = cluster::selected_pods(oc, &spec.context, &spec.namespace, &selector).await?;
+    let Some(pod) = cluster::pick_pod_where(&json, spec.pod_filter.unwrap_or(|_| true)) else {
         return Err(OcError { kind: OcErrorKind::NoPod, message: format!("Hinter {} ist gerade kein Pod bereit", spec.target) });
     };
     let port = match port {

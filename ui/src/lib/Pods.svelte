@@ -1,9 +1,21 @@
 <script lang="ts">
   // Pods eines Namespace, gruppiert nach Deployment oder StatefulSet. Am Gruppenkopf lässt sich
-  // skalieren und neu starten, sofern der Cluster nicht schreibgeschützt ist.
+  // skalieren, neu starten, mit Debugger starten und der Log-Level ändern, sofern der Cluster nicht
+  // schreibgeschützt ist.
   import { api, type WorkloadRef } from './api';
   import Icon from './Icon.svelte';
-  import { age, attempt, imageTag, isProtected, notify, showLogs, ui } from './state.svelte';
+  import {
+    age,
+    attempt,
+    debugForward,
+    debugSession,
+    imageTag,
+    isProtected,
+    loadDebugSessions,
+    notify,
+    showLogs,
+    ui,
+  } from './state.svelte';
   import type { PodInfo, WorkloadInfo } from './types';
 
   let {
@@ -42,6 +54,7 @@
   // Gewünschte Anzahl je Workload, solange sie noch nicht bestätigt ist.
   let wanted = $state<Record<string, number>>({});
   let confirmRestart = $state<string | null>(null);
+  let confirmDebug = $state<string | null>(null);
   let busy = $state(false);
 
   const ref = (w: WorkloadInfo): WorkloadRef => ({ context, namespace, kind: w.kind, name: w.name });
@@ -71,6 +84,41 @@
     confirmRestart = null;
     if (g.workload) await run(() => api.restartWorkload(ref(g.workload!)), `${g.name} wird neu gestartet`);
   }
+
+  type DebugAction = 'start' | 'connect' | 'disconnect' | 'stop';
+
+  async function debug(w: WorkloadInfo, action: DebugAction) {
+    confirmDebug = null;
+    const call = { start: api.startDebug, connect: api.connectDebug, disconnect: api.disconnectDebug, stop: api.stopDebug }[action];
+    const done = {
+      start: `${w.name} startet mit Debugger neu`,
+      connect: 'Debugger verbunden',
+      disconnect: 'Debugger getrennt',
+      stop: `${w.name} startet ohne Debugger neu`,
+    }[action];
+    await run(async () => {
+      await call(ref(w));
+      await loadDebugSessions();
+    }, done);
+  }
+
+  /** Was die Debug-Zeile über den Forward sagt. `connect`: Der Forward läuft nicht und lässt sich neu öffnen. */
+  function debugText(w: WorkloadInfo): { tone: 'ok' | 'warn' | 'err'; text: string; connect: boolean } {
+    const session = debugSession(ref(w));
+    if (!session) return { tone: 'warn', text: 'Debug-Agent an', connect: true };
+    const fw = debugForward(session);
+    switch (fw?.state) {
+      case 'active':
+        return { tone: 'ok', text: `Debugger auf localhost:${session.port}`, connect: false };
+      case 'port_busy':
+        return { tone: 'err', text: fw.detail ?? 'Port belegt', connect: false };
+      case 'failed':
+      case 'stopped':
+        return { tone: 'err', text: fw.detail ?? 'Der Forward steht nicht', connect: true };
+      default:
+        return { tone: 'warn', text: w.debug ? 'Pods starten mit Debug-Agent …' : 'Debug-Agent fehlt in den Pods', connect: false };
+    }
+  }
 </script>
 
 <div class="phead">
@@ -87,7 +135,7 @@
     {/if}
     <span class="sp"></span>
     {#if w}
-      <span class="tools" class:show={wanted[g.key] !== undefined || confirmRestart === g.key}>
+      <span class="tools" class:show={wanted[g.key] !== undefined || confirmRestart === g.key || confirmDebug === g.key}>
         {#if !locked}
           {#if wanted[g.key] !== undefined}
             <button class="btn sm pri" disabled={busy} onclick={() => scale(g)}>Auf {wanted[g.key]} skalieren</button>
@@ -106,6 +154,18 @@
               <Icon name="refresh" size={14} />
             </button>
           {/if}
+          {#if !w.debug && !debugSession(ref(w))}
+            {#if confirmDebug === g.key}
+              <button class="btn sm" disabled={busy} onclick={() => debug(w, 'start')}>Mit Debugger neu starten?</button>
+            {:else}
+              <button class="icon" aria-label="Debuggen" title="Debuggen" onclick={() => (confirmDebug = g.key)}>
+                <Icon name="bug" size={14} />
+              </button>
+            {/if}
+          {/if}
+          <button class="icon" aria-label="Log-Level von {g.name}" title="Log-Level" onclick={() => (ui.loggers = ref(w))}>
+            <Icon name="levels" size={14} />
+          </button>
         {/if}
         <button class="icon" aria-label="Logs von {g.name}" title="Logs" onclick={() => showLogs(g.name)}>
           <Icon name="terminal" size={14} />
@@ -113,6 +173,36 @@
       </span>
     {/if}
   </div>
+  {#if w?.problem}
+    <div class="gnote" data-problem={g.name}>
+      <span class="err">{w.problem.cause}</span>
+      {#if w.problem.detail}<span class="faint">{w.problem.detail}</span>{/if}
+    </div>
+  {/if}
+  {#if w && (w.debug || debugSession(ref(w)))}
+    {@const d = debugText(w)}
+    <div class="gnote dbg" data-debug={g.name}>
+      <div class="row">
+        <span class="dot {d.tone}"></span>
+        <span class="grow ell" title={d.text}>{d.text}</span>
+        {#if d.connect}
+          <button class="btn sm" disabled={busy} onclick={() => debug(w, 'connect')}>Verbinden</button>
+        {/if}
+        {#if !locked}
+          <button class="btn sm" disabled={busy} onclick={() => debug(w, 'stop')}>Beenden</button>
+        {:else if debugSession(ref(w))}
+          <button class="btn sm" disabled={busy} onclick={() => debug(w, 'disconnect')}>Trennen</button>
+        {/if}
+      </div>
+      {#if d.tone === 'ok'}
+        <span class="faint">
+          Breakpoints mit Suspend „Thread“ setzen, sonst startet die Liveness-Probe den Pod neu.{w.replicas > 1
+            ? ` Der Debugger hängt an einem von ${w.replicas} Pods.`
+            : ''}
+        </span>
+      {/if}
+    </div>
+  {/if}
   {#each g.pods as p (p.name)}
     {@const tone = p.severity === 'error' ? 'err' : p.severity}
     <button class="prow" data-pod={p.name} class:on={ui.pod === p.name} onclick={() => (ui.pod = p.name)}>

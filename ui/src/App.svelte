@@ -8,6 +8,7 @@
   import SettingsMenu from './lib/SettingsMenu.svelte';
   import Files from './lib/Files.svelte';
   import ImportProfile from './lib/ImportProfile.svelte';
+  import Loggers from './lib/Loggers.svelte';
   import Terminal from './lib/Terminal.svelte';
   import Workspace from './lib/Workspace.svelte';
   import {
@@ -162,6 +163,7 @@
   {#if ui.shell}<Terminal />{/if}
   {#if ui.files}<Files />{/if}
   {#if ui.importing}<ImportProfile />{/if}
+  {#if ui.loggers}<Loggers target={ui.loggers} />{/if}
 {/if}
 
 {#if ui.toast}

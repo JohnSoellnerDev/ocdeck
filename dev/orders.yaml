@@ -1,0 +1,310 @@
+# Zweiter Übungs-Namespace: ein Java-Dienst zum Debuggen und für die Log-Level, daneben Dienste,
+# die auf typische Weise nicht laufen. Daran prüfen die Tests die Diagnose.
+#
+# Die kaputten Dienste mit `replicas: 0` starten die Tests selbst und fahren sie danach wieder
+# herunter. Dauernd abstürzende Pods kosten den Rechner sonst ständig Arbeit, und jeder Pod belegt
+# eine inotify-Instanz des Hosts; sind die aufgebraucht, kann der Kubelet keine Logs mehr verfolgen.
+apiVersion: v1
+kind: Namespace
+metadata: {name: orders-dev}
+---
+# Pods ohne jede Ressourcen-Angabe (BestEffort) sind hier verboten; batch-export scheitert daran.
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: no-besteffort, namespace: orders-dev}
+spec:
+  hard: {pods: "0"}
+  scopes: [BestEffort]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: orders-api-code, namespace: orders-dev}
+data:
+  Main.java: |
+    import com.sun.net.httpserver.HttpExchange;
+    import com.sun.net.httpserver.HttpServer;
+    import java.io.IOException;
+    import java.net.InetSocketAddress;
+    import java.nio.charset.StandardCharsets;
+    import java.time.LocalTime;
+    import java.util.*;
+    import java.util.regex.Matcher;
+    import java.util.regex.Pattern;
+
+    /** Übungsdienst: antwortet wie Spring Boot Actuator auf /actuator/loggers und loggt je nach Level. */
+    public class Main {
+        static final List<String> LEVELS = List.of("OFF", "ERROR", "WARN", "INFO", "DEBUG", "TRACE");
+        static final List<String> KNOWN = List.of("ROOT", "com.example", "com.example.orders",
+            "com.example.orders.OrderController", "com.example.orders.OrderRepository",
+            "org.springframework", "org.springframework.web", "org.hibernate.SQL");
+        static final Map<String, String> GROUPS = Map.of("web", "org.springframework.web", "sql", "org.hibernate.SQL");
+        static final Map<String, String> configured = new TreeMap<>(Map.of("ROOT", "INFO"));
+        static final Map<String, String> groupLevels = new HashMap<>();
+        static final String JSON = "application/vnd.spring-boot.actuator.v3+json";
+        static final Pattern LEVEL = Pattern.compile("\"configuredLevel\"\\s*:\\s*\"(\\w+)\"");
+
+        static synchronized String effective(String name) {
+            String n = name;
+            while (true) {
+                String level = configured.get(n);
+                if (level != null) return level;
+                if (n.equals("ROOT")) return "INFO";
+                int dot = n.lastIndexOf('.');
+                n = dot < 0 ? "ROOT" : n.substring(0, dot);
+            }
+        }
+
+        static void log(String logger, String level, String message) {
+            String limit = effective(logger);
+            if (!limit.equals("OFF") && LEVELS.indexOf(level) <= LEVELS.indexOf(limit)) {
+                System.out.printf("%s %-5s %s - %s%n", LocalTime.now().withNano(0), level, logger, message);
+            }
+        }
+
+        public static void main(String[] args) throws Exception {
+            HttpServer app = HttpServer.create(new InetSocketAddress(8080), 0);
+            app.createContext("/", ex -> {
+                log("com.example.orders.OrderController", "DEBUG", "GET " + ex.getRequestURI());
+                reply(ex, 200, "text/plain", "orders-api\n");
+            });
+            app.start();
+            HttpServer management = HttpServer.create(new InetSocketAddress(8081), 0);
+            management.createContext("/actuator", Main::actuator);
+            management.start();
+            log("com.example.orders", "INFO", "orders-api läuft auf Port 8080, Actuator auf 8081");
+            for (long n = 1001; ; n++) {
+                Thread.sleep(3000);
+                log("com.example.orders.OrderController", "INFO", "Bestellung " + n + " angenommen");
+                log("com.example.orders.OrderRepository", "DEBUG", "INSERT INTO orders (id, status) VALUES (" + n + ", 'NEU')");
+                log("com.example.orders.OrderRepository", "TRACE", "Verbindung aus dem Pool: conn-" + (n % 4));
+            }
+        }
+
+        static void actuator(HttpExchange ex) throws IOException {
+            String path = ex.getRequestURI().getPath();
+            String method = ex.getRequestMethod();
+            if (path.equals("/actuator")) {
+                reply(ex, 200, JSON, "{\"_links\":{\"self\":{\"href\":\"/actuator\"},\"health\":{\"href\":\"/actuator/health\"},\"loggers\":{\"href\":\"/actuator/loggers\"}}}");
+            } else if (path.equals("/actuator/health")) {
+                reply(ex, 200, JSON, "{\"status\":\"UP\"}");
+            } else if (path.equals("/actuator/loggers") && method.equals("GET")) {
+                reply(ex, 200, JSON, loggers());
+            } else if (path.startsWith("/actuator/loggers/") && method.equals("POST")) {
+                String name = path.substring("/actuator/loggers/".length());
+                Matcher m = LEVEL.matcher(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                String level = m.find() ? m.group(1).toUpperCase() : null;
+                if (level != null && !LEVELS.contains(level)) {
+                    reply(ex, 400, JSON, "{}");
+                    return;
+                }
+                synchronized (Main.class) {
+                    String logger = GROUPS.getOrDefault(name, name);
+                    if (GROUPS.containsKey(name)) {
+                        if (level == null) groupLevels.remove(name); else groupLevels.put(name, level);
+                    }
+                    if (level != null) configured.put(logger, level);
+                    else if (!logger.equals("ROOT")) configured.remove(logger);
+                }
+                log("com.example.orders", "INFO", "Log-Level von " + name + ": " + (level == null ? "zurückgesetzt" : level));
+                ex.sendResponseHeaders(204, -1);
+                ex.close();
+            } else {
+                reply(ex, 404, JSON, "{\"error\":\"Not Found\"}");
+            }
+        }
+
+        static synchronized String loggers() {
+            Set<String> names = new TreeSet<>(KNOWN);
+            names.addAll(configured.keySet());
+            StringBuilder sb = new StringBuilder("{\"levels\":[\"OFF\",\"ERROR\",\"WARN\",\"INFO\",\"DEBUG\",\"TRACE\"],\"loggers\":{");
+            String sep = "";
+            for (String n : names) {
+                String c = configured.get(n);
+                sb.append(sep).append('"').append(n).append("\":{");
+                if (c != null) sb.append("\"configuredLevel\":\"").append(c).append("\",");
+                sb.append("\"effectiveLevel\":\"").append(effective(n)).append("\"}");
+                sep = ",";
+            }
+            sb.append("},\"groups\":{");
+            sep = "";
+            for (var g : new TreeMap<>(GROUPS).entrySet()) {
+                String c = groupLevels.get(g.getKey());
+                sb.append(sep).append('"').append(g.getKey()).append("\":{\"configuredLevel\":")
+                    .append(c == null ? "null" : "\"" + c + "\"").append(",\"members\":[\"").append(g.getValue()).append("\"]}");
+                sep = ",";
+            }
+            return sb.append("}}").toString();
+        }
+
+        static void reply(HttpExchange ex, int status, String type, String body) throws IOException {
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", type);
+            ex.sendResponseHeaders(status, bytes.length);
+            try (var out = ex.getResponseBody()) {
+                out.write(bytes);
+            }
+        }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders-api, namespace: orders-dev}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: orders-api}}
+  template:
+    metadata: {labels: {app: orders-api}}
+    spec:
+      terminationGracePeriodSeconds: 2
+      containers:
+        - name: app
+          image: eclipse-temurin:21-jdk-alpine
+          command: ["java", "-Xshare:auto", "/app/Main.java"]
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: management, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /actuator/health, port: management}
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: {path: /actuator/health, port: management}
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts: [{name: code, mountPath: /app}]
+      volumes:
+        - name: code
+          configMap: {name: orders-api-code}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: orders-api, namespace: orders-dev}
+spec:
+  selector: {app: orders-api}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+# Das Secret invoice-db gibt es nicht.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: invoice-service, namespace: orders-dev}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: invoice-service}}
+  template:
+    metadata: {labels: {app: invoice-service}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sleep", "infinity"]
+          env:
+            - name: DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: invoice-db, key: password}}
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
+---
+# Braucht mehr Speicher als erlaubt.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pdf-renderer, namespace: orders-dev}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: pdf-renderer}}
+  template:
+    metadata: {labels: {app: pdf-renderer}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'Rendere Rechnungen'; sleep 2; dd if=/dev/zero of=/dev/null bs=64M count=1"]
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
+---
+# Die Readiness-Probe fragt einen Port, auf dem niemand lauscht.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: search-indexer, namespace: orders-dev}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: search-indexer}}
+  template:
+    metadata: {labels: {app: search-indexer}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: app
+          image: hashicorp/http-echo:1.0
+          args: ["-listen=:8080", "-text=search-indexer"]
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /ready, port: 8081}
+            periodSeconds: 5
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 32Mi}}
+---
+# Die Liveness-Probe schlägt fehl; der Container wird immer wieder neu gestartet.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: audit-log, namespace: orders-dev}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: audit-log}}
+  template:
+    metadata: {labels: {app: audit-log}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'audit-log startet'; exec sleep infinity"]
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 1
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
+---
+# Fordert mehr Speicher an, als ein Node hat.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mail-relay, namespace: orders-dev}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: mail-relay}}
+  template:
+    metadata: {labels: {app: mail-relay}}
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sleep", "infinity"]
+          resources: {requests: {cpu: 5m, memory: 64Gi}, limits: {memory: 64Gi}}
+---
+# Dieses Image-Tag gibt es nicht.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: report-export, namespace: orders-dev}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: report-export}}
+  template:
+    metadata: {labels: {app: report-export}}
+    spec:
+      containers:
+        - name: app
+          image: hashicorp/http-echo:9.9.9
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
+---
+# Ohne Ressourcen-Angaben: Die Quota lässt keinen Pod zu.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: batch-export, namespace: orders-dev}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: batch-export}}
+  template:
+    metadata: {labels: {app: batch-export}}
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sleep", "infinity"]
