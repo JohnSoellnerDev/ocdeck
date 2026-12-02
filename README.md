@@ -27,6 +27,9 @@ zeigt jeden Befehl, den es ausführt. Es läuft nur auf deinem Rechner.
 
 - Namespaces (auf OpenShift: Projekte) mit Suche und Favoriten.
 - Pods nach Dienst gruppiert, mit Skalieren, Neustart und Löschen.
+- Läuft ein Pod nicht, steht der Grund in einem Satz darüber: fehlendes Secret, Image nicht
+  da, zu wenig Speicher, fehlschlagende Probe, kein Platz im Cluster, Quota erschöpft. Bei
+  einem Absturz mit den letzten Log-Zeilen.
 - Details zu einem Pod: Zustand der Container, Ende des letzten Laufs, Ereignisse.
 - Live-Logs mehrerer Pods in einer Ansicht, mit Filter, dazu die Logs des vorherigen Laufs.
 - Dateien in einem Pod: als Baum durchsehen, lesen, bearbeiten, hoch- und herunterladen.
@@ -34,6 +37,13 @@ zeigt jeden Befehl, den es ausführt. Es läuft nur auf deinem Rechner.
 - ConfigMaps und Secrets; Secret-Werte erst auf Klick.
 - Vergleich zweier Namespaces: Versionen der Dienste und Unterschiede in den ConfigMaps.
 - Schreibschutz je Cluster: Dann verändert ocdeck dort nichts.
+
+**Java und Spring Boot**
+
+- **Log-Level zur Laufzeit ändern**, in allen Pods eines Dienstes auf einmal, ohne Neustart.
+  DEBUG für ein Paket an, Fehler finden, wieder aus.
+- **Im Pod debuggen**: Ein Klick startet den Dienst mit Debug-Agent, IntelliJ verbindet sich
+  mit `localhost:5005`. Breakpoints halten im Code, der im Cluster läuft.
 
 **Drumherum**
 
@@ -147,6 +157,12 @@ Im Reiter „Pods“ siehst du die Pods nach Dienst gruppiert. Ein Klick auf ein
 seine Details: Zustand der Container, wie der letzte Lauf endete, Ereignisse. Von dort aus
 kommst du zu Logs, Dateien und Terminal.
 
+Läuft der Pod nicht, steht oben in den Details, warum. Stürzt er ab, folgen die letzten
+Log-Zeilen vor dem Absturz. Entsteht gar kein Pod, etwa weil die Quota des Namespace
+erschöpft ist, steht der Grund direkt unter dem Namen des Dienstes.
+
+![Warum der Pod nicht läuft](docs/screenshots/diagnose.png)
+
 ### 3. Ein Profil für Port-Forwards anlegen
 
 Ein Profil sammelt die Dienste, die deine lokale Anwendung oder deine Tests brauchen.
@@ -233,6 +249,50 @@ die Adresse des Clusters. Nicht darin stehen:
   eigenen ein.
 - **Werte aus Secrets**. Platzhalter wie `{secret:name/schlüssel}` bleiben Platzhalter. ocdeck
   liest die Werte erst beim Empfänger aus dem Cluster, mit dessen Rechten.
+
+### 9. Log-Level zur Laufzeit ändern
+
+Fahr in der Pod-Liste über einen Dienst und klick auf das Symbol mit den drei Strichen.
+ocdeck fragt den Spring Boot Actuator des Dienstes nach seinen Loggern. Such ein Paket, etwa
+`com.example.orders`, und stell es auf `DEBUG`. Das gilt sofort in allen Pods des Dienstes, ohne
+Neustart. Mit dem × daneben setzt du den Logger zurück. Startet ein Pod neu, gilt wieder der
+Level aus seiner Konfiguration.
+
+![Log-Level eines Dienstes](docs/screenshots/log-level.png)
+
+Der Dienst muss den Endpunkt freigeben:
+
+```properties
+management.endpoints.web.exposure.include=health,loggers
+```
+
+ocdeck findet den Actuator auf den Ports des Containers, auch auf einem eigenen
+Management-Port (`MANAGEMENT_SERVER_PORT`) und hinter einem Kontextpfad
+(`SERVER_SERVLET_CONTEXT_PATH`). Es spricht ihn über einen kurzen `oc port-forward` an.
+
+### 10. Im Pod debuggen
+
+Fahr über einen Java-Dienst, klick auf den Käfer und bestätige „Mit Debugger neu starten?“.
+ocdeck trägt den Debug-Agenten der JVM in `JAVA_TOOL_OPTIONS` ein; die Pods starten damit neu.
+Sobald einer bereit ist, steht unter dem Dienst „Debugger auf localhost:5005“.
+
+In IntelliJ legst du einmal eine Run-Configuration „Remote JVM Debug“ an: Host `localhost`,
+Port `5005`. Starte sie, setz Breakpoints und schick eine Anfrage an den Dienst. Der Debugger
+hält im Code, der im Cluster läuft.
+
+![Debugger an einem Dienst](docs/screenshots/debugger.png)
+
+Stell die Breakpoints auf Suspend „Thread“ (Rechtsklick auf den Breakpoint). Mit „All“ hält
+die ganze JVM an, die Liveness-Probe bekommt keine Antwort mehr, und OpenShift startet den Pod
+neu. Hat der Dienst mehrere Pods, hängt der Debugger an einem davon; zum Debuggen hilft es,
+auf einen Pod herunterzuskalieren.
+
+„Beenden“ nimmt den Agenten wieder heraus; die Pods starten dabei noch einmal neu. Bis dahin
+bleibt er an, auch wenn ocdeck beendet wird. Im Schreibschutz trennt „Trennen“ nur den Forward.
+
+Der Agent lauscht im Pod nur auf 127.0.0.1. Andere Pods kommen nicht an ihn heran, nur
+`oc port-forward` (wer das Recht `pods/portforward` hat) und Container im selben Pod. Wer sich
+verbindet, kann in der JVM beliebigen Code ausführen. Debugge deshalb nur in Dev-Umgebungen.
 
 ## Befehlszeile
 
@@ -324,7 +384,8 @@ im Befehlsverlauf.
 ocdeck selbst baut keine Verbindung nach außen auf: kein Update-Abruf, keine Telemetrie,
 keine nachgeladenen Schriften oder Skripte. Oberfläche und Forwards hören nur auf
 127.0.0.1. Zum Cluster spricht allein dein `oc`, mit dem Ziel aus deiner kubeconfig.
-„Anmelden“ und Route-Links öffnen den Browser auf Adressen des Clusters.
+„Anmelden“ und Route-Links öffnen den Browser auf Adressen des Clusters. Für die Log-Level
+schickt ocdeck HTTP-Anfragen an localhost, durch einen `oc port-forward` zum Pod.
 
 Die Tests halten das fest: `tests/e2e.cjs` schlägt fehl, sobald die Oberfläche etwas
 anderes als das lokale ocdeck anspricht, `tests/api.cjs`, sobald ein Port über eine
@@ -351,6 +412,12 @@ sich `Cargo.lock` ändert). Danach geht es mit `cargo build --release --offline`
 - Bei HTTPS-Gegenstellen passt das Zertifikat nicht zu `localhost`. Der Client muss dafür
   den Hostnamen der Gegenstelle auf 127.0.0.1 auflösen oder die Prüfung im Testprofil lockern.
 - Dateien: siehe [Dateien in Pods](#dateien-in-pods).
+- Debuggen: ocdeck nimmt den ersten Container im Pod-Template. Steht `JAVA_TOOL_OPTIONS` dort
+  schon anderswo als in `env` (ConfigMap, Secret, `envFrom`, Image), lässt ocdeck die Finger
+  davon, damit nichts verdeckt wird. Das Image prüft es mit `printenv` im laufenden Pod; fehlt
+  das, bleibt ein Wert aus dem Image unbemerkt. Startet der Container mehrere JVMs, scheitert
+  jede weitere am belegten Port 5005.
+- Log-Level: Ein Actuator nur über HTTPS oder hinter einer Anmeldung geht nicht.
 
 ## Fenster mit Icon in der Menüleiste
 
@@ -367,6 +434,8 @@ Der erprobte Weg ist `ocdeck` mit der Oberfläche im Browser.
 
 ## Entwickeln
 
+Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
+
 ### Aufbau
 
 - `src/oc.rs` startet `oc` und führt das Befehlsprotokoll.
@@ -377,6 +446,9 @@ Der erprobte Weg ist `ocdeck` mit der Oberfläche im Browser.
 - `src/props.rs` füllt die Platzhalter und schreibt die Properties-Datei.
 - `src/logs.rs` und `src/shell.rs` sind Logs und Terminal.
 - `src/files.rs` sind die Dateien in einem Container.
+- `src/diagnose.rs` sagt, warum ein Pod nicht läuft.
+- `src/debug.rs` schaltet den Debug-Agenten ein und hält den Forward zu ihm.
+- `src/actuator.rs` liest und setzt Log-Level über Spring Boot Actuator.
 - `src/watch.rs` und `src/notify.rs` melden Probleme.
 - `src/server.rs` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token).
 - `src/runtime.rs` und `src/main.rs` sind die Befehlszeile.

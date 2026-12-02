@@ -1,10 +1,11 @@
 // Gemeinsamer Zustand der Oberfläche und die Aktionen darauf.
 
-import { api, ApiError, inApp, initToken, subscribe } from './api';
+import { api, ApiError, inApp, initToken, subscribe, type WorkloadRef } from './api';
 import { fileName, matchContext, shareable, toFile, toLine, type SharedProfile } from './share';
 import type {
   CommandRecord,
   ContextInfo,
+  DebugSession,
   Forward,
   ForwardStatus,
   FwState,
@@ -82,6 +83,10 @@ export const ui = $state({
   shell: null as { context: string; namespace: string; pod: string; containers: string[] } | null,
   /** Offene Dateiansicht eines Pods. */
   files: null as { context: string; namespace: string; pod: string; containers: string[] } | null,
+  /** Offene Forwards zu Debug-Agenten. */
+  debug: [] as DebugSession[],
+  /** Dienst, dessen Log-Level gerade bearbeitet werden. */
+  loggers: null as WorkloadRef | null,
 });
 
 /** Darf ocdeck in diesem Cluster nichts verändern? */
@@ -108,6 +113,22 @@ export function openExternal(e: MouseEvent, url: string) {
 }
 
 export const fwKey = (profileId: string, forwardId: string) => `${profileId}:${forwardId}`;
+
+/** So nennt `oc` die Arten von Workloads. */
+const RESOURCE: Record<WorkloadRef['kind'], string> = { deploy: 'deployment', sts: 'statefulset', dc: 'deploymentconfig' };
+
+/** Der offene Debug-Forward eines Workloads. */
+export function debugSession(w: WorkloadRef): DebugSession | null {
+  const target = `${RESOURCE[w.kind]}/${w.name}`;
+  return ui.debug.find((s) => s.context === w.context && s.namespace === w.namespace && s.target === target) ?? null;
+}
+
+/** Zustand des Forwards einer Debug-Sitzung; die Forwards laufen unter dem Profil `debug`. */
+export const debugForward = (s: DebugSession) => forwardState('debug', s.forward_id);
+
+export async function loadDebugSessions() {
+  ui.debug = (await api.debugSessions()).sessions;
+}
 
 export const STATE_LABEL: Record<FwState, string> = {
   stopped: 'aus',
@@ -219,14 +240,16 @@ export async function start() {
     return;
   }
   try {
-    const [contexts, profiles, forwards, commands, settings, session] = await Promise.all([
+    const [contexts, profiles, forwards, commands, settings, session, debug] = await Promise.all([
       api.contexts(),
       api.profiles(),
       api.forwards(),
       api.commands(),
       api.settings(),
       api.session(),
+      api.debugSessions(),
     ]);
+    ui.debug = debug.sessions;
     ui.version = session.version;
     ui.settings = settings;
     ui.contexts = contexts.contexts;
@@ -261,8 +284,14 @@ function setForwards(list: ForwardStatus[]) {
 
 async function resync() {
   try {
-    const [profiles, forwards, commands] = await Promise.all([api.profiles(), api.forwards(), api.commands()]);
+    const [profiles, forwards, commands, debug] = await Promise.all([
+      api.profiles(),
+      api.forwards(),
+      api.commands(),
+      api.debugSessions(),
+    ]);
     ui.profiles = profiles.profiles;
+    ui.debug = debug.sessions;
     setForwards(forwards.forwards);
     ui.commands = commands.commands;
     if (!ui.profiles.some((p) => p.id === ui.selected)) ui.selected = ui.profiles[0]?.id ?? null;

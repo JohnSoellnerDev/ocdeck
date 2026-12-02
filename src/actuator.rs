@@ -1,0 +1,467 @@
+//! Log-Level zur Laufzeit ändern, über Spring Boot Actuator (`/actuator/loggers`).
+//!
+//! ocdeck öffnet je Pod einen kurzen `oc port-forward` und schickt die Anfrage darüber an
+//! localhost; nichts geht an andere Adressen. Der Dienst muss den Endpunkt freigeben
+//! (`management.endpoints.web.exposure.include=health,loggers`). Ein geänderter Level gilt in
+//! jedem Pod, bis er neu startet.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use futures_util::future::join_all;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+    process::Child,
+};
+
+use crate::{
+    cluster::{list, text},
+    oc::{classify, tidy_stderr, Oc, OcError, OcErrorKind},
+};
+
+/// Die Level von Spring Boot; FATAL kennen nur manche Log-Systeme (Log4j2), die übrigen lehnen es ab.
+pub const LEVELS: [&str; 7] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "OFF"];
+const TUNNEL_TIMEOUT: Duration = Duration::from_secs(15);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Die Liste aller Logger kann groß werden; mehr ist sicher keine Antwort des Actuators.
+const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+/// Mehr Ports werden nicht ausprobiert.
+const MAX_CANDIDATES: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Logger {
+    pub name: String,
+    /// Ausdrücklich gesetzter Level; sonst erbt der Logger.
+    pub configured: Option<String>,
+    pub effective: Option<String>,
+    /// Eine Gruppe von Spring Boot wie `web` oder `sql`.
+    pub group: bool,
+}
+
+/// Wo der Actuator eines Dienstes antwortet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Endpoint {
+    pub port: u16,
+    /// Pfad bis vor `/loggers`, meist `/actuator`.
+    pub base: String,
+}
+
+/// Was die Liste der Logger liefert.
+#[derive(Debug, Serialize)]
+pub struct Loggers {
+    pub levels: Vec<String>,
+    pub loggers: Vec<Logger>,
+}
+
+pub fn valid_logger(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 300 && name.chars().all(|c| c.is_ascii_alphanumeric() || "._$-".contains(c))
+}
+
+pub fn valid_level(level: &str) -> bool {
+    LEVELS.contains(&level)
+}
+
+/// Liest die Antwort von `GET /actuator/loggers`. `None`, wenn sie nicht von dort stammt.
+pub fn parse_loggers(body: &str) -> Option<Loggers> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let levels: Vec<String> = v.get("levels")?.as_array()?.iter().filter_map(|l| l.as_str().map(str::to_string)).collect();
+    let mut loggers: Vec<Logger> = v
+        .get("loggers")?
+        .as_object()?
+        .iter()
+        .map(|(name, l)| Logger {
+            name: name.clone(),
+            configured: text(l, "/configuredLevel"),
+            effective: text(l, "/effectiveLevel"),
+            group: false,
+        })
+        .collect();
+    loggers.sort_by(|a, b| (a.name != "ROOT").cmp(&(b.name != "ROOT")).then_with(|| a.name.cmp(&b.name)));
+    for (name, g) in v.get("groups").and_then(Value::as_object).into_iter().flatten() {
+        loggers.push(Logger { name: name.clone(), configured: text(g, "/configuredLevel"), effective: None, group: true });
+    }
+    Some(Loggers { levels, loggers })
+}
+
+/// Ports und Pfade, unter denen der Actuator liegen kann, die wahrscheinlichsten zuerst.
+/// Grundlage sind die Ports der Container und die üblichen Umgebungsvariablen von Spring Boot.
+pub fn candidates(pod: &Value) -> Vec<Endpoint> {
+    let containers: Vec<&Value> = list(pod, "/spec/containers").collect();
+    let env = |name: &str| {
+        containers
+            .iter()
+            .find_map(|c| list(c, "/env").find(|e| text(e, "/name").as_deref() == Some(name)))
+            .and_then(|e| text(e, "/value"))
+    };
+    // Der Pfad landet in der Anfragezeile: nur sichtbare Zeichen, kein Leerzeichen, kein Zeilenumbruch.
+    let path = |v: Option<String>| {
+        v.filter(|p| p.starts_with('/') && p.chars().all(|c| c.is_ascii_graphic())).map(|p| p.trim_end_matches('/').to_string())
+    };
+    let base = path(env("MANAGEMENT_ENDPOINTS_WEB_BASE_PATH")).unwrap_or_else(|| "/actuator".into());
+    let context = path(env("SERVER_SERVLET_CONTEXT_PATH").or_else(|| env("SERVER_SERVLET_CONTEXTPATH"))).unwrap_or_default();
+    let management = env("MANAGEMENT_SERVER_PORT").and_then(|p| p.trim().parse::<u16>().ok());
+
+    // (Rang, Port): je kleiner der Rang, desto eher ist es der Actuator.
+    let mut ports: Vec<(u8, u16)> = management.map(|p| (0, p)).into_iter().collect();
+    for port in containers.iter().flat_map(|c| list(c, "/ports")) {
+        let Some(number) = port.get("containerPort").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()) else { continue };
+        let name = text(port, "/name").unwrap_or_default().to_lowercase();
+        let protocol = text(port, "/protocol").unwrap_or_else(|| "TCP".into());
+        // Kein HTTP: Debug-Agent, gRPC, TLS (dafür hat ocdeck keinen Client).
+        if protocol != "TCP" || number == crate::debug::REMOTE_PORT || ["debug", "jdwp", "grpc", "https", "tls"].iter().any(|n| name.contains(n)) {
+            continue;
+        }
+        let rank = if ["management", "actuator", "mgmt", "admin"].iter().any(|n| name.contains(n)) {
+            1
+        } else if ["http", "web", "rest", "api"].iter().any(|n| name.contains(n)) {
+            2
+        } else {
+            3
+        };
+        ports.push((rank, number));
+    }
+    ports.extend([8080, 8081, 9090].map(|p| (4, p)));
+    ports.sort_by_key(|(rank, _)| *rank);
+    let mut seen = Vec::new();
+    ports.retain(|(_, p)| !seen.contains(p) && {
+        seen.push(*p);
+        true
+    });
+
+    let mut out = Vec::new();
+    for (_, port) in ports.into_iter().take(MAX_CANDIDATES) {
+        // Ein eigener Management-Port kennt den Kontextpfad der App nicht.
+        if Some(port) != management && !context.is_empty() {
+            out.push(Endpoint { port, base: format!("{context}{base}") });
+        }
+        out.push(Endpoint { port, base: base.clone() });
+    }
+    out
+}
+
+/// Ein `oc port-forward` auf einen Pod, solange er gebraucht wird.
+struct Tunnel {
+    child: Child,
+    local: u16,
+    log_id: u64,
+    started: Instant,
+}
+
+/// Liest die lokale Seite aus "Forwarding from 127.0.0.1:41234 -> 8080".
+fn forwarded_port(line: &str) -> Option<u16> {
+    let rest = line.strip_prefix("Forwarding from 127.0.0.1:")?;
+    rest.split_once(" -> ")?.0.parse().ok()
+}
+
+async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote: u16) -> Result<Tunnel, OcError> {
+    let (ns, target, ports) = (format!("--namespace={namespace}"), format!("pod/{pod}"), format!(":{remote}"));
+    let args = Oc::full_args(Some(context), &["port-forward", &ns, "--address=127.0.0.1", &target, &ports]);
+    let log_id = oc.log_start(&args);
+    let started = Instant::now();
+    let mut child = match oc.command(&args).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let message = format!("`{}` ließ sich nicht starten: {e}", oc.bin());
+            oc.log_finish(log_id, None, started.elapsed(), Some(message.clone()));
+            return Err(OcError { kind: OcErrorKind::NotInstalled, message });
+        }
+    };
+    // Beide Ausgaben müssen gelesen werden, solange oc läuft: Schreibt es in eine geschlossene Leitung, endet es.
+    let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
+    let errors = Arc::new(Mutex::new(String::new()));
+    let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
+    let collected = errors.clone();
+    let err_task = tokio::spawn(async move {
+        while let Ok(Some(line)) = err.next_line().await {
+            let mut all = collected.lock().unwrap();
+            if all.len() < 4096 {
+                all.push_str(&line);
+                all.push('\n');
+            }
+        }
+    });
+    let ready = tokio::time::timeout(TUNNEL_TIMEOUT, async {
+        while let Ok(Some(line)) = out.next_line().await {
+            if let Some(port) = forwarded_port(&line) {
+                return Some(port);
+            }
+        }
+        None
+    })
+    .await;
+    if let Ok(Some(local)) = ready {
+        tokio::spawn(async move { while let Ok(Some(_)) = out.next_line().await {} });
+        return Ok(Tunnel { child, local, log_id, started });
+    }
+    let _ = child.kill().await;
+    // Nach dem Ende von oc liest die Aufgabe noch den Rest der Fehlerausgabe.
+    let _ = tokio::time::timeout(Duration::from_secs(1), err_task).await;
+    let stderr = errors.lock().unwrap().clone();
+    let error = match tidy_stderr(&stderr) {
+        m if !m.is_empty() => OcError { kind: classify(&stderr), message: m },
+        _ if ready.is_err() => OcError { kind: OcErrorKind::Unreachable, message: "Der Forward kam nicht zustande.".into() },
+        _ => OcError::other("Der Forward endete sofort."),
+    };
+    oc.log_finish(log_id, None, started.elapsed(), Some(error.message.clone()));
+    Err(error)
+}
+
+impl Tunnel {
+    async fn close(mut self, oc: &Oc) {
+        let _ = self.child.kill().await;
+        oc.log_finish(self.log_id, None, self.started.elapsed(), None);
+    }
+}
+
+/// Eine Anfrage an localhost. HTTP/1.0, damit der Server die Verbindung nach der Antwort schließt
+/// und nicht in Stücken (chunked) antwortet; das hält diesen Client klein.
+async fn http(port: u16, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), String> {
+    let exchange = async {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
+        let mut request = format!("{method} {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\nConnection: close\r\n");
+        if let Some(body) = body {
+            request.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+        } else {
+            request.push_str("\r\n");
+        }
+        stream.write_all(request.as_bytes()).await.map_err(|e| e.to_string())?;
+        let mut raw = Vec::new();
+        (&mut stream).take(MAX_RESPONSE as u64 + 1).read_to_end(&mut raw).await.map_err(|e| e.to_string())?;
+        if raw.len() > MAX_RESPONSE {
+            return Err("Die Antwort ist zu groß.".to_string());
+        }
+        parse_response(&raw)
+    };
+    tokio::time::timeout(HTTP_TIMEOUT, exchange).await.map_err(|_| "Keine Antwort in der Zeit.".to_string())?
+}
+
+fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Keine vollständige HTTP-Antwort.")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .ok_or("Keine HTTP-Antwort.")?;
+    let chunked = head.lines().any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.starts_with("transfer-encoding:") && l.contains("chunked")
+    });
+    let body = &raw[split + 4..];
+    let body = if chunked { dechunk(body)? } else { body.to_vec() };
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
+}
+
+/// Setzt einen in Stücken übertragenen Körper zusammen. Mit HTTP/1.0 sollte das nicht vorkommen.
+fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
+    let broken = || "Die Antwort ist unvollständig.".to_string();
+    let mut out = Vec::new();
+    loop {
+        let end = rest.windows(2).position(|w| w == b"\r\n").ok_or_else(broken)?;
+        let size_line = String::from_utf8_lossy(&rest[..end]);
+        let size = usize::from_str_radix(size_line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| broken())?;
+        rest = &rest[end + 2..];
+        if size == 0 {
+            return Ok(out);
+        }
+        if rest.len() < size + 2 {
+            return Err(broken());
+        }
+        out.extend_from_slice(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
+}
+
+/// Was ein Port über den Actuator verrät.
+enum Probe {
+    Found(Endpoint, Loggers),
+    /// Den Actuator gibt es, aber `/loggers` ist nicht freigegeben.
+    Hidden,
+    /// Der Actuator verlangt eine Anmeldung.
+    Locked,
+    Nothing,
+    /// Der Forward kam nicht zustande, etwa ohne Recht auf `pods/portforward`.
+    Failed(OcError),
+}
+
+async fn probe(oc: &Oc, context: &str, namespace: &str, pod: &str, port: u16, bases: Vec<String>) -> Probe {
+    let tunnel = match open_tunnel(oc, context, namespace, pod, port).await {
+        Ok(t) => t,
+        Err(e) => return Probe::Failed(e),
+    };
+    let mut outcome = Probe::Nothing;
+    for base in bases {
+        match http(tunnel.local, "GET", &format!("{base}/loggers"), None).await {
+            Ok((200, body)) => {
+                if let Some(loggers) = parse_loggers(&body) {
+                    outcome = Probe::Found(Endpoint { port, base }, loggers);
+                    break;
+                }
+            }
+            Ok((401 | 403, _)) => outcome = Probe::Locked,
+            Ok((404, _)) => {
+                if let Ok((200, body)) = http(tunnel.local, "GET", &base, None).await {
+                    if body.contains("\"_links\"") {
+                        outcome = Probe::Hidden;
+                    }
+                }
+            }
+            // Port geschlossen, kein HTTP oder etwas anderes: der nächste Kandidat.
+            _ => {}
+        }
+    }
+    tunnel.close(oc).await;
+    outcome
+}
+
+/// Sucht den Actuator in `pod` (JSON des Pods) und liefert ihn mit der Liste der Logger.
+/// Alle Ports werden zugleich ausprobiert, jeder über einen eigenen Forward.
+pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Result<(Endpoint, Loggers), OcError> {
+    let name = text(pod, "/metadata/name").unwrap_or_default();
+    let candidates = candidates(pod);
+    let mut ports: Vec<u16> = Vec::new();
+    for c in &candidates {
+        if !ports.contains(&c.port) {
+            ports.push(c.port);
+        }
+    }
+    let probes = ports.iter().map(|&port| {
+        let bases = candidates.iter().filter(|c| c.port == port).map(|c| c.base.clone()).collect();
+        probe(oc, context, namespace, &name, port, bases)
+    });
+    let results = join_all(probes).await;
+    let (mut hidden, mut locked, mut reached) = (false, false, false);
+    let mut failure: Option<OcError> = None;
+    for result in results {
+        match result {
+            Probe::Found(endpoint, loggers) => return Ok((endpoint, loggers)),
+            Probe::Hidden => hidden = true,
+            Probe::Locked => locked = true,
+            Probe::Nothing => reached = true,
+            Probe::Failed(e) => failure = failure.or(Some(e)),
+        }
+    }
+    // Kam kein einziger Forward zustande, liegt es daran und nicht am Dienst.
+    if let (false, false, false, Some(e)) = (hidden, locked, reached, failure) {
+        return Err(e);
+    }
+    let message = if hidden {
+        "Der Actuator gibt /loggers nicht frei. Im Dienst eintragen: management.endpoints.web.exposure.include=health,loggers".to_string()
+    } else if locked {
+        "Der Actuator verlangt eine Anmeldung; ocdeck kommt an /loggers nicht heran.".to_string()
+    } else {
+        let tried = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+        format!("Kein Spring Boot Actuator gefunden (Ports {tried}).")
+    };
+    Err(OcError::other(message))
+}
+
+/// Setzt den Level eines Loggers in einem Pod. `level: None` setzt ihn zurück.
+pub async fn set_level(
+    oc: &Oc,
+    context: &str,
+    namespace: &str,
+    pod: &str,
+    endpoint: &Endpoint,
+    logger: &str,
+    level: Option<&str>,
+) -> Result<(), String> {
+    let tunnel = open_tunnel(oc, context, namespace, pod, endpoint.port).await.map_err(|e| e.message)?;
+    let body = json!({ "configuredLevel": level }).to_string();
+    let result = http(tunnel.local, "POST", &format!("{}/loggers/{logger}", endpoint.base), Some(&body)).await;
+    tunnel.close(oc).await;
+    match result? {
+        (200 | 204, _) => Ok(()),
+        (status, _) => Err(format!("Der Actuator antwortete mit {status}.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn the_logger_list_puts_root_first_and_groups_last() {
+        let body = r#"{"levels":["OFF","ERROR","WARN","INFO","DEBUG","TRACE"],
+            "loggers":{"com.example":{"effectiveLevel":"INFO"},"ROOT":{"configuredLevel":"INFO","effectiveLevel":"INFO"},
+                "com.example.payment":{"configuredLevel":"DEBUG","effectiveLevel":"DEBUG"},"org.hibernate.SQL":{"configuredLevel":null,"effectiveLevel":"INFO"}},
+            "groups":{"web":{"configuredLevel":null,"members":["org.springframework.web"]}}}"#;
+        let l = parse_loggers(body).unwrap();
+        assert_eq!(l.levels.len(), 6);
+        let names: Vec<&str> = l.loggers.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["ROOT", "com.example", "com.example.payment", "org.hibernate.SQL", "web"]);
+        assert_eq!(l.loggers[2].configured.as_deref(), Some("DEBUG"));
+        assert_eq!(l.loggers[3].configured, None);
+        assert!(l.loggers[4].group);
+        assert!(parse_loggers(r#"{"status":"UP"}"#).is_none());
+    }
+
+    #[test]
+    fn candidates_follow_names_and_spring_settings() {
+        let pod = serde_json::json!({"spec": {"containers": [{"name": "app",
+            "ports": [{"name": "http", "containerPort": 8080}, {"name": "management", "containerPort": 8081},
+                      {"name": "jdwp", "containerPort": 5005}, {"containerPort": 7000, "protocol": "UDP"}],
+            "env": [{"name": "SERVER_SERVLET_CONTEXT_PATH", "value": "/api/"}]}]}});
+        let c = candidates(&pod);
+        let pairs: Vec<(u16, &str)> = c.iter().map(|e| (e.port, e.base.as_str())).collect();
+        assert_eq!(pairs[..4], [(8081, "/api/actuator"), (8081, "/actuator"), (8080, "/api/actuator"), (8080, "/actuator")]);
+        assert!(!c.iter().any(|e| e.port == 5005 || e.port == 7000));
+        assert!(c.iter().any(|e| e.port == 9090));
+
+        let own_port = serde_json::json!({"spec": {"containers": [{"name": "app", "env": [
+            {"name": "MANAGEMENT_SERVER_PORT", "value": "9000"}, {"name": "SERVER_SERVLET_CONTEXT_PATH", "value": "/api"},
+            {"name": "MANAGEMENT_ENDPOINTS_WEB_BASE_PATH", "value": "/manage"}]}]}});
+        let c = candidates(&own_port);
+        assert_eq!((c[0].port, c[0].base.as_str()), (9000, "/manage"));
+        assert_eq!((c[1].port, c[1].base.as_str()), (8080, "/api/manage"));
+
+        let odd = serde_json::json!({"spec": {"containers": [{"name": "app", "env": [
+            {"name": "MANAGEMENT_ENDPOINTS_WEB_BASE_PATH", "value": "/a b\r\nX: 1"}]}]}});
+        assert!(candidates(&odd).iter().all(|e| e.base == "/actuator"));
+    }
+
+    #[test]
+    fn names_and_levels_are_checked() {
+        assert!(valid_logger("ROOT") && valid_logger("com.example.Foo$Bar") && valid_logger("web"));
+        assert!(!valid_logger("") && !valid_logger("a/b") && !valid_logger("a b") && !valid_logger("x?y=1"));
+        assert!(valid_level("DEBUG") && valid_level("FATAL") && !valid_level("debug") && !valid_level("VERBOSE"));
+        assert_eq!(forwarded_port("Forwarding from 127.0.0.1:41234 -> 8080"), Some(41234));
+        assert_eq!(forwarded_port("Forwarding from [::1]:41234 -> 8080"), None);
+    }
+
+    #[test]
+    fn responses_are_read_with_and_without_chunks() {
+        assert_eq!(parse_response(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap(), (204, String::new()));
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n";
+        assert_eq!(parse_response(chunked).unwrap(), (200, "{\"a\":1}".to_string()));
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nkurz").is_err());
+        assert!(parse_response(b"Unsinn").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_request_reaches_a_local_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
+            request
+        });
+        let (status, _) = http(port, "POST", "/actuator/loggers/com.example", Some(r#"{"configuredLevel":"DEBUG"}"#)).await.unwrap();
+        assert_eq!(status, 204);
+        let request = server.await.unwrap();
+        assert!(request.starts_with("POST /actuator/loggers/com.example HTTP/1.0\r\n"));
+        assert!(request.contains("Content-Type: application/json\r\n"));
+        assert!(request.ends_with("\r\n\r\n{\"configuredLevel\":\"DEBUG\"}"));
+    }
+}

@@ -1039,6 +1039,19 @@ td:last-child {
   min-width: 20px;
   text-align: center;
 }
+/* Hinweis unter dem Gruppenkopf: fehlende Pods, laufender Debugger */
+.gnote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 4px 4px 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--hover);
+}
+.gnote .faint {
+  font-size: 12px;
+}
 .prow {
   width: 100%;
   min-height: 34px;
@@ -1104,6 +1117,30 @@ td:last-child {
 }
 .panel > .label {
   padding-top: 8px;
+}
+/* Warum der Pod nicht läuft */
+.why {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-left: 3px solid currentColor;
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.why > * {
+  color: var(--fg);
+}
+.why > .mut {
+  color: var(--fg2);
+}
+.why > .faint {
+  margin-top: 4px;
+  color: var(--fg3);
+  font-size: 12px;
+}
+.why .code {
+  background: var(--bg);
 }
 .ev {
   display: flex;
@@ -1299,6 +1336,51 @@ button.v:hover {
 }
 .importwin .banner {
   margin: 0;
+}
+
+/* Log-Level eines Dienstes */
+.logwin {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(560px, calc(100vw - 32px));
+  max-height: 70vh;
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+.logwin h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.logwin .banner {
+  margin: 0;
+}
+.lglist {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+.lgrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  border-bottom: 1px solid var(--line);
+}
+.lgrow select.in {
+  width: 104px;
+  height: 28px;
+  padding: 0 6px;
+}
+.lgrow select.inherited {
+  color: var(--fg2);
+}
+.lgrow .gap {
+  width: 28px;
+  flex: none;
 }
 
 /* Terminal */

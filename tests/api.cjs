@@ -18,6 +18,7 @@ const PORT = 4797;
 const TOKEN = 'apitoken' + Date.now();
 const CONTEXT = 'kind-ocdeck-dev';
 const NS = 'payments-dev';
+const ORDERS = 'orders-dev';
 const API_PORT = 18181;
 const REDIS_PORT = 16479;
 const LEDGER_PORT = 18182;
@@ -93,8 +94,14 @@ const count = (pattern) => {
   const r = spawnSync('pgrep', ['-fc', pattern], { encoding: 'utf8' });
   return Number((r.stdout || '0').trim());
 };
-const podsOf = (app) =>
-  oc('get', 'pods', '-n', NS, '-l', `app=${app}`, '-o', 'jsonpath={.items[*].metadata.name}').trim().split(/\s+/).filter(Boolean);
+const podsOf = (app, ns = NS) =>
+  oc('get', 'pods', '-n', ns, '-l', `app=${app}`, '-o', 'jsonpath={.items[*].metadata.name}').trim().split(/\s+/).filter(Boolean);
+
+/** Die kaputten Dienste in orders-dev laufen nur während der Prüfungen (siehe dev/orders.yaml). */
+const brokenDemo = (replicas) => oc('scale', '-n', 'orders-dev', `--replicas=${replicas}`, ...['invoice-service', 'pdf-renderer', 'search-indexer', 'audit-log', 'report-export'].map((d) => `deploy/${d}`));
+
+/** Antwortet hinter dem Port eine JVM mit Debug-Agent? JDWP beginnt mit diesem Gruß in beide Richtungen. */
+const jdwpHandshake = async (port) => (await echo(port, Buffer.from('JDWP-Handshake'), 5000)).toString() === 'JDWP-Handshake';
 
 function startServer(configDir, extraEnv = {}, extraArgs = []) {
   const child = spawn(BIN, ['--no-open', '--port', String(PORT), '--oc', OC, '--config-dir', configDir, ...extraArgs], {
@@ -158,6 +165,17 @@ const allActive = (profile) => async () => {
     const worker = detail.pod.containers.find((c) => c.name === 'worker');
     check('Pod-Details nennen, wie der letzte Lauf endete', worker?.last?.exit_code === 1 && worker.last.reason === 'Error', JSON.stringify(worker?.last));
     check('Pod-Details bringen die Ereignisse mit', detail.events.some((e) => e.warning && /back-?off/i.test(e.reason)), detail.events.length + ' Ereignisse');
+    check(
+      'Die Diagnose nennt den Absturz und verweist auf den letzten Lauf',
+      detail.diagnosis?.cause === 'Der Container „worker“ stürzt ab (Exit-Code 1).' && detail.diagnosis.logs?.container === 'worker',
+      JSON.stringify(detail.diagnosis),
+    );
+    const tailOk = await until(async () => {
+      const r = await get('/logs/tail' + scope({ name: crashPod, container: 'worker', previous: 'true' }));
+      return r.status === 200 && r.body.lines.some((l) => l.includes('SMTP_HOST'));
+    }, 15000, 1000);
+    check('Die letzten Zeilen des abgestürzten Laufs kommen einzeln', !!tailOk);
+    check('Ohne Container gibt es keine Zeilen', (await get('/logs/tail' + scope({ name: crashPod }))).status === 400);
 
     const workloads = (await get('/workloads' + scope())).body.workloads;
     const api1 = workloads.find((w) => w.name === 'payment-api');
@@ -329,6 +347,10 @@ const allActive = (profile) => async () => {
         ws.onerror = () => resolve('abgewiesen');
       });
     check('Schreibschutz blockt auch das Terminal', (await wsResult(wsUrl({ token: TOKEN }))) === 'abgewiesen');
+    const ordersApi = { context: CONTEXT, namespace: ORDERS, kind: 'deploy', name: 'orders-api' };
+    const blockedDebug = await api('POST', '/debug/start', ordersApi);
+    const blockedLevel = await api('POST', '/loggers', { ...ordersApi, logger: 'ROOT', level: 'DEBUG' });
+    check('Schreibschutz blockt Debugger und Log-Level', [blockedDebug, blockedLevel].every((r) => r.status === 403 && r.body.error.kind === 'protected'));
     check('Lesen bleibt im Schreibschutz möglich', (await get('/pods' + scope())).status === 200);
     await api('PUT', '/settings', { protected_contexts: [] });
 
@@ -589,6 +611,112 @@ const allActive = (profile) => async () => {
     check('Die lokalen Ports sind wieder frei', !(await portOpen(E.socat)) && !(await portOpen(E.bash)) && !(await portOpen(E.nc)));
     await api('DELETE', `/profiles/${ext.id}`);
 
+    // --- Warum läuft der Pod nicht? ---
+    brokenDemo(1);
+    const ordersScope = (extra = {}) => '?' + new URLSearchParams({ context: CONTEXT, namespace: ORDERS, ...extra });
+    const diagnosisOf = async (app) => {
+      const pod = podsOf(app, ORDERS)[0];
+      return pod ? (await get('/pod' + ordersScope({ name: pod }))).body?.diagnosis : null;
+    };
+    const diagnoses = {
+      'invoice-service': (c) => c === 'Das Secret „invoice-db“ fehlt.',
+      'pdf-renderer': (c) => c === 'Zu wenig Speicher: Der Container „app“ wurde am Limit von 16Mi beendet (OOMKilled).',
+      'search-indexer': (c) => c === 'Die Readiness-Probe (GET /ready auf Port 8081) schlägt fehl: Verbindung abgelehnt.',
+      'audit-log': (c) => c === 'Die Liveness-Probe (GET /health auf Port 8080) schlägt fehl: Verbindung abgelehnt.',
+      'mail-relay': (c) => c === 'Kein Node hat genug Speicher frei: Der Pod fordert 64Gi Speicher an.',
+      'report-export': (c) => c === 'Das Image „hashicorp/http-echo:9.9.9“ gibt es nicht.',
+    };
+    for (const [app, ok] of Object.entries(diagnoses)) {
+      let last = null;
+      // Die Pods brauchen einen Moment, bis sie in ihrem Fehler angekommen sind.
+      const found = await until(async () => ok((last = await diagnosisOf(app))?.cause ?? ''), 90000, 2000);
+      check(`Diagnose: ${app}`, !!found, JSON.stringify(last));
+    }
+    const ordersWorkloads = (await get('/workloads' + ordersScope())).body.workloads;
+    const batchExport = ordersWorkloads.find((w) => w.name === 'batch-export');
+    check('Diagnose ohne Pod: Die Quota verhindert ihn', batchExport?.problem?.cause === 'Neue Pods scheitern an der Quota „no-besteffort“ des Namespace.', JSON.stringify(batchExport?.problem));
+    check('Laufende Dienste haben keine Diagnose', ordersWorkloads.find((w) => w.name === 'orders-api')?.problem === null);
+    brokenDemo(0);
+
+    // --- Log-Level zur Laufzeit ---
+    oc('rollout', 'status', 'deploy/orders-api', '-n', ORDERS, '--timeout=300s');
+    const levelList = await get('/loggers' + ordersScope({ kind: 'deploy', name: 'orders-api' }));
+    const loggerNames = (levelList.body?.loggers || []).map((l) => l.name);
+    check('Log-Level: Logger und Gruppen aus dem Actuator', levelList.status === 200 && levelList.body.pods === 1 && loggerNames[0] === 'ROOT' && levelList.body.loggers.some((l) => l.group && l.name === 'sql'), JSON.stringify(levelList.body).slice(0, 200));
+    const setLevel = (logger, level) => api('POST', '/loggers', { ...ordersApi, logger, level });
+    check('Ungültiger Logger und Level werden abgewiesen', (await setLevel('a/../b', 'DEBUG')).status === 400 && (await setLevel('ROOT', 'LAUT')).status === 400);
+    const ordersPod = podsOf('orders-api', ORDERS)[0];
+    const debugLines = () => oc('logs', ordersPod, '-n', ORDERS, '--since=8s').includes('INSERT INTO orders');
+    check('Vorher keine DEBUG-Zeilen', !debugLines());
+    const setRes = await setLevel('com.example.orders.OrderRepository', 'DEBUG');
+    check('Log-Level setzen', setRes.status === 200 && setRes.body.pods === 1 && setRes.body.failed.length === 0, JSON.stringify(setRes.body));
+    check('Danach schreibt der Dienst DEBUG-Zeilen', !!(await until(debugLines, 10000, 1000)));
+    const afterSet = (await get('/loggers' + ordersScope({ kind: 'deploy', name: 'orders-api' }))).body.loggers;
+    check('Der gesetzte Level steht in der Liste', afterSet.find((l) => l.name === 'com.example.orders.OrderRepository')?.configured === 'DEBUG');
+    await setLevel('com.example.orders.OrderRepository', null);
+    const afterReset = (await get('/loggers' + ordersScope({ kind: 'deploy', name: 'orders-api' }))).body.loggers;
+    check('Zurücksetzen nimmt den Level wieder heraus', afterReset.find((l) => l.name === 'com.example.orders.OrderRepository')?.configured === null);
+    const noSpring = await get('/loggers' + scope({ kind: 'deploy', name: 'ledger-service' }));
+    check('Ohne Actuator eine klare Meldung', noSpring.status === 502 && /Kein Spring Boot Actuator gefunden/.test(noSpring.body.error.message), noSpring.body?.error?.message);
+    check('Die Forwards dafür sind wieder zu', !!(await until(() => count('[o]c .*port-forward --namespace=orders-dev') === 0, 5000)));
+
+    // --- Debuggen im Pod ---
+    const agentEnv = () => oc('get', 'deploy/orders-api', '-n', ORDERS, '-o', 'jsonpath={.spec.template.spec.containers[0].env}');
+    const debugStart = await api('POST', '/debug/start', ordersApi);
+    const debugPort = debugStart.body?.port;
+    check('Debuggen schaltet den Agenten am Deployment ein', debugStart.status === 200 && debugPort >= 5005 && agentEnv().includes('address=127.0.0.1:5005'), JSON.stringify(debugStart.body));
+    const debugFwd = async () => (await get('/forwards')).body.forwards.find((f) => f.profile_id === 'debug');
+    const debugActive = await until(async () => (await debugFwd())?.state === 'active' && (await jdwpHandshake(debugPort)), 240000, 2000);
+    check('Die IDE erreicht den Debug-Agenten über localhost', !!debugActive, JSON.stringify(await debugFwd()));
+    const debugPod = (await debugFwd())?.pod;
+    const podEnv = debugPod ? oc('get', 'pod', debugPod, '-n', ORDERS, '-o', 'jsonpath={.spec.containers[0].env}') : '';
+    check('Der Forward hängt an einem Pod mit Agent', podEnv.includes('-agentlib:jdwp'), debugPod);
+    // Von einem anderen Pod aus: Die App antwortet über die Pod-Adresse, der Agent nicht.
+    const podIp = oc('get', 'pod', debugPod, '-n', ORDERS, '-o', 'jsonpath={.status.podIP}').trim();
+    const reach = (port) =>
+      spawnSync(OC, ['exec', '-n', 'payments-ext', 'deploy/runner', '--', 'bash', '-c', `timeout 3 bash -c 'exec 3<>/dev/tcp/${podIp}/${port}'`], {
+        env: { ...process.env, KUBECONFIG },
+      }).status === 0;
+    check('Der Agent lauscht im Pod nur auf 127.0.0.1', reach(8080) && !reach(5005), podIp);
+    const ordersListed = (await get('/workloads' + ordersScope())).body.workloads.find((w) => w.name === 'orders-api');
+    check('Der Workload meldet den Debugger', ordersListed?.debug === true && (await get('/debug')).body.sessions.length === 1);
+    const remembered = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).running || [];
+    check('Der Debug-Forward wird nicht für den nächsten Start gemerkt', !remembered.some(([p]) => p === 'debug'), JSON.stringify(remembered));
+    // Im Schreibschutz lässt sich der Forward trennen, aber der Agent nicht herausnehmen.
+    await api('PUT', '/settings', { protected_contexts: [CONTEXT] });
+    const lockedStop = await api('POST', '/debug/stop', ordersApi);
+    const lockedDisconnect = await api('POST', '/debug/disconnect', ordersApi);
+    await api('PUT', '/settings', { protected_contexts: [] });
+    check(
+      'Im Schreibschutz: Trennen geht, Beenden nicht',
+      lockedStop.status === 403 && lockedDisconnect.status === 200 && !(await portOpen(debugPort)) && agentEnv().includes('jdwp'),
+    );
+    const reconnected = await api('POST', '/debug/connect', ordersApi);
+    check(
+      'Verbinden öffnet den Forward wieder',
+      reconnected.status === 200 && !!(await until(async () => (await debugFwd())?.state === 'active' && (await jdwpHandshake(reconnected.body.port)), 30000, 1000)),
+    );
+    const debugStop = await api('POST', '/debug/stop', ordersApi);
+    check('Beenden nimmt den Agenten wieder heraus', debugStop.status === 200 && !agentEnv().includes('jdwp') && !(await portOpen(reconnected.body.port)));
+    check('Danach gibt es keine Debug-Sitzung mehr', (await get('/debug')).body.sessions.length === 0);
+    oc('rollout', 'status', 'deploy/orders-api', '-n', ORDERS, '--timeout=300s');
+
+    // Kommt JAVA_TOOL_OPTIONS über envFrom, würde ein eigener Wert ihn verdecken: ocdeck lässt es.
+    oc('create', 'configmap', 'jvm-opts', '-n', ORDERS, '--from-literal=JAVA_TOOL_OPTIONS=-Xmx200m');
+    const envFromPatch = (op) =>
+      oc('patch', 'deploy/orders-api', '-n', ORDERS, '--type=json', '-p',
+        JSON.stringify([op === 'add' ? { op, path: '/spec/template/spec/containers/0/envFrom', value: [{ configMapRef: { name: 'jvm-opts' } }] } : { op, path: '/spec/template/spec/containers/0/envFrom' }]));
+    try {
+      envFromPatch('add');
+      oc('rollout', 'status', 'deploy/orders-api', '-n', ORDERS, '--timeout=300s');
+      const refused = await api('POST', '/debug/start', ordersApi);
+      check('Debuggen verdeckt kein JAVA_TOOL_OPTIONS aus envFrom', refused.status === 400 && /envFrom/.test(refused.body.error.message) && !agentEnv().includes('jdwp'), refused.body?.error?.message);
+    } finally {
+      envFromPatch('remove');
+      oc('delete', 'configmap', 'jvm-opts', '-n', ORDERS);
+      oc('rollout', 'status', 'deploy/orders-api', '-n', ORDERS, '--timeout=300s');
+    }
+
     // --- Anmelden: oc login --web wird mit der Adresse des Clusters aufgerufen ---
     await stopServer(server);
     const fakeLog = path.join(work, 'login-args.log');
@@ -622,6 +750,7 @@ const allActive = (profile) => async () => {
     if (daemonDir) cli(daemonDir, ['quit'], PORT + 1);
     try {
       oc('scale', 'deploy/ledger-service', '-n', NS, '--replicas=1');
+      brokenDemo(0);
     } catch {
       // Der Cluster ist dann ohnehin nicht erreichbar.
     }

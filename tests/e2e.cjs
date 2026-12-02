@@ -59,6 +59,21 @@ function redisPing(port) {
   });
 }
 
+/** Antwortet hinter dem Port eine JVM mit Debug-Agent? JDWP beginnt mit diesem Gruß in beide Richtungen. */
+function jdwpHandshake(port) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host: '127.0.0.1', port });
+    let got = '';
+    s.setTimeout(5000, () => (s.destroy(), resolve(false)));
+    s.on('connect', () => s.write('JDWP-Handshake'));
+    s.on('data', (d) => {
+      got += d.toString();
+      if (got.length >= 14) (s.destroy(), resolve(got === 'JDWP-Handshake'));
+    });
+    s.on('error', () => resolve(false));
+  });
+}
+
 async function until(fn, timeoutMs, stepMs = 300) {
   const end = Date.now() + timeoutMs;
   for (;;) {
@@ -90,6 +105,8 @@ const portForwardList = () => {
     .filter((r) => /^\S*\/oc --context=\S+ port-forward /.test(r.args))
     .map((r) => ({ ...r, parent: argsOf.get(r.ppid) ?? '' }));
 };
+/** Die kaputten Dienste in orders-dev laufen nur während der Prüfungen (siehe dev/orders.yaml). */
+const brokenDemo = (replicas) => oc('scale', '-n', 'orders-dev', `--replicas=${replicas}`, ...['invoice-service', 'pdf-renderer', 'search-indexer', 'audit-log', 'report-export'].map((d) => `deploy/${d}`));
 const ownSession = execFileSync('ps', ['-o', 'sid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim();
 const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid === ownSession).length);
 
@@ -398,14 +415,18 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     // Verglichen wird der volle Zeitstempel: Die angezeigte Uhrzeit allein springt über Mitternacht zurück.
     const stamps = await logview.locator('.lt').evaluateAll((els) => els.map((e) => ({ at: e.dataset.t, shown: e.textContent })));
     const times = stamps.map((s) => s.at);
-    check('Zeilen stehen in zeitlicher Reihenfolge', times.length > 3 && times.every((t, i) => t && (i === 0 || times[i - 1] <= t)), times.slice(0, 3).join(' '));
+    const disorder = times.findIndex((t, i) => !t || (i > 0 && times[i - 1] > t));
+    check('Zeilen stehen in zeitlicher Reihenfolge', times.length > 3 && disorder === -1, `${times.length} Zeilen, Bruch bei ${disorder}: ${times[disorder - 1]} > ${times[disorder]}`);
     const otherDay = (iso) => new Date(iso).toDateString() !== new Date().toDateString();
-    check('Zeilen von einem anderen Tag zeigen das Datum', stamps.every((s) => /^\d\d\.\d\d\. /.test(s.shown) === otherDay(s.at)), stamps[0]?.shown);
+    const wrongDay = stamps.find((s) => /^\d\d\.\d\d\. /.test(s.shown) !== otherDay(s.at));
+    check('Zeilen von einem anderen Tag zeigen das Datum', !wrongDay, JSON.stringify(wrongDay));
     await page.getByLabel('Logs filtern').fill('Ready to accept');
     const filtered = await logview.locator('.ll').allInnerTexts();
     check('Filter zeigt nur passende Zeilen', filtered.length >= 1 && filtered.every((l) => l.includes('Ready to accept')), filtered.length + ' Zeilen');
     await page.getByLabel('Logs filtern').fill('');
     await shot('11-logs');
+    // Ab hier dürfen die kaputten Dienste anlaufen; bis zur Diagnose sind sie in ihrem Fehler angekommen.
+    brokenDemo(1);
 
     // --- Konfiguration ---
     await page.getByRole('tab', { name: 'Konfiguration' }).click();
@@ -570,6 +591,76 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     check('Escape schließt die Dateien', !!(await until(async () => (await fwin.count()) === 0, 3000)));
     await button('Details schließen').click();
 
+    // --- Warum läuft der Pod nicht? ---
+    const why = panel.locator('[data-why]');
+    await page.locator('[data-pod^="notification-worker-"]').click();
+    await why.waitFor({ timeout: 10000 });
+    check('Diagnose nennt den Absturz', (await why.innerText()).includes('Der Container „worker“ stürzt ab (Exit-Code 1).'));
+    check('Diagnose zeigt die letzten Log-Zeilen', !!(await until(async () => (await why.innerText()).includes('SMTP_HOST'), 20000, 500)));
+    await shot('20-diagnose');
+    await button('Details schließen').click();
+    await button('orders-dev').click();
+    await group('orders-api').waitFor({ timeout: 15000 });
+    const quota = page.locator('[data-problem="batch-export"]');
+    await quota.waitFor({ timeout: 15000 });
+    check('Ohne Pod nennt die Gruppe die Quota', (await quota.innerText()).includes('Quota „no-besteffort“'));
+    // Das Panel liegt über der Liste; vor dem nächsten Pod wird es geschlossen.
+    const whyOf = async (app, keepOpen = false) => {
+      await page.locator(`[data-pod^="${app}-"]`).first().click();
+      await why.waitFor({ timeout: 15000 });
+      const text = (await why.innerText()).replace(/\s+/g, ' ');
+      if (!keepOpen) await button('Details schließen').click();
+      return text;
+    };
+    check('Diagnose: fehlendes Secret', (await whyOf('invoice-service')).includes('Das Secret „invoice-db“ fehlt.'));
+    check('Diagnose: zu wenig Speicher', (await whyOf('pdf-renderer')).includes('am Limit von 16Mi beendet (OOMKilled)'));
+    check('Diagnose: Image gibt es nicht', (await whyOf('report-export')).includes('Das Image „hashicorp/http-echo:9.9.9“ gibt es nicht.'));
+    const liveness = await whyOf('audit-log', true);
+    check('Diagnose: Liveness-Probe mit Hinweis', liveness.includes('Die Liveness-Probe (GET /health auf Port 8080) schlägt fehl') && liveness.includes('startupProbe'), liveness);
+    await until(async () => (await why.innerText()).includes('audit-log startet'), 15000, 500);
+    await shot('21-diagnose-probe');
+    await button('Details schließen').click();
+    brokenDemo(0);
+
+    // --- Log-Level zur Laufzeit ---
+    await group('orders-api').hover();
+    await group('orders-api').getByRole('button', { name: 'Log-Level von orders-api' }).click();
+    const logwin = page.locator('.logwin');
+    await logwin.locator('[data-logger="ROOT"]').waitFor({ timeout: 30000 });
+    check('Log-Level zeigen ROOT und die Gruppen', (await logwin.locator('[data-logger="sql"]').count()) === 1);
+    await logwin.getByLabel('Logger suchen').fill('com.example.orders');
+    const repoLevel = logwin.getByLabel('Level von com.example.orders.OrderRepository');
+    await repoLevel.selectOption('DEBUG');
+    const resetRepo = logwin.getByRole('button', { name: 'com.example.orders.OrderRepository zurücksetzen' });
+    check('Log-Level setzen über die Oberfläche', !!(await until(async () => (await resetRepo.count()) === 1, 15000)) && (await repoLevel.inputValue()) === 'DEBUG');
+    const ordersPod = (await page.locator('[data-pod^="orders-api-"]').first().getAttribute('data-pod'));
+    const debugLines = () => oc('logs', ordersPod, '-n', 'orders-dev', '--since=8s').includes('INSERT INTO orders');
+    check('Der Dienst schreibt danach DEBUG-Zeilen', !!(await until(debugLines, 10000, 1000)));
+    await shot('22-log-level');
+    await resetRepo.click();
+    check('Zurücksetzen über die Oberfläche', !!(await until(async () => (await resetRepo.count()) === 0, 15000)));
+    await page.keyboard.press('Escape');
+    check('Escape schließt die Log-Level', (await logwin.count()) === 0);
+
+    // --- Debuggen im Pod ---
+    await group('orders-api').hover();
+    await group('orders-api').getByRole('button', { name: 'Debuggen', exact: true }).click();
+    await group('orders-api').getByRole('button', { name: 'Mit Debugger neu starten?' }).click();
+    const debugBar = page.locator('[data-debug="orders-api"]');
+    const debugReady = await until(async () => {
+      const m = (await debugBar.innerText().catch(() => '')).match(/Debugger auf localhost:(\d+)/);
+      return m && (await jdwpHandshake(Number(m[1]))) ? Number(m[1]) : null;
+    }, 240000, 1500);
+    check('Debugger über die Oberfläche: Die IDE erreicht den Agenten', !!debugReady);
+    check('Die Debug-Zeile sagt, wie Breakpoints halten', (await debugBar.innerText()).includes('Suspend „Thread“'));
+    await shot('23-debugger');
+    await debugBar.getByRole('button', { name: 'Beenden' }).click();
+    const agentGone = await until(async () => (await debugBar.count()) === 0 && !oc('get', 'deploy/orders-api', '-n', 'orders-dev', '-o', 'jsonpath={.spec.template.spec.containers[0].env}').includes('jdwp'), 30000, 500);
+    check('Debugger beenden nimmt den Agenten heraus', !!agentGone);
+    oc('rollout', 'status', 'deploy/orders-api', '-n', 'orders-dev', '--timeout=300s');
+    await button('payments-dev').click();
+    await group('ledger-service').waitFor({ timeout: 15000 });
+
     // --- Einstellungen ---
     await button('Einstellungen').click();
     const switches = page.locator('.menu.floating .switch');
@@ -601,6 +692,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     await group('ledger-service').hover();
     const tools = group('ledger-service');
     check('Schreibschutz nimmt Skalieren und Neustart weg, Logs bleiben', (await tools.getByRole('button', { name: 'Einen Pod mehr' }).count()) === 0 && (await tools.getByRole('button', { name: /^Logs von/ }).count()) === 1);
+    check('Schreibschutz nimmt Debugger und Log-Level weg', (await tools.getByRole('button', { name: 'Debuggen' }).count()) === 0 && (await tools.getByRole('button', { name: /^Log-Level von/ }).count()) === 0);
     await page.locator('[data-pod="redis-0"]').click();
     await panel.locator('.cont').first().waitFor({ timeout: 10000 });
     check('Schreibschutz nimmt Shell und Löschen weg', (await panel.getByRole('button', { name: 'Shell', exact: true }).count()) === 0 && (await panel.getByRole('button', { name: 'Pod löschen' }).count()) === 0 && (await panel.getByRole('button', { name: 'Logs', exact: true }).count()) === 1);
@@ -717,6 +809,11 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     check('Ablauf ohne Abbruch', false, e.message.split('\n')[0]);
     await shot('99-abbruch').catch(() => {});
   } finally {
+    try {
+      brokenDemo(0);
+    } catch {
+      // Der Cluster ist dann ohnehin nicht erreichbar.
+    }
     blocker.close();
     await browser.close();
     // Erst höflich beenden, damit ocdeck seine port-forward-Prozesse mitnimmt.

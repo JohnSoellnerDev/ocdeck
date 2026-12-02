@@ -7,11 +7,14 @@ import type {
   CommandRecord,
   ConfigMapInfo,
   ContextInfo,
+  DebugSession,
+  Diagnosis,
   EventInfo,
   FileContent,
   ForwardStatus,
   Listing,
   LogLine,
+  LoggerInfo,
   LogMessage,
   NamespaceInfo,
   PodDetail,
@@ -139,7 +142,13 @@ export const api = {
     call<{ namespaces: NamespaceInfo[]; openshift: boolean }>('GET', '/namespaces' + scope(context)),
   pods: (context: string, namespace: string) => call<{ pods: PodInfo[] }>('GET', '/pods' + scope(context, namespace)),
   pod: (context: string, namespace: string, name: string) =>
-    call<{ pod: PodDetail; events: EventInfo[] }>('GET', '/pod' + query({ context, namespace, name })),
+    call<{ pod: PodDetail; events: EventInfo[]; diagnosis: Diagnosis | null }>('GET', '/pod' + query({ context, namespace, name })),
+  /** Die letzten Zeilen eines Containers; `previous`: der Lauf vor dem letzten Neustart. */
+  logTail: (context: string, namespace: string, name: string, container: string, previous: boolean) =>
+    call<{ lines: string[] }>(
+      'GET',
+      '/logs/tail' + query({ context, namespace, name, container, previous: String(previous), tail: '12' }),
+    ),
   deletePod: (context: string, namespace: string, name: string) =>
     call<{ ok: true }>('POST', '/pods/delete', { context, namespace, name }),
   services: (context: string, namespace: string) =>
@@ -148,6 +157,18 @@ export const api = {
     call<{ workloads: WorkloadInfo[] }>('GET', '/workloads' + scope(context, namespace)),
   restartWorkload: (w: WorkloadRef) => call<{ ok: true }>('POST', '/workloads/restart', w),
   scaleWorkload: (w: WorkloadRef, replicas: number) => call<{ ok: true }>('POST', '/workloads/scale', { ...w, replicas }),
+  debugSessions: () => call<{ sessions: DebugSession[] }>('GET', '/debug'),
+  /** Schaltet den Debug-Agenten ein (die Pods starten neu) und öffnet den Forward. */
+  startDebug: (w: WorkloadRef) => call<DebugSession>('POST', '/debug/start', w),
+  connectDebug: (w: WorkloadRef) => call<DebugSession>('POST', '/debug/connect', w),
+  /** Schließt nur den Forward; der Agent bleibt im Workload. */
+  disconnectDebug: (w: WorkloadRef) => call<{ ok: true }>('POST', '/debug/disconnect', w),
+  stopDebug: (w: WorkloadRef) => call<{ ok: true }>('POST', '/debug/stop', w),
+  loggers: (w: WorkloadRef) =>
+    call<{ pods: number; levels: string[]; loggers: LoggerInfo[] }>('GET', '/loggers' + query(w)),
+  /** `level: null` setzt den Logger zurück. */
+  setLogger: (w: WorkloadRef, logger: string, level: string | null) =>
+    call<{ pods: number; failed: { pod: string; message: string }[] }>('POST', '/loggers', { ...w, logger, level }),
   configmaps: (context: string, namespace: string) =>
     call<{ configmaps: ConfigMapInfo[] }>('GET', '/configmaps' + scope(context, namespace)),
   secrets: (context: string, namespace: string) =>

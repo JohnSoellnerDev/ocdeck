@@ -1,15 +1,19 @@
 <script lang="ts">
-  // Details zu einem Pod: Container mit Zustand und dem Ende des vorherigen Laufs, darunter die Ereignisse.
+  // Details zu einem Pod: oben die wahrscheinliche Ursache, wenn er nicht läuft, darunter die Container mit
+  // Zustand und dem Ende des vorherigen Laufs, zuletzt die Ereignisse.
   import { untrack } from 'svelte';
   import { api } from './api';
   import Icon from './Icon.svelte';
   import { age, attempt, describe, imageTag, isProtected, notify, showLogs, ui } from './state.svelte';
-  import type { EventInfo, PodDetail } from './types';
+  import type { Diagnosis, EventInfo, PodDetail } from './types';
 
   let { context, namespace, name, reload }: { context: string; namespace: string; name: string; reload: () => void } = $props();
 
   let detail = $state<PodDetail | null>(null);
   let events = $state<EventInfo[]>([]);
+  let diagnosis = $state<Diagnosis | null>(null);
+  /** Letzte Log-Zeilen des Containers, den die Diagnose nennt. */
+  let tail = $state<string[]>([]);
   let problem = $state<string | null>(null);
   let confirmDelete = $state(false);
   let now = $state(Date.now());
@@ -20,20 +24,43 @@
   $effect(() => {
     const pod = name;
     let current = true;
+    // Die Zeilen eines beendeten Laufs ändern sich nicht mehr; sie kommen nur neu, wenn sich der Lauf ändert.
+    let tailFor = '';
     untrack(() => {
       detail = null;
       events = [];
+      diagnosis = null;
+      tail = [];
       problem = null;
       confirmDelete = false;
     });
+    const loadTail = async (want: NonNullable<Diagnosis['logs']>, key: string) => {
+      try {
+        const r = await api.logTail(context, namespace, pod, want.container, want.previous);
+        if (current && tailFor === key) tail = r.lines;
+      } catch {
+        // Ohne Zeilen bleibt die Ursache stehen; die Logs gibt es weiter über den Knopf.
+      }
+    };
     const load = async () => {
       try {
         const r = await api.pod(context, namespace, pod);
         if (!current) return;
         detail = r.pod;
         events = r.events;
+        diagnosis = r.diagnosis;
         problem = null;
         now = Date.now();
+        const want = r.diagnosis?.logs ?? null;
+        const key = want ? `${want.container}|${want.previous}|${r.pod.restarts}` : '';
+        if (key !== tailFor) {
+          tailFor = key;
+          tail = [];
+          if (want) void loadTail(want, key);
+        } else if (want && !want.previous) {
+          // Der Container läuft noch und schreibt weiter.
+          void loadTail(want, key);
+        }
       } catch (e) {
         if (!current) return;
         const p = describe(e);
@@ -80,6 +107,17 @@
     <div class="sub">
       <span class={tone}>{detail.status}</span> · {detail.ready} bereit · {age(detail.created, now)} alt
     </div>
+    {#if diagnosis}
+      <div class="why {tone}" data-why>
+        <div class="cause">{diagnosis.cause}</div>
+        {#if diagnosis.hint}<div class="mut">{diagnosis.hint}</div>{/if}
+        {#if diagnosis.detail}<pre class="code">{diagnosis.detail}</pre>{/if}
+        {#if tail.length > 0}
+          <div class="faint">Letzte Log-Zeilen</div>
+          <pre class="code">{tail.join('\n')}</pre>
+        {/if}
+      </div>
+    {/if}
     <div class="row actions">
       <button class="btn sm" onclick={() => showLogs(name)}>Logs</button>
       {#if detail.restarts > 0}

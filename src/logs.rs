@@ -138,6 +138,28 @@ pub async fn previous(oc: &Oc, context: &str, namespace: &str, pod: &str, tail: 
     Ok(text.lines().filter(|l| !l.is_empty()).map(|l| parse_line(l, pod)).collect())
 }
 
+/// Die letzten Zeilen eines Containers, ohne Zeitstempel. `previous`: der Lauf vor dem letzten Neustart.
+pub async fn tail(
+    oc: &Oc,
+    context: &str,
+    namespace: &str,
+    pod: &str,
+    container: &str,
+    previous: bool,
+    lines: u32,
+) -> Result<Vec<String>, OcError> {
+    let (ns, container, lines, target) =
+        (format!("--namespace={namespace}"), format!("--container={container}"), format!("--tail={lines}"), format!("pod/{pod}"));
+    let mut args = vec!["logs", &ns, &container, &lines];
+    if previous {
+        args.push("--previous");
+    }
+    args.push(&target);
+    let text = oc.run(Some(context), &args).await?;
+    // Hat der Cluster den Lauf schon weggeräumt, kommt statt Zeilen nur diese Meldung.
+    Ok(text.lines().filter(|l| !l.starts_with("unable to retrieve container logs")).map(str::to_string).collect())
+}
+
 /// Kam statt Logs nur die Meldung, dass es den vorherigen Container nicht mehr gibt?
 fn previous_is_gone(lines: &[LogLine]) -> bool {
     !lines.is_empty() && lines.iter().all(|l| l.text.starts_with("unable to retrieve container logs"))
