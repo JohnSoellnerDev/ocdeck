@@ -2,6 +2,8 @@
 name = "ocdeck"
 version = "0.5.0"
 edition = "2021"
+authors = ["John Söllner"]
+license = "MIT"
 description = "Lokale Oberfläche für oc: Namespaces, Pods und gespeicherte Port-Forward-Profile"
 publish = false
 

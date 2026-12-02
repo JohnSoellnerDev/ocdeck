@@ -124,6 +124,7 @@
       >
         <Icon name="layers" />Cluster
       </button>
+      <p class="credit" title="Veröffentlicht unter der MIT-Lizenz">ocdeck {ui.version} · © 2026 John Söllner</p>
     </aside>
 
     <section class="main">

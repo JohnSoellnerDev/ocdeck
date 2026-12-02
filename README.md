@@ -390,4 +390,4 @@ Lauf ab, bevor etwas veröffentlicht wird.
 
 ## Lizenz
 
-MIT, siehe [LICENSE](LICENSE).
+© 2026 John Söllner. ocdeck steht unter der MIT-Lizenz, siehe [LICENSE](LICENSE).

@@ -44,6 +44,8 @@ const MAX_COMMANDS = 200;
 export const ui = $state({
   tokenMissing: false,
   loaded: false,
+  /** Version des laufenden ocdeck, für die Zeile unten in der Seitenleiste. */
+  version: '',
   fatal: null as string | null,
   connected: true,
   contexts: [] as ContextInfo[],
@@ -212,13 +214,15 @@ export async function start() {
     return;
   }
   try {
-    const [contexts, profiles, forwards, commands, settings] = await Promise.all([
+    const [contexts, profiles, forwards, commands, settings, session] = await Promise.all([
       api.contexts(),
       api.profiles(),
       api.forwards(),
       api.commands(),
       api.settings(),
+      api.session(),
     ]);
+    ui.version = session.version;
     ui.settings = settings;
     ui.contexts = contexts.contexts;
     ui.profiles = profiles.profiles;

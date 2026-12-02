@@ -158,6 +158,8 @@ const portForwardProcesses = () => {
     check('Anmeldung wird erkannt', (await page.locator('.ctx').getAttribute('title')).includes('kubernetes-admin'));
     check('Token steht nicht mehr in der Adresszeile', !page.url().includes(TOKEN));
     await page.getByText('Noch kein Profil').waitFor();
+    const credit = (await page.locator('.side .credit').textContent()).trim();
+    check('Seitenleiste nennt Version und Urheber', /^ocdeck \d+\.\d+\.\d+ · © 2026 John Söllner$/.test(credit), credit);
     await shot('01-leer');
 
     // --- Cluster durchsuchen ---
