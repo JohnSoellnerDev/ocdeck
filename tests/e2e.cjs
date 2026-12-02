@@ -77,21 +77,34 @@ const countProc = (pattern) => {
     return 0;
   }
 };
-const portForwardProcesses = () => {
-  try {
-    return execFileSync('pgrep', ['-fc', '/[o]c --context=[^ ]+ port-forward '], { encoding: 'utf8' }).trim();
-  } catch {
-    return '0';
-  }
+// Laufende `oc port-forward`-Prozesse mit Sitzung und Elternprozess. Ein anderes ocdeck auf diesem
+// Rechner (etwa eine Sandbox) hat eigene Forwards; seine Kinder liegen in seiner eigenen Sitzung.
+const portForwardList = () => {
+  const rows = execFileSync('ps', ['-eo', 'pid=,ppid=,sid=,args='], { encoding: 'utf8' })
+    .split('\n')
+    .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/))
+    .filter(Boolean)
+    .map(([, pid, ppid, sid, args]) => ({ pid, ppid, sid, args }));
+  const argsOf = new Map(rows.map((r) => [r.pid, r.args]));
+  return rows
+    .filter((r) => /^\S*\/oc --context=\S+ port-forward /.test(r.args))
+    .map((r) => ({ ...r, parent: argsOf.get(r.ppid) ?? '' }));
 };
+const ownSession = execFileSync('ps', ['-o', 'sid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim();
+const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid === ownSession).length);
 
 (async () => {
   fs.mkdirSync(SHOTS, { recursive: true });
-  // Reste eines abgebrochenen Laufs würden die Testports belegen.
-  try {
-    execFileSync('pkill', ['-f', '[o]c .*port-forward --namespace=payments-']);
-  } catch {
-    // Nichts zu beenden.
+  // Reste eines abgebrochenen Laufs würden die Testports belegen. Nur verwaiste Forwards beenden,
+  // nicht die eines anderen laufenden ocdeck.
+  for (const r of portForwardList()) {
+    if (r.args.includes('port-forward --namespace=payments-') && !/ocdeck/.test(r.parent)) {
+      try {
+        process.kill(Number(r.pid));
+      } catch {
+        // Schon beendet.
+      }
+    }
   }
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocdeck-e2e-'));
   const server = spawn(BIN, ['--no-open', '--port', String(PORT), '--oc', OC, '--config-dir', configDir], {
@@ -556,6 +569,26 @@ const portForwardProcesses = () => {
     await page.keyboard.press('Escape');
     check('Escape schließt die Dateien', !!(await until(async () => (await fwin.count()) === 0, 3000)));
     await button('Details schließen').click();
+
+    // --- Einstellungen ---
+    await button('Einstellungen').click();
+    const switches = page.locator('.menu.floating .switch');
+    await switches.first().hover();
+    const shapes = await switches.evaluateAll((list) =>
+      list.map((s) => {
+        const r = s.getBoundingClientRect();
+        const css = getComputedStyle(s);
+        const on = s.getAttribute('aria-checked') === 'true';
+        return { w: r.width, h: r.height, round: parseFloat(css.borderRadius) >= r.height / 2, filled: css.backgroundColor !== 'rgba(0, 0, 0, 0)', on, bg: css.backgroundColor };
+      }),
+    );
+    check(
+      'Schalter im Einstellungsmenü sind flache Pillen, auch beim Überfahren',
+      shapes.length === 3 && shapes.every((s) => s.w === 30 && s.h === 18 && s.round && s.filled) && shapes[0].bg === shapes.find((s, i) => i > 0 && s.on === shapes[0].on)?.bg,
+      JSON.stringify(shapes),
+    );
+    await shot('18-einstellungen');
+    await page.keyboard.press('Escape');
 
     // --- Schreibschutz ---
     const protect = async () => {

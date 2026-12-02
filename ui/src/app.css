@@ -535,7 +535,8 @@ input[type='number']::-webkit-outer-spin-button {
   background: var(--bg);
   box-shadow: var(--shadow);
 }
-.menu button {
+/* Schalter im Menü behalten ihre eigene Form. */
+.menu button:not(.switch) {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -546,7 +547,7 @@ input[type='number']::-webkit-outer-spin-button {
   background: none;
   text-align: left;
 }
-.menu button:hover {
+.menu button:not(.switch):hover {
   background: var(--hover);
 }
 .menu svg {
