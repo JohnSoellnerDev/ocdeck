@@ -1,5 +1,6 @@
 <script lang="ts">
   // Ein Profil: seine Forwards mit Schalter und Zustand, darunter der Block für die application.properties.
+  import { inApp } from './api';
   import Icon from './Icon.svelte';
   import {
     STATE_LABEL,
@@ -19,6 +20,8 @@
     toggleProfile,
     ui,
     openExternal,
+    saveProfileFile,
+    shareProfile,
     writeProperties,
   } from './state.svelte';
   import type { Profile } from './types';
@@ -77,6 +80,23 @@
         <div class="menu" role="menu">
           <button role="menuitem" onclick={() => editProfile(profile)}><Icon name="pencil" />Bearbeiten</button>
           <button role="menuitem" onclick={() => duplicateProfile(profile)}><Icon name="copy" />Duplizieren</button>
+          <button
+            role="menuitem"
+            title="Kopiert eine Zeile für den Chat; der Empfänger importiert sie über die Seitenleiste."
+            onclick={() => {
+              closeMenu();
+              void attempt(() => shareProfile(profile));
+            }}><Icon name="share" />Teilen</button
+          >
+          {#if !inApp}
+            <button
+              role="menuitem"
+              onclick={() => {
+                closeMenu();
+                void attempt(async () => saveProfileFile(profile));
+              }}><Icon name="down" />Als Datei speichern</button
+            >
+          {/if}
           {#if confirmDelete}
             <button role="menuitem" class="danger" disabled={busy} onclick={() => run(() => deleteProfile(profile.id))}>
               <Icon name="trash" />Wirklich löschen?

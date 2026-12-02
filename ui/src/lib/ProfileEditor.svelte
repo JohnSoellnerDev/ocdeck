@@ -5,7 +5,17 @@
   import { onMount, untrack } from 'svelte';
   import { api } from './api';
   import Icon from './Icon.svelte';
-  import { addDraftForward, describe, saveDraft, suggestLocalPort, ui, type Draft, type DraftForward } from './state.svelte';
+  import {
+    addDraftForward,
+    attempt,
+    describe,
+    rematchDraft,
+    saveDraft,
+    suggestLocalPort,
+    ui,
+    type Draft,
+    type DraftForward,
+  } from './state.svelte';
   import type { NamespaceInfo, ServiceInfo, WorkloadInfo } from './types';
 
   // Der Editor wird nur gezeigt, solange es einen Entwurf gibt. Der leere Ersatz fängt den
@@ -133,6 +143,22 @@
   </header>
 
   {#if problem}<div class="banner err">{problem}</div>{/if}
+  {#if draft.origin}
+    {#if draft.origin.matched}
+      <div class="banner">
+        Importiert. Prüfe Cluster, Namespace und Forwards, dann speichern. Eine Properties-Datei trägst du selbst ein.
+      </div>
+    {:else}
+      <div class="banner warn">
+        Für den Cluster <code>{draft.origin.server || draft.origin.cluster}</code> hast du noch keinen Kontext. Melde dich
+        zuerst an und such dann erneut:
+        <div class="cmdline">
+          <code>oc login {draft.origin.server}</code>
+          <button type="button" class="btn sm" onclick={() => void attempt(rematchDraft)}>Erneut suchen</button>
+        </div>
+      </div>
+    {/if}
+  {/if}
 
   <div class="pair">
     <label class="field">

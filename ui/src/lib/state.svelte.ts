@@ -1,6 +1,7 @@
 // Gemeinsamer Zustand der Oberfläche und die Aktionen darauf.
 
 import { api, ApiError, inApp, initToken, subscribe } from './api';
+import { fileName, matchContext, shareable, toFile, toLine, type SharedProfile } from './share';
 import type {
   CommandRecord,
   ContextInfo,
@@ -32,6 +33,8 @@ export type Draft = {
   namespace: string;
   forwards: DraftForward[];
   properties_file: string;
+  /** Gesetzt bei einem importierten Profil: woher es kommt und ob ein eigener Kontext dazu passt. */
+  origin?: { server: string; cluster: string; matched: boolean };
 };
 
 export type ExplorerTab = 'pods' | 'services' | 'routes' | 'config' | 'logs' | 'compare';
@@ -63,6 +66,8 @@ export const ui = $state({
   namespace: null as string | null,
   namespaceFor: '',
   palette: false,
+  /** Der Dialog zum Importieren eines geteilten Profils ist offen. */
+  importing: false,
   toast: null as { text: string; tone: 'ok' | 'err' } | null,
   settings: { protected_contexts: [], favorites: [], notifications: true, restore: true } as Settings,
   loggingIn: false,
@@ -157,10 +162,10 @@ export function notify(text: string, tone: 'ok' | 'err' = 'ok') {
   toastTimer = setTimeout(() => (ui.toast = null), tone === 'err' ? 6000 : 1600);
 }
 
-export async function copyText(text: string) {
+export async function copyText(text: string, done = 'Kopiert') {
   try {
     await navigator.clipboard.writeText(text);
-    notify('Kopiert');
+    notify(done);
   } catch {
     notify('Der Browser hat das Kopieren abgelehnt', 'err');
   }
@@ -450,6 +455,43 @@ export function duplicateProfile(profile: Profile) {
     // Zwei Profile sollen nicht in dieselbe Datei schreiben.
     properties_file: '',
   };
+}
+
+/** Kopiert ein Profil als eine Zeile, die sich in einen Chat einfügen lässt. */
+export function shareProfile(profile: Profile) {
+  return copyText(toLine(shareable(profile, ui.contexts)), 'Profil zum Teilen kopiert');
+}
+
+/** Speichert ein Profil als Datei, etwa zum Anhängen an eine Mail. */
+export function saveProfileFile(profile: Profile) {
+  const shared = shareable(profile, ui.contexts);
+  const url = URL.createObjectURL(new Blob([toFile(shared)], { type: 'application/json' }));
+  const link = Object.assign(document.createElement('a'), { href: url, download: fileName(shared) });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** Öffnet ein geteiltes Profil im Editor. Gespeichert wird es erst, wenn der Empfänger es bestätigt. */
+export function importShared(shared: SharedProfile) {
+  const match = matchContext(shared, ui.contexts, ui.context);
+  newDraft({
+    name: shared.name,
+    context: match?.name ?? '',
+    namespace: shared.namespace,
+    forwards: shared.forwards.map((f) => ({ ...f, id: null, external: !!f.host })),
+    properties_file: '',
+    origin: { server: shared.server, cluster: shared.cluster, matched: !!match },
+  });
+}
+
+/** Nach einem `oc login` die Kontexte neu lesen und für den importierten Entwurf erneut suchen. */
+export async function rematchDraft() {
+  ui.contexts = (await api.contexts()).contexts;
+  const d = ui.draft;
+  if (!d?.origin) return;
+  const match = matchContext({ ...d.origin, namespace: d.namespace }, ui.contexts, ui.context);
+  if (match) d.context = match.name;
+  d.origin.matched = !!match;
 }
 
 export function addDraftForward(external = false) {
