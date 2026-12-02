@@ -7,6 +7,7 @@
   import ProfileEditor from './lib/ProfileEditor.svelte';
   import SettingsMenu from './lib/SettingsMenu.svelte';
   import Files from './lib/Files.svelte';
+  import ImportProfile from './lib/ImportProfile.svelte';
   import Terminal from './lib/Terminal.svelte';
   import Workspace from './lib/Workspace.svelte';
   import {
@@ -96,6 +97,9 @@
       <div class="label">
         Profile
         <span class="sp"></span>
+        <button class="icon" aria-label="Profil importieren" title="Profil importieren" onclick={() => (ui.importing = true)}>
+          <Icon name="import" />
+        </button>
         <button class="icon" aria-label="Neues Profil" title="Neues Profil" onclick={() => newDraft()}>
           <Icon name="plus" />
         </button>
@@ -144,6 +148,7 @@
           <h1>Noch kein Profil</h1>
           <div class="row">
             <button class="btn pri" onclick={() => newDraft()}>Profil anlegen</button>
+            <button class="btn" onclick={() => (ui.importing = true)}>Profil importieren</button>
             <button class="btn" onclick={() => (ui.view = 'explorer')}>Cluster durchsuchen</button>
           </div>
         </div>
@@ -156,6 +161,7 @@
   {#if ui.palette}<Palette />{/if}
   {#if ui.shell}<Terminal />{/if}
   {#if ui.files}<Files />{/if}
+  {#if ui.importing}<ImportProfile />{/if}
 {/if}
 
 {#if ui.toast}

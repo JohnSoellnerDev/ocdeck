@@ -21,6 +21,7 @@ zeigt jeden Befehl, den es ausführt. Es läuft nur auf deinem Rechner.
 - Ist ein lokaler Port belegt, nennt ocdeck das Programm, das ihn hält.
 - Zu jedem Profil ein Block für die `application.properties`, auf Wunsch direkt in eine Datei geschrieben.
 - Beim Start laufen die Forwards wieder, die zuletzt an waren (abschaltbar).
+- Profile lassen sich einzeln mit Kollegen teilen, als Zeile für den Chat oder als Datei.
 
 **Cluster**
 
@@ -47,6 +48,22 @@ zeigt jeden Befehl, den es ausführt. Es läuft nur auf deinem Rechner.
 
 Du brauchst `oc` im PATH und eine Anmeldung an deinem Cluster (`oc login`). Ein gewöhnliches
 Kubernetes geht auch, solange `oc` mit ihm spricht.
+
+### Mit cargo (empfohlen)
+
+cargo baut ocdeck auf deinem Rechner aus dem Quelltext. Das klappt auch auf Rechnern, die
+heruntergeladene Programme ohne Signatur blockieren, wie es auf Firmenrechnern oft der Fall ist.
+Du brauchst dafür Rust (über [rustup](https://rustup.rs)), unter Windows zusätzlich die
+[Visual Studio Build Tools](https://visualstudio.microsoft.com/de/visual-cpp-build-tools/) mit
+„Desktopentwicklung mit C++“. Node.js brauchst du nicht.
+
+```sh
+cargo install --git https://github.com/JohnSoellnerDev/ocdeck --locked ocdeck
+```
+
+ocdeck landet in `~/.cargo/bin` (unter Windows `%USERPROFILE%\.cargo\bin`); rustup hat diesen
+Ordner schon in den PATH aufgenommen. Für eine bestimmte Version hängst du zum Beispiel
+`--tag v0.5.1` an. Zum Aktualisieren führst du denselben Befehl noch einmal aus.
 
 ### Fertiges Programm
 
@@ -78,7 +95,7 @@ xattr -d com.apple.quarantine ~/.local/bin/ocdeck
 
 Auf Windows packst du `ocdeck.exe` aus der ZIP-Datei in einen Ordner im PATH. Weil das
 Programm nicht signiert ist, warnt Windows beim ersten Start („Weitere Informationen“, dann
-„Trotzdem ausführen“). ocdeck braucht Windows 10 ab Version 1809 und `oc.exe` im PATH
+„Trotzdem ausführen“). Lässt dein Rechner das nicht zu, installiere ocdeck mit cargo (siehe oben). ocdeck braucht Windows 10 ab Version 1809 und `oc.exe` im PATH
 (oder `--oc C:\Pfad\zu\oc.exe`).
 
 Die Linux-Programme sind auf Ubuntu 22.04 gebaut und laufen auf aktuellen Distributionen.
@@ -91,7 +108,7 @@ Neben den Archiven liegt `SHA256SUMS.txt` mit den Prüfsummen, falls du die Date
 Mit Rust (über [rustup](https://rustup.rs)):
 
 ```sh
-git clone <adresse dieses repositorys>
+git clone https://github.com/JohnSoellnerDev/ocdeck.git
 cd ocdeck
 cargo build --release
 ./target/release/ocdeck
@@ -195,6 +212,27 @@ Im Menü mit den Reglern (oben links) schaltest du für den gewählten Cluster d
 Schreibschutz ein. Dann gibt es dort kein Löschen, Skalieren, Neustarten, kein Terminal und
 keine Änderungen an Dateien. Ansehen, Logs lesen, Dateien herunterladen und Port-Forwards
 gehen weiter.
+
+### 8. Ein Profil mit Kollegen teilen
+
+Im Menü eines Profils (die drei Punkte oben rechts) kopiert „Teilen“ eine Zeile, die mit
+`ocdeck-profil:` beginnt. Die schickst du im Chat weiter. „Als Datei speichern“ legt dasselbe
+als Datei ab, etwa für eine Mail.
+
+Wer das Profil bekommt, klickt in der Seitenleiste neben „Profile“ auf „Profil importieren“ und
+fügt die Zeile ein oder wählt die Datei. ocdeck öffnet das Profil im Editor. Gespeichert wird
+es erst, wenn er auf „Speichern“ klickt.
+
+Im geteilten Profil stehen der Name, der Namespace, die Forwards mit ihren Property-Zeilen und
+die Adresse des Clusters. Nicht darin stehen:
+
+- **dein Kontextname**, denn darin steht dein Benutzer. ocdeck nimmt beim Empfänger den
+  Kontext, der zur selben Cluster-Adresse gehört. Gibt es keinen, nennt ocdeck die Adresse für
+  `oc login`.
+- **die Properties-Datei**. Das ist ein Pfad auf deinem Rechner; der Empfänger trägt seinen
+  eigenen ein.
+- **Werte aus Secrets**. Platzhalter wie `{secret:name/schlüssel}` bleiben Platzhalter. ocdeck
+  liest die Werte erst beim Empfänger aus dem Cluster, mit dessen Rechten.
 
 ## Befehlszeile
 

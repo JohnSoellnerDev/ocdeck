@@ -42,6 +42,7 @@
       });
     }
     all.push({ key: 'new', label: 'Neues Profil', hint: 'Aktion', run: () => newDraft() });
+    all.push({ key: 'import', label: 'Profil importieren', hint: 'Aktion', run: () => (ui.importing = true) });
     for (const n of namespaces) all.push({ key: `ns:${n}`, label: n, hint: 'Namespace', run: () => openNamespace(n) });
     for (const c of ui.contexts) {
       if (c.name !== ui.context) {

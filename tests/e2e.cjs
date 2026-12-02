@@ -638,6 +638,69 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     check('Verlauf listet die ausgeführten Befehle', rows > 5, `${rows} Einträge`);
     await shot('09-verlauf');
 
+    // --- Profil teilen und importieren ---
+    const decodeLine = (line) => JSON.parse(Buffer.from(line.replace(/^.*?ocdeck-profil:/s, '').trim(), 'base64url').toString('utf8'));
+    const toLine = (data) => 'ocdeck-profil:' + Buffer.from(JSON.stringify(data)).toString('base64url');
+    const profileForm = page.locator('form.page');
+    const profileNav = page.locator('.side .nav[data-profile]');
+    await profileNav.first().click();
+    await page.getByRole('heading', { name: 'SIT payments' }).waitFor({ timeout: 5000 });
+    await menu('Teilen');
+    await page.locator('.toast', { hasText: 'Profil zum Teilen kopiert' }).waitFor({ timeout: 3000 });
+    const line = await clipboard();
+    const sharedData = decodeLine(line);
+    const kindServer = (await fetch(`http://127.0.0.1:${PORT}/api/contexts`, { headers: { 'x-ocdeck-token': TOKEN } }).then((r) => r.json())).contexts.find((c) => c.name === 'kind-ocdeck-dev')?.server;
+    check('Teilen kopiert eine einzige Zeile', /^ocdeck-profil:[A-Za-z0-9_-]+$/.test(line), line.slice(0, 40));
+    check(
+      'Geteilt werden Cluster-Adresse, Namespace und Forwards',
+      sharedData.server === kindServer && sharedData.namespace === 'payments-dev' && sharedData.forwards.length === 2,
+      JSON.stringify(sharedData).slice(0, 120),
+    );
+    check(
+      'Nicht geteilt: Kontext, Properties-Datei, Kennungen und Secret-Werte',
+      !('context' in sharedData) && !('properties_file' in sharedData) && !line.includes('uebungs-passwort') && !JSON.stringify(sharedData).includes('uebungs-passwort') && sharedData.forwards.every((f) => !('id' in f)) && sharedData.forwards[1].property.includes('{secret:postgres-credentials/password}'),
+    );
+    const [profileDownload] = await Promise.all([page.waitForEvent('download'), menu('Als Datei speichern')]);
+    const fileData = JSON.parse(fs.readFileSync(await profileDownload.path(), 'utf8'));
+    check('Als Datei speichern liefert dasselbe Profil', profileDownload.suggestedFilename() === 'sit-payments.ocdeck.json' && JSON.stringify(fileData) === JSON.stringify(sharedData), profileDownload.suggestedFilename());
+
+    await button('Profil importieren').click();
+    const importWin = page.getByRole('dialog', { name: 'Profil importieren' });
+    await importWin.getByLabel('Geteiltes Profil').fill('Hallo, hier ist nichts zum Importieren');
+    await importWin.getByRole('button', { name: 'Weiter' }).click();
+    check('Import erklärt, wenn der Text kein Profil ist', (await importWin.locator('.banner.err').innerText()).includes('kein geteiltes ocdeck-Profil'));
+    await importWin.getByLabel('Geteiltes Profil').fill(`Schau mal, mein Profil:\n${line}\nGruß`);
+    await importWin.getByRole('button', { name: 'Weiter' }).click();
+    await profileForm.waitFor({ timeout: 3000 });
+    check(
+      'Import öffnet den Editor mit dem passenden eigenen Kontext',
+      (await field(profileForm, 'Name').inputValue()) === 'SIT payments' && (await profileForm.locator('select').first().inputValue()) === 'kind-ocdeck-dev' && (await field(profileForm, 'Namespace').inputValue()) === 'payments-dev' && (await profileForm.locator('.fwedit').count()) === 2,
+    );
+    check('Import übernimmt keine Properties-Datei', (await page.getByLabel('Properties-Datei').inputValue()) === '' && (await profileForm.locator('.banner', { hasText: 'Importiert' }).count()) === 1);
+    await shot('19-import');
+    await field(profileForm, 'Name').fill('SIT payments (Kollege)');
+    await button('Speichern').click();
+    await until(async () => (await profileNav.count()) === 2, 5000);
+    const afterImport = JSON.parse(fs.readFileSync(path.join(configDir, 'profiles.json'), 'utf8')).profiles;
+    const imported = afterImport.find((p) => p.name === 'SIT payments (Kollege)');
+    check(
+      'Gespeichert ist ein neues Profil mit eigenem Kontext und neuen Kennungen',
+      afterImport.length === 2 && imported?.context === 'kind-ocdeck-dev' && imported.properties_file === '' && imported.forwards.length === 2 && imported.forwards.every((f) => !afterImport[0].forwards.some((o) => o.id === f.id)),
+    );
+
+    await button('Profil importieren').click();
+    await importWin.getByLabel('Geteiltes Profil').fill(toLine({ ...sharedData, server: 'https://api.anderer-cluster.example:6443', cluster: 'anderer' }));
+    await importWin.getByRole('button', { name: 'Weiter' }).click();
+    await profileForm.locator('.banner.warn', { hasText: 'noch keinen Kontext' }).waitFor({ timeout: 3000 });
+    check('Fremder Cluster: Import sagt, dass erst oc login nötig ist', (await profileForm.locator('select').first().inputValue()) === '' && (await profileForm.locator('.banner.warn code').last().innerText()) === 'oc login https://api.anderer-cluster.example:6443');
+    await button('Abbrechen').click();
+
+    await page.getByRole('heading', { name: 'SIT payments (Kollege)' }).waitFor({ timeout: 5000 });
+    await button('Mehr').click();
+    await page.getByRole('menuitem', { name: 'Löschen', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Wirklich löschen?' }).click();
+    await until(async () => (await profileNav.count()) === 1, 5000);
+
     // --- Neustart des Programms: Profile bleiben, Forwards nicht ---
     // SIGHUP: so endet ocdeck, wenn das Terminalfenster geschlossen wird.
     server.kill('SIGHUP');
