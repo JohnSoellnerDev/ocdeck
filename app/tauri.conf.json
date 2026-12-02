@@ -14,6 +14,8 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "John Söllner",
+    "copyright": "© 2026 John Söllner",
     "targets": ["app"],
     "icon": ["icons/icon.png"],
     "macOS": {

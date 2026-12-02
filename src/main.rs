@@ -11,7 +11,11 @@ use ocdeck::runtime::{self, Runtime};
 use serde_json::Value;
 
 #[derive(Parser)]
-#[command(version, about = "Lokale Oberfläche für oc: Namespaces, Pods und Port-Forward-Profile")]
+#[command(
+    version,
+    about = "Lokale Oberfläche für oc: Namespaces, Pods und Port-Forward-Profile",
+    after_help = "© 2026 John Söllner · MIT-Lizenz"
+)]
 struct Cli {
     /// Port der lokalen Oberfläche (0 wählt einen freien).
     #[arg(long, global = true, env = "OCDECK_PORT", default_value_t = 4780)]

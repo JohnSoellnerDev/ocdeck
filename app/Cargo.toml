@@ -2,6 +2,8 @@
 name = "ocdeck-app"
 version = "0.5.0"
 edition = "2021"
+authors = ["John Söllner"]
+license = "MIT"
 description = "ocdeck als eigenes Fenster mit Icon in der Menüleiste"
 publish = false
 

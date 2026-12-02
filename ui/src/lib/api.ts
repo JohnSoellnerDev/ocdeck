@@ -156,6 +156,7 @@ export const api = {
     call<SecretValue>('GET', '/secret' + query({ context, namespace, name, key })),
   previousLogs: (context: string, namespace: string, name: string) =>
     call<{ lines: LogLine[] }>('GET', '/logs/previous' + query({ context, namespace, name })),
+  session: () => call<{ version: string }>('GET', '/session'),
   settings: () => call<Settings>('GET', '/settings'),
   saveSettings: (patch: Partial<Settings>) => call<Settings>('PUT', '/settings', patch),
   profiles: () => call<{ profiles: Profile[] }>('GET', '/profiles'),
