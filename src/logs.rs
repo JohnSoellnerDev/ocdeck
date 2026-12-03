@@ -1,6 +1,9 @@
 //! Live-Logs: je Pod ein `oc logs --follow`, zusammengeführt zu einem Strom.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use serde::Serialize;
 use tokio::{
@@ -12,6 +15,10 @@ use crate::oc::{tidy_stderr, Oc, OcError};
 
 /// Mehr gleichzeitige Log-Ströme lohnen nicht und kosten nur Prozesse.
 pub const MAX_PODS: usize = 12;
+/// Startet der Container eines Pods noch, wird so oft nachgesehen, bis er läuft …
+const START_POLL: Duration = Duration::from_secs(2);
+/// … höchstens so lange.
+const START_WAIT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LogLine {
@@ -73,51 +80,83 @@ fn log_args(context: &str, namespace: &str, pod: &str, window: Window, extra: &[
 }
 
 /// Startet das Mitlesen. Der Strom endet, sobald der Empfänger fallen gelassen wird;
-/// die `oc`-Prozesse werden dann beendet.
+/// die `oc`-Prozesse werden dann beendet. Startet ein Container erst noch, wartet das Mitlesen auf
+/// ihn: So erscheint ein neuer Pod von der ersten Zeile an.
 pub fn follow(oc: Arc<Oc>, context: String, namespace: String, pods: Vec<String>, window: Window) -> mpsc::Receiver<LogMessage> {
     let (tx, rx) = mpsc::channel(1024);
     for pod in pods.into_iter().take(MAX_PODS) {
         let (oc, tx) = (oc.clone(), tx.clone());
         let args = log_args(&context, &namespace, &pod, window, &["--follow"]);
         tokio::spawn(async move {
-            let log_id = oc.log_start(&args);
-            let started = Instant::now();
-            let mut child = match oc.command(&args).spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    oc.log_finish(log_id, None, started.elapsed(), Some(e.to_string()));
-                    let _ = tx.send(LogMessage::End { pod, error: Some(e.to_string()) }).await;
-                    return;
-                }
-            };
-            let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
-            let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
-            let mut err_open = true;
-            let mut error: Option<String> = None;
+            let waiting_since = Instant::now();
             loop {
-                tokio::select! {
-                    _ = tx.closed() => break,
-                    line = out.next_line() => match line {
-                        Ok(Some(l)) => {
-                            if tx.send(LogMessage::Line(parse_line(&l, &pod))).await.is_err() {
-                                break;
-                            }
-                        }
-                        _ => break,
-                    },
-                    line = err.next_line(), if err_open => match line {
-                        Ok(Some(l)) if !l.trim().is_empty() => error = Some(tidy_stderr(&l)),
-                        Ok(Some(_)) => {}
-                        _ => err_open = false,
-                    },
+                let (error, got_lines) = follow_once(&oc, &args, &pod, &tx).await;
+                let starting = !got_lines && error.as_deref().is_some_and(is_still_starting);
+                if starting && !tx.is_closed() && waiting_since.elapsed() < START_WAIT {
+                    tokio::select! {
+                        _ = tokio::time::sleep(START_POLL) => continue,
+                        _ = tx.closed() => return,
+                    }
                 }
+                let _ = tx.send(LogMessage::End { pod, error }).await;
+                return;
             }
-            let _ = child.kill().await;
-            oc.log_finish(log_id, None, started.elapsed(), error.clone());
-            let _ = tx.send(LogMessage::End { pod, error }).await;
         });
     }
     rx
+}
+
+/// Ein `oc logs --follow`, bis es endet oder niemand mehr zuhört. Liefert den Fehler und ob
+/// Zeilen kamen.
+async fn follow_once(oc: &Oc, args: &[String], pod: &str, tx: &mpsc::Sender<LogMessage>) -> (Option<String>, bool) {
+    let log_id = oc.log_start(args);
+    let started = Instant::now();
+    let mut child = match oc.command(args).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            oc.log_finish(log_id, None, started.elapsed(), Some(e.to_string()));
+            return (Some(e.to_string()), false);
+        }
+    };
+    let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
+    let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
+    let (mut err_open, mut got_lines) = (true, false);
+    let mut error: Option<String> = None;
+    loop {
+        tokio::select! {
+            _ = tx.closed() => break,
+            line = out.next_line() => match line {
+                Ok(Some(l)) => {
+                    got_lines = true;
+                    if tx.send(LogMessage::Line(parse_line(&l, pod))).await.is_err() {
+                        break;
+                    }
+                }
+                _ => break,
+            },
+            line = err.next_line(), if err_open => match line {
+                Ok(Some(l)) if !l.trim().is_empty() => error = Some(tidy_stderr(&l)),
+                Ok(Some(_)) => {}
+                _ => err_open = false,
+            },
+        }
+    }
+    let _ = child.kill().await;
+    // stderr kann noch Zeilen haben, wenn stdout schon zu ist.
+    while err_open {
+        match tokio::time::timeout(Duration::from_millis(300), err.next_line()).await {
+            Ok(Ok(Some(l))) if !l.trim().is_empty() => error = Some(tidy_stderr(&l)),
+            Ok(Ok(Some(_))) => {}
+            _ => err_open = false,
+        }
+    }
+    oc.log_finish(log_id, None, started.elapsed(), error.clone());
+    (error, got_lines)
+}
+
+/// Meldet `oc logs`, dass der Container noch nicht läuft, etwa „is waiting to start: ContainerCreating“?
+fn is_still_starting(error: &str) -> bool {
+    error.contains("is waiting to start") || error.contains("ContainerCreating") || error.contains("PodInitializing")
 }
 
 /// Logs des vorherigen Containers eines Pods, also des Laufs vor dem letzten Neustart.
@@ -168,6 +207,13 @@ fn previous_is_gone(lines: &[LogLine]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_that_is_still_starting_is_recognized() {
+        assert!(is_still_starting(r#"container "app" in pod "orders-api-1" is waiting to start: ContainerCreating"#));
+        assert!(is_still_starting("container \"app\" in pod \"x\" is waiting to start: PodInitializing"));
+        assert!(!is_still_starting(r#"pods "x" not found"#));
+    }
 
     #[test]
     fn prefixed_lines_are_split_into_their_parts() {

@@ -116,8 +116,8 @@ struct Spec {
     local_port: u16,
     /// Adresse außerhalb; dann ist `target` der Pod, über den es läuft.
     host: Option<String>,
-    /// Nur Pods, für die das gilt, kommen als Ziel in Frage.
-    pod_filter: Option<fn(&Value) -> bool>,
+    /// Statt des jüngsten bereiten Pods: der jüngste, für den das gilt, bereit oder nicht.
+    choose: Option<fn(&Value) -> bool>,
 }
 
 /// Wohin der nächste `oc port-forward` zeigt.
@@ -200,12 +200,12 @@ impl ForwardManager {
             remote_port: forward.remote_port,
             local_port: forward.local_port,
             host: (!forward.host.is_empty()).then(|| forward.host.clone()),
-            pod_filter: None,
+            choose: None,
         });
     }
 
-    /// Ein Forward außerhalb der Profile, etwa zum Debug-Agenten. `key` darf keinem Profil gehören;
-    /// `pod_filter` beschränkt die Pods, auf die er zeigen darf.
+    /// Ein Forward außerhalb der Profile, etwa zum Debug-Agenten. `key` darf keinem Profil gehören.
+    /// Er zeigt auf den jüngsten Pod, für den `choose` gilt, auch wenn der noch nicht bereit ist.
     #[allow(clippy::too_many_arguments)]
     pub fn start_extra(
         &self,
@@ -215,7 +215,7 @@ impl ForwardManager {
         target: &str,
         remote_port: u16,
         local_port: u16,
-        pod_filter: fn(&Value) -> bool,
+        choose: fn(&Value) -> bool,
     ) {
         self.launch(Spec {
             key,
@@ -225,7 +225,7 @@ impl ForwardManager {
             remote_port,
             local_port,
             host: None,
-            pod_filter: Some(pod_filter),
+            choose: Some(choose),
         });
     }
 
@@ -343,7 +343,11 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, OcError> {
         return Ok(Plan::AsGiven);
     }
     let json = cluster::selected_pods(oc, &spec.context, &spec.namespace, &selector).await?;
-    let Some(pod) = cluster::pick_pod_where(&json, spec.pod_filter.unwrap_or(|_| true)) else {
+    let picked = match spec.choose {
+        Some(choose) => cluster::pick_pod_choosing(&json, choose),
+        None => cluster::pick_pod(&json),
+    };
+    let Some(pod) = picked else {
         return Err(OcError { kind: OcErrorKind::NoPod, message: format!("Hinter {} ist gerade kein Pod bereit", spec.target) });
     };
     let port = match port {

@@ -414,13 +414,13 @@ async fn debug_sessions(State(app): State<AppState>) -> ApiResult {
     Ok(Json(json!({"sessions": app.debug.list()})))
 }
 
-/// Schaltet den Debug-Agenten im Workload ein (seine Pods starten dabei neu) und öffnet den Forward zu ihm.
+/// Schaltet den Debug-Agenten im Workload ein (seine Pods starten dabei neu, die JVM wartet auf den
+/// Debugger) und öffnet den Forward zu ihm. Siehe `debug`.
 async fn start_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     writable(&app, context)?;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
     let container = cluster::app_container(&workload).ok_or_else(|| ApiError::bad_request("Der Workload hat keinen Container."))?;
-    let name = cluster::text(container, "/name").unwrap_or_default();
     let current = debug::tool_options(container);
     if current == debug::ToolOptions::Unset {
         let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await.unwrap_or_default();
@@ -430,9 +430,8 @@ async fn start_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRe
             ));
         }
     }
-    if let Some(value) = debug::with_agent(&current).map_err(ApiError::bad_request)? {
-        debug::set_tool_options(&app.oc, context, namespace, &target, &name, Some(&value)).await?;
-    }
+    let options = debug::with_agent(&current).map_err(ApiError::bad_request)?;
+    debug::apply(&app.oc, context, namespace, &target, &debug::start_patch(&workload, container, options.as_deref())).await?;
     let session = app.debug.connect(&app.forwards, &app.settings, context, namespace, &target).map_err(ApiError::bad_request)?;
     Ok(Json(json!(session)))
 }
@@ -451,17 +450,14 @@ async fn disconnect_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> 
     Ok(Json(json!({"ok": true})))
 }
 
-/// Schließt den Forward und nimmt den Agenten wieder heraus; die Pods starten dabei neu.
+/// Schließt den Forward und stellt den Stand von vor dem Debuggen wieder her; die Pods starten dabei neu.
 async fn stop_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     writable(&app, context)?;
     app.debug.disconnect(&app.forwards, context, namespace, &target).await;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
-    if let Some(container) = cluster::app_container(&workload) {
-        if let Some(value) = debug::without_agent(&debug::tool_options(container)) {
-            let name = cluster::text(container, "/name").unwrap_or_default();
-            debug::set_tool_options(&app.oc, context, namespace, &target, &name, value.as_deref()).await?;
-        }
+    if let Some(patch) = debug::stop_patch(&workload) {
+        debug::apply(&app.oc, context, namespace, &target, &patch).await?;
     }
     Ok(Json(json!({"ok": true})))
 }

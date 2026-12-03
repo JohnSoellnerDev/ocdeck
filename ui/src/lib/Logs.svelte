@@ -3,8 +3,9 @@
   // Die Zeilen werden direkt ins Dokument gehängt; bei tausenden Zeilen wäre jede andere Art zu träge.
   import { untrack } from 'svelte';
   import { api, followLogs } from './api';
+  import DebugLine from './DebugLine.svelte';
   import Icon from './Icon.svelte';
-  import { describe, ui } from './state.svelte';
+  import { debugForward, debugSession, describe, ui } from './state.svelte';
   import type { LogLine, LogMessage, PodInfo, WorkloadInfo } from './types';
 
   let { context, namespace, pods, workloads }: { context: string; namespace: string; pods: PodInfo[]; workloads: WorkloadInfo[] } =
@@ -21,13 +22,28 @@
   // Bewusst kein $state: Der Puffer wird sehr oft geändert und nie direkt angezeigt.
   let buffer: LogLine[] = [];
   const seen = new Set<string>();
-  let resumed = false;
+  /** Pods, deren Logs schon einmal geladen wurden. */
+  const followed = new Set<string>();
   let redrawTimer: ReturnType<typeof setTimeout> | undefined;
 
   const matching = $derived(
     ui.logScope === 'all' ? pods : pods.filter((p) => p.workload === ui.logScope || p.name === ui.logScope),
   );
-  const targets = $derived(matching.slice(0, MAX_PODS).map((p) => p.name));
+  // Läuft für den gewählten Dienst ein Debugger, steht seine Zeile über den Logs.
+  const debugged = $derived(
+    workloads.find(
+      (w) => w.name === ui.logScope && (w.debug || debugSession({ context, namespace, kind: w.kind, name: w.name })),
+    ),
+  );
+  // Beim Debuggen nur der Pod, an dem der Debugger hängt, von seiner ersten Zeile an, wie beim
+  // lokalen Start. `null`: Er startet noch.
+  const debugPod = $derived.by(() => {
+    const session = debugged && debugSession({ context, namespace, kind: debugged.kind, name: debugged.name });
+    return session ? (debugForward(session)?.pod ?? null) : undefined;
+  });
+  const targets = $derived(
+    debugPod !== undefined ? (debugPod ? [debugPod] : []) : matching.slice(0, MAX_PODS).map((p) => p.name),
+  );
   // Nur wenn sich die Menge der Pods ändert, wird neu verbunden.
   const targetKey = $derived(targets.join(','));
   const several = $derived(targets.length > 1);
@@ -115,7 +131,7 @@
     untrack(() => {
       clear();
       seen.clear();
-      resumed = false;
+      followed.clear();
       note = null;
       follow = true;
     });
@@ -136,9 +152,12 @@
       return () => (current = false);
     }
     if (!key) return;
-    const since = resumed ? 15 : null;
-    resumed = true;
-    return followLogs(c, n, key.split(','), since, (m: LogMessage) => {
+    const names = key.split(',');
+    // Beim Wiederanknüpfen genügen die letzten Sekunden. Ein neuer Pod, etwa nach einem Neustart,
+    // kommt dagegen von Anfang an; doppelte Zeilen der übrigen fallen in `add` heraus.
+    const since = names.every((p) => followed.has(p)) ? 15 : null;
+    names.forEach((p) => followed.add(p));
+    return followLogs(c, n, names, since, (m: LogMessage) => {
       if (m.type === 'line') add(m);
       else if (m.error) note = `${shortName(m.pod)}: ${m.error}`;
     });
@@ -182,8 +201,9 @@
   </button>
   <button class="icon" aria-label="Anzeige leeren" title="Anzeige leeren" onclick={clear}><Icon name="trash" size={14} /></button>
 </div>
+{#if debugged}<DebugLine w={debugged} {context} {namespace} />{/if}
 {#if note}<div class="banner warn">{note}</div>{/if}
-{#if !ui.logPrevious && matching.length > MAX_PODS}
+{#if !ui.logPrevious && debugPod === undefined && matching.length > MAX_PODS}
   <div class="faint lognote">{MAX_PODS} von {matching.length} Pods</div>
 {/if}
 <div class="logview" bind:this={view} onscroll={onScroll} role="log" aria-label="Logs"></div>

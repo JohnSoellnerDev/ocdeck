@@ -706,18 +706,33 @@ const allActive = (profile) => async () => {
     check('Die Forwards dafür sind wieder zu', !!(await until(() => count('[o]c .*port-forward --namespace=orders-dev') === 0, 5000)));
 
     // --- Debuggen im Pod ---
-    // Die IDE wartet auf localhost (IntelliJ: „Listen to remote JVM“); ocdeck verbindet sie mit dem Agenten.
-    const agentEnv = () => oc('get', 'deploy/orders-api', '-n', ORDERS, '-o', 'jsonpath={.spec.template.spec.containers[0].env}');
+    // Die IDE wartet auf localhost (IntelliJ: „Listen to remote JVM“); ocdeck verbindet sie mit dem
+    // Agenten. Die JVM wartet beim Start auf den Debugger, damit auch Breakpoints im Startcode halten.
+    const ordersDeploy = () => JSON.parse(oc('get', 'deploy/orders-api', '-n', ORDERS, '-o', 'json'));
+    const agentEnv = () => JSON.stringify(ordersDeploy().spec.template.spec.containers[0].env || []);
+    const originalLiveness = ordersDeploy().spec.template.spec.containers[0].livenessProbe;
     const debugStart = await api('POST', '/debug/start', ordersApi);
     const debugPort = debugStart.body?.port;
+    const debugging = ordersDeploy();
+    const debugBefore = JSON.parse(debugging.metadata.annotations?.['ocdeck/debug-before'] || '{}');
     check(
-      'Debuggen schaltet den Agenten am Deployment ein',
-      debugStart.status === 200 && debugPort >= 5005 && debugStart.body.ide === 'waiting' && agentEnv().includes('address=127.0.0.1:5005'),
+      'Debuggen schaltet den Agenten mit suspend=y ein',
+      debugStart.status === 200 && debugPort >= 5005 && debugStart.body.ide === 'waiting' && agentEnv().includes('suspend=y,address=127.0.0.1:5005'),
       JSON.stringify(debugStart.body),
+    );
+    check(
+      '… nimmt die Liveness-Probe heraus und merkt sie sich',
+      !!originalLiveness && !debugging.spec.template.spec.containers[0].livenessProbe && JSON.stringify(debugBefore.livenessProbe) === JSON.stringify(originalLiveness),
+      JSON.stringify(debugBefore),
     );
     const debugFwd = async () => (await get('/forwards')).body.forwards.find((f) => f.profile_id === 'debug');
     const ideState = async () => (await get('/debug')).body.sessions[0]?.ide;
-    check('Der Forward zum Agenten steht', !!(await until(async () => (await debugFwd())?.state === 'active', 240000, 2000)), JSON.stringify(await debugFwd()));
+    check('Der Forward steht, obwohl der Pod noch nicht bereit ist', !!(await until(async () => (await debugFwd())?.state === 'active', 240000, 2000)), JSON.stringify(await debugFwd()));
+    const waitingPod = (await debugFwd())?.pod;
+    const podLog = () => oc('logs', waitingPod, '-n', ORDERS);
+    const podReady = () => oc('get', 'pod', waitingPod, '-n', ORDERS, '-o', 'jsonpath={.status.conditions[?(@.type=="Ready")].status}').trim() === 'True';
+    await until(() => podLog().includes('Listening for transport dt_socket'), 30000, 1000);
+    check('Ohne Debugger wartet die JVM vor dem Start der App', podLog().includes('Listening for transport dt_socket') && !podLog().includes('läuft auf Port') && !podReady(), podLog().slice(-300));
     // Ein Programm auf dem Port, das selbst auf einen Debugger wartet: ocdeck verbindet es nicht.
     const silent = silentListener(debugPort);
     await silent.ready;
@@ -731,6 +746,7 @@ const allActive = (profile) => async () => {
         !!(await until(async () => ide.answered >= 1 && (await ideState()) === 'connected', 40000, 500)),
         `answered=${ide.answered} ide=${await ideState()}`,
       );
+      check('Mit dem Debugger startet die App', !!(await until(() => podLog().includes('läuft auf Port') && podReady(), 60000, 1000)), podLog().slice(-300));
       const ports = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).debug_ports || {};
       check('Der Port der IDE bleibt dem Dienst', ports[`${CONTEXT}|${ORDERS}|deployment/orders-api`] === debugPort, JSON.stringify(ports));
       // Beendet die IDE ihre Sitzung und wartet wieder, verbindet ocdeck sie von selbst neu.
@@ -783,6 +799,14 @@ const allActive = (profile) => async () => {
       const debugStop = await api('POST', '/debug/stop', ordersApi);
       check('Beenden nimmt den Agenten wieder heraus und trennt die IDE', debugStop.status === 200 && !agentEnv().includes('jdwp') && !!(await until(() => ide.open === 0, 5000, 100)));
       check('Danach gibt es keine Debug-Sitzung mehr', (await get('/debug')).body.sessions.length === 0);
+      const restored = ordersDeploy();
+      check(
+        'Beenden stellt die Liveness-Probe wieder her und nimmt die Annotation weg',
+        JSON.stringify(restored.spec.template.spec.containers[0].livenessProbe) === JSON.stringify(originalLiveness) &&
+          !restored.metadata.annotations?.['ocdeck/debug-before'] &&
+          restored.spec.replicas === 1,
+        JSON.stringify(restored.spec.template.spec.containers[0].livenessProbe),
+      );
     } finally {
       await ide.close();
     }
