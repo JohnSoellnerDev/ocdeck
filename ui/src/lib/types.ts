@@ -70,8 +70,76 @@ export type WorkloadInfo = {
   debug: boolean;
   /** Hat ocdeck `/actuator/loggers` freigegeben? */
   loggers_exposed: boolean;
+  /** Läuft der Dienst gerade auf dem Rechner eines Entwicklers? */
+  local: LocalMark | null;
   /** Warum keine neuen Pods entstehen. */
   problem: Diagnosis | null;
+};
+
+/** Wer einen Dienst auf seinen Rechner umgeleitet hat. `since` in Millisekunden. */
+export type LocalMark = { user: string; since: number; stopped_only: boolean };
+
+/** Ein Dienst im Cluster, den die lokale App über einen Forward erreicht. */
+export type LocalLink = { namespace: string; service: string; port: number; local_port: number };
+
+export type LocalVar = { name: string; value: string; source: string; secret: boolean; changed: boolean };
+
+/** Ein gemerkter lokaler Start. `ports`: Ports der App im Pod, die lokal anders liegen. */
+export type LocalSetup = {
+  context: string;
+  namespace: string;
+  target: string;
+  project: string;
+  main_class: string;
+  module: string;
+  intercept: boolean;
+  ports: Record<string, number>;
+};
+
+/** Was ein lokaler Start übernähme. */
+export type LocalPreview = {
+  id: string;
+  setup: LocalSetup | null;
+  vars: LocalVar[];
+  files: { pod_path: string; secret: boolean }[];
+  links: LocalLink[];
+  notes: string[];
+  /** Ports der App; `local` ist der Port auf dem Rechner. */
+  ports: { port: number; name: string | null; local: number }[];
+  redirected: LocalMark | null;
+  debug: boolean;
+  protected: boolean;
+  /** Zuletzt in IntelliJ geöffnete Projekte. */
+  projects: string[];
+  env_file: string;
+};
+
+export type LocalProject = { main_class: string; module: string; candidates: [string, string][] };
+
+export type LocalSetupResult = { id: string; setup: LocalSetup; written: string[]; env_file: string; run_config: string };
+
+/** Ein vorbereiteter lokaler Start in diesem ocdeck. */
+export type LocalRun = {
+  id: string;
+  context: string;
+  namespace: string;
+  target: string;
+  env_file: string;
+  links: (LocalLink & { forward_id: string })[];
+  redirect: {
+    phase: 'starting' | 'waiting' | 'active';
+    /** [Port im Pod, Port auf dem Rechner] */
+    ports: [number, number][];
+    stopped_only: boolean;
+    forward_id: string;
+    since_ms: number;
+    app_seen_ms: number | null;
+    served: number;
+    gone_after_secs: number;
+    /** Wechselt gerade zurück in den Cluster; bis die Pods bereit sind, kommt weiter alles an. */
+    returning_ms: number | null;
+  } | null;
+  prepared_ms: number;
 };
 
 /** Eine Debug-Sitzung: Forward zum Agenten, die IDE wartet auf `port`. */
@@ -201,5 +269,6 @@ export type ServerEvent =
   | { type: 'profiles' }
   | { type: 'settings' }
   | { type: 'debug' }
+  | { type: 'local' }
   | { type: 'notice'; data: { text: string; problem: boolean } }
   | { type: 'resync' };

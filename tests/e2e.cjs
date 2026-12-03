@@ -4,7 +4,7 @@
 // Aufruf:  node tests/e2e.cjs            (nach dev/cluster-up.sh und einem Build)
 // Braucht: playwright-core (Pfad über PLAYWRIGHT_CORE) und einen Chromium (CHROMIUM_BIN).
 
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -687,6 +687,78 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     check('Debugger beenden nimmt den Agenten heraus', !!agentGone);
     await page.getByRole('tab', { name: /Pods/ }).click();
     oc('rollout', 'status', 'deploy/orders-api', '-n', 'orders-dev', '--timeout=300s');
+
+    // --- Lokal starten wie im Cluster, mit Umleiten ---
+    const checkoutMark = () => JSON.parse(oc('get', 'deploy/checkout-api', '-n', 'orders-dev', '-o', 'json')).metadata.annotations?.['ocdeck/local-before'];
+    const localProject = path.join(configDir, 'checkout-project');
+    fs.mkdirSync(path.join(localProject, 'src/main/java/com/example/checkout'), { recursive: true });
+    fs.writeFileSync(path.join(localProject, 'pom.xml'), '<project><artifactId>checkout-api</artifactId></project>');
+    fs.writeFileSync(path.join(localProject, 'src/main/java/com/example/checkout/CheckoutApplication.java'), 'package com.example.checkout;\n@SpringBootApplication\npublic class CheckoutApplication {}\n');
+    execFileSync('git', ['init', '-q', localProject]);
+    // Der Übungsdienst läuft nur während der Tests (siehe dev/orders.yaml).
+    oc('scale', '-n', 'orders-dev', '--replicas=1', 'deploy/checkout-api');
+    oc('rollout', 'status', 'deploy/checkout-api', '-n', 'orders-dev', '--timeout=300s');
+    await group('checkout-api').hover();
+    await group('checkout-api').getByRole('button', { name: 'checkout-api lokal starten' }).click();
+    const localwin = page.locator('.localwin');
+    await localwin.getByText('Übernommen aus dem Cluster').waitFor({ timeout: 30000 });
+    check('Lokal starten: Der Dialog nennt die Dienste über Forwards', (await localwin.locator('[data-local-links]').innerText()).includes('shipping-api:80 → localhost:'));
+    await localwin.getByRole('button', { name: /Umgebungsvariablen/ }).click();
+    check('… und Werte aus Secrets nur verdeckt', (await localwin.locator('[data-var="DB_PASSWORD"]').innerText()).includes('••••••'));
+    check('… angepasste Werte sind markiert', (await localwin.locator('[data-var="SHIPPING_URL"]').innerText()).includes('angepasst'));
+    await localwin.getByRole('button', { name: /Umgebungsvariablen/ }).click();
+    await localwin.getByLabel('Lokaler Port für 8080').fill('18480');
+    await localwin.getByLabel('Lokaler Port für 8080').press('Tab');
+    await localwin.getByLabel('Lokaler Port für 8081').fill('18481');
+    await localwin.getByLabel('Lokaler Port für 8081').press('Tab');
+    await localwin.getByLabel('Ordner des IntelliJ-Projekts').fill(localProject);
+    await localwin.locator('[data-project-found]').waitFor({ timeout: 15000 });
+    check('Der Dialog findet Hauptklasse und Modul', (await localwin.locator('[data-project-found]').innerText()).includes('com.example.checkout.CheckoutApplication'));
+    await localwin.locator('[data-intercept]').check();
+    await shot('27-lokal-starten');
+    await localwin.getByRole('button', { name: 'In IntelliJ einrichten' }).click();
+    await localwin.locator('[data-local-done]').waitFor({ timeout: 30000 });
+    check('Eingerichtet: Der Dialog nennt die Run-Konfiguration', (await localwin.innerText()).includes('checkout-api (ocdeck)'));
+    check('… und sie liegt im Projekt', fs.existsSync(path.join(localProject, '.run/ocdeck-checkout-api.run.xml')));
+    await shot('28-lokal-eingerichtet');
+    await localwin.getByRole('button', { name: 'Fertig' }).click();
+    // Der Schritt vor dem Start, wie IntelliJ ihn ausführt.
+    const prepXml = fs.readFileSync(path.join(localProject, '.run/ocdeck-checkout-api-vorbereiten.run.xml'), 'utf8');
+    const prepScript = (/name="SCRIPT_TEXT" value="([^"]*)"/.exec(prepXml)?.[1] ?? '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+    const prepared = spawnSync('/bin/sh', ['-c', prepScript], { env: { ...process.env, KUBECONFIG }, encoding: 'utf8', timeout: 120000 });
+    check('Vor dem Start: ocdeck local klappt', prepared.status === 0, prepared.stderr);
+    const localBar = page.locator('[data-local="checkout-api"]');
+    check('Unter dem Dienst: Warte auf die App', !!(await until(async () => /Warte auf deine App|Weiterleiter startet/.test(await localBar.innerText().catch(() => '')), 30000, 500)));
+    const localEnv = {};
+    const envPath = /<option value="([^"]*\.env)" \/>/.exec(fs.readFileSync(path.join(localProject, '.run/ocdeck-checkout-api.run.xml'), 'utf8'))?.[1];
+    for (const line of fs.readFileSync(envPath, 'utf8').split('\n')) {
+      const m = /^([^#=][^=]*)="(.*)"$/.exec(line);
+      if (m) localEnv[m[1]] = m[2];
+    }
+    const mainJava = path.join(configDir, 'Main.java');
+    fs.writeFileSync(mainJava, oc('get', 'configmap', 'orders-api-code', '-n', 'orders-dev', '-o', 'jsonpath={.data.Main\\.java}'));
+    const localApp = spawn('java', [mainJava], { env: { ...process.env, ...localEnv, APP_NAME: 'checkout-lokal' }, stdio: 'ignore' });
+    try {
+      const routed = await until(async () => (await localBar.innerText().catch(() => '')).includes('Anfragen aus dem Cluster gehen an deine App'), 240000, 1500);
+      check('Läuft die App, gehen die Anfragen aus dem Cluster an sie', !!routed, await localBar.innerText().catch(() => ''));
+      const fromCluster = () => {
+        try {
+          return oc('exec', '-n', 'orders-dev', 'deploy/shipping-api', '--', 'wget', '-qO-', '-T', '5', 'http://checkout-api:8080/').trim();
+        } catch {
+          return null;
+        }
+      };
+      check('… und kommen dort an', !!(await until(() => fromCluster() === 'checkout-lokal', 60000, 2000)));
+      await shot('29-lokal-umgeleitet');
+      await localBar.getByRole('button', { name: 'Zurück in den Cluster' }).click();
+      check('Zurück in den Cluster: Die Zeile sagt, dass der Dienst zurückwechselt', !!(await until(async () => (await localBar.innerText().catch(() => '')).includes('Wechselt zurück in den Cluster'), 15000, 300)));
+      check('… und danach, dass er wieder im Cluster läuft', !!(await until(async () => !checkoutMark() && (await localBar.innerText().catch(() => '')).includes('Lokal vorbereitet'), 240000, 1000)));
+      await localBar.getByRole('button', { name: 'Beenden' }).click();
+      check('Beenden nimmt die Zeile weg', !!(await until(async () => (await localBar.count()) === 0, 15000, 300)));
+    } finally {
+      localApp.kill('SIGKILL');
+      oc('scale', '-n', 'orders-dev', '--replicas=0', 'deploy/checkout-api');
+    }
     await button('payments-dev').click();
     await group('ledger-service').waitFor({ timeout: 15000 });
 

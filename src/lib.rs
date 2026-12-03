@@ -7,6 +7,9 @@ pub mod diagnose;
 pub mod events;
 pub mod files;
 pub mod forward;
+pub mod intellij;
+pub mod local;
+pub mod localrun;
 pub mod logs;
 pub mod notify;
 pub mod oc;
@@ -17,6 +20,7 @@ pub mod runtime;
 pub mod server;
 pub mod settings;
 pub mod shell;
+pub mod takeover;
 pub mod watch;
 
 use std::{
@@ -81,6 +85,7 @@ pub async fn launch(options: Options) -> Result<Instance, String> {
     let app = Arc::new(server::App {
         forwards: forward::ForwardManager::new(oc.clone(), events.clone()),
         debug: debug::Sessions::new(events.clone()),
+        local: localrun::Runs::default(),
         oc,
         store,
         settings,
@@ -129,6 +134,8 @@ impl Instance {
     /// Beendet alle Forwards. Die Schnittstelle wird ohne Warten geschlossen: Die
     /// Ereignis-Verbindung der Oberfläche bleibt dauerhaft offen und würde das Beenden aufhalten.
     pub async fn shutdown(self) {
+        // Umgeleitete Dienste zuerst zurückholen; ohne ocdeck wären sie für alle unerreichbar.
+        localrun::shutdown(&self.app).await;
         self.app.forwards.stop_all().await;
         runtime::remove(&self.config_dir, std::process::id());
         self.serve.abort();

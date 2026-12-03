@@ -205,7 +205,8 @@ impl ForwardManager {
     }
 
     /// Ein Forward außerhalb der Profile, etwa zum Debug-Agenten. `key` darf keinem Profil gehören.
-    /// Er zeigt auf den jüngsten Pod, für den `choose` gilt, auch wenn der noch nicht bereit ist.
+    /// Mit `choose` zeigt er auf den jüngsten Pod, für den es gilt, auch wenn der noch nicht bereit
+    /// ist; ohne auf einen bereiten Pod wie ein Forward eines Profils.
     #[allow(clippy::too_many_arguments)]
     pub fn start_extra(
         &self,
@@ -215,7 +216,7 @@ impl ForwardManager {
         target: &str,
         remote_port: u16,
         local_port: u16,
-        choose: fn(&Value) -> bool,
+        choose: Option<fn(&Value) -> bool>,
     ) {
         self.launch(Spec {
             key,
@@ -225,7 +226,7 @@ impl ForwardManager {
             remote_port,
             local_port,
             host: None,
-            choose: Some(choose),
+            choose,
         });
     }
 

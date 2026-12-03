@@ -343,7 +343,7 @@ impl Sessions {
         let mut open = self.open.lock().unwrap();
         if let Some(entry) = open.get_mut(&id) {
             // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
-            forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, entry.session.tunnel, is_target);
+            forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, entry.session.tunnel, Some(is_target));
             if entry.bridge.is_finished() {
                 entry.bridge = self.spawn_bridge(key, &entry.session, forwards.states());
             }
@@ -369,7 +369,7 @@ impl Sessions {
             ide: Ide::Waiting,
             tunnel,
         };
-        forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, tunnel, is_target);
+        forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, tunnel, Some(is_target));
         let bridge = self.spawn_bridge(key, &session, forwards.states());
         open.insert(id, Entry { session: session.clone(), bridge });
         Ok(session)

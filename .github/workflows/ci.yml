@@ -63,3 +63,30 @@ jobs:
             echo "::error::ui/dist passt nicht zum Quellcode unter ui/. Bitte in ui/ 'npm ci && npm run build' ausführen und ui/dist committen."
             exit 1
           fi
+
+  relay:
+    # Nur auf GitHub (siehe oben).
+    if: github.server_url == 'https://github.com'
+    name: Weiterleiter
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      # Die übersetzte Klasse liegt im Repository, damit ocdeck ohne JDK baut. Sie muss zum Quelltext passen.
+      - name: relay/OcdeckRelay.class passt zum Quelltext
+        run: |
+          mkdir -p "$RUNNER_TEMP/relay"
+          javac --release 8 -Xlint:-options -d "$RUNNER_TEMP/relay" relay/OcdeckRelay.java
+          if ! cmp -s "$RUNNER_TEMP/relay/OcdeckRelay.class" relay/OcdeckRelay.class; then
+            javap -c -p relay/OcdeckRelay.class > "$RUNNER_TEMP/alt.txt"
+            javap -c -p "$RUNNER_TEMP/relay/OcdeckRelay.class" > "$RUNNER_TEMP/neu.txt"
+            diff "$RUNNER_TEMP/alt.txt" "$RUNNER_TEMP/neu.txt" | head -60 || true
+            echo "::error::relay/OcdeckRelay.class passt nicht zu relay/OcdeckRelay.java. Bitte 'javac --release 8 -d relay relay/OcdeckRelay.java' ausführen und die Klasse committen."
+            exit 1
+          fi

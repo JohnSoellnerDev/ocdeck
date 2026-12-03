@@ -46,6 +46,11 @@ zeigt jeden Befehl, den es ausführt. Es läuft nur auf deinem Rechner.
 - **Im Pod debuggen, ab dem Start**: Ein Klick startet den Dienst mit Debug-Agent neu, die JVM
   wartet auf IntelliJ, und ocdeck verbindet beide von selbst, auch nach jedem Neustart des Pods.
   Breakpoints halten im Code, der im Cluster läuft, auch im Startcode. Die Logs laufen daneben mit.
+- **Lokal starten wie im Cluster**: ocdeck liest die Konfiguration des Deployments (Variablen,
+  ConfigMaps, Secrets, eingebundene Dateien) und legt in IntelliJ eine Run-Konfiguration an. Run
+  oder Debug startet den Dienst auf deinem Rechner; Adressen anderer Dienste zeigen auf Forwards.
+- **Anfragen aus dem Cluster umleiten**: Auf Wunsch gehen alle Anfragen an den Dienst an deine
+  App auf dem Rechner, statt an seine Pods. Die anderen Dienste merken davon nichts.
 
 **Drumherum**
 
@@ -324,6 +329,81 @@ Der Agent lauscht im Pod nur auf 127.0.0.1. Andere Pods kommen nicht an ihn hera
 `oc port-forward` (wer das Recht `pods/portforward` hat) und Container im selben Pod. Wer sich
 verbindet, kann in der JVM beliebigen Code ausführen. Debugge deshalb nur in Dev-Umgebungen.
 
+### 11. Lokal starten wie im Cluster
+
+Ein Dienst läuft auf deinem Rechner, mit derselben Konfiguration wie im Cluster, und du startest
+ihn mit Run oder Debug in IntelliJ. In ocdeck über den Dienst fahren und auf das Laptop-Symbol
+klicken. Der Dialog zeigt, was ocdeck übernimmt:
+
+- **Variablen** aus `env` und `envFrom`, mit den Werten aus ConfigMaps und Secrets, `$(VAR)`
+  aufgelöst, dazu Angaben aus dem Pod (`fieldRef`, `resourceFieldRef`).
+- **`-D`-Optionen** aus `JAVA_TOOL_OPTIONS`, `JAVA_OPTS` und dem Befehl des Containers.
+  Programm-Argumente wie `--spring.profiles.active=dev` gehen über `SPRING_APPLICATION_JSON`.
+- **Dateien** aus ConfigMap- und Secret-Volumes, etwa `/config/application.yml`. ocdeck legt
+  Kopien in seinen Ordner, und Pfade darauf zeigen auf die Kopien. Eine eingebundene
+  `application.yml`, auf die nichts verweist, lädt Spring über `SPRING_CONFIG_ADDITIONAL_LOCATION`.
+- **Adressen anderer Dienste** wie `http://shipping-api/` oder
+  `redis.payments.svc.cluster.local:6379` werden zu `localhost:<Port>`, mit einem Forward
+  dorthin. Ein Paar wie `DB_HOST=postgres` und `DB_PORT=5432` auch. Jeder Dienst behält seinen
+  lokalen Port.
+- **Ports deiner App**: Sind 8080 oder 8081 auf deinem Rechner belegt, legst du sie im Dialog
+  woanders hin; `SERVER_PORT` und `MANAGEMENT_SERVER_PORT` folgen.
+
+![Lokal starten](docs/screenshots/lokal-starten.png)
+
+Dann den Ordner des IntelliJ-Projekts wählen (der Dialog schlägt die zuletzt geöffneten vor) und
+„In IntelliJ einrichten“. ocdeck findet die Klasse mit `@SpringBootApplication` und das
+Maven-Modul und legt zwei Run-Konfigurationen in `.run/`:
+
+- **`checkout-api (ocdeck)`**: startet die Hauptklasse, die Variablen kommen aus einer Env-Datei.
+  Diese wählst du in IntelliJ aus, dann Run oder Debug.
+- **`ocdeck: checkout-api vorbereiten`**: läuft vorher von selbst. Sie ruft `ocdeck local
+  checkout-api` auf: Werte frisch aus dem Cluster holen, Forwards öffnen, auf Wunsch umleiten.
+  Startet ocdeck nicht, startet sie es im Hintergrund. Schlägt etwas fehl, startet IntelliJ die
+  App nicht und zeigt die Meldung.
+
+Die Env-Datei liegt im Ordner von ocdeck (unter `local/`), nur für dich lesbar, weil sie Werte
+aus Secrets enthält. Die Run-Konfigurationen enthalten keine Werte, aber Pfade deines Rechners;
+ocdeck trägt sie deshalb in `.git/info/exclude` ein. IntelliJ liest Env-Dateien ab Version
+2023.3. Zeigt IntelliJ die neue Konfiguration nicht gleich: File › Reload All from Disk.
+
+#### Anfragen aus dem Cluster umleiten
+
+Mit „Anfragen aus dem Cluster zu mir umleiten“ gehen alle Anfragen an den Dienst an deine App
+auf dem Rechner. Andere Dienste, Routes und Kollegen sprechen weiter `checkout-api` an und
+landen bei dir. So lässt sich ein Fehler nachstellen, der nur im Zusammenspiel auftritt, mit
+Breakpoints und Hot-Swap.
+
+```
+anderer Pod → Service checkout-api → Weiterleiter im Pod ⇢ oc port-forward ⇢ ocdeck → localhost:8080
+```
+
+- Statt der App läuft im Pod ein kleiner Weiterleiter von ocdeck (`relay/OcdeckRelay.java`), mit
+  dem Image, den Labels und den Ports des Dienstes. Er kommt über eine ConfigMap in den Pod und
+  läuft mit dem Java aus dem Image; ein fremdes Image braucht es nicht.
+- Der Weiterleiter gibt jede Verbindung über `oc port-forward` an ocdeck, ocdeck reicht sie an
+  deine App weiter. Seine Gegenstelle lauscht im Pod nur auf 127.0.0.1.
+- Bereit ist der Pod nur, wenn deine App antwortet. Bis dahin bedient der alte Pod die Anfragen,
+  der Wechsel geht ohne Lücke.
+- Liveness- und Startup-Probe sind draußen, damit ein Breakpoint keinen Neustart auslöst. Es
+  läuft ein Pod. `JAVA_TOOL_OPTIONS` und Co. stehen für den Weiterleiter leer, damit ein GC oder
+  Agent der App ihn nicht stört.
+- Hat der Dienst keine Ports (etwa ein Consumer einer Queue), stoppt ocdeck nur seine Pods.
+  Dann arbeitet allein deine App die Queue ab.
+
+![Anfragen aus dem Cluster gehen an die App auf dem Rechner](docs/screenshots/lokal-umgeleitet.png)
+
+Zurück geht es mit „Zurück in den Cluster“ unter dem Dienst. Von selbst holt ocdeck den Dienst
+zurück, wenn deine App 10 Minuten lang nicht antwortet, und wenn ocdeck beendet wird; sonst wäre
+der Dienst für alle im Namespace unerreichbar. Scheitert das Zurückholen (etwa weil die Anmeldung
+abgelaufen ist), sagt ocdeck es und versucht es weiter. Beim Zurückholen steht der Tunnel noch,
+bis die Pods der App bereit sind. Den alten Stand merkt sich ocdeck in der
+Annotation `ocdeck/local-before`, mit deinem Namen. Wer ocdeck hat, sieht „Läuft lokal bei …“
+am Dienst und kann ihn mit „Zurückholen“ ebenfalls zurückholen.
+
+Umleiten ändert den Dienst für alle im Namespace. Mach es nur in Dev-Umgebungen und sag dem Team
+Bescheid. Im Schreibschutz geht nur das lokale Starten ohne Umleiten.
+
 ## Befehlszeile
 
 | Befehl | Wirkung |
@@ -332,6 +412,8 @@ verbindet, kann in der JVM beliebigen Code ausführen. Debugge deshalb nur in De
 | `ocdeck up <profil>` | startet das Profil und wartet, bis alle Forwards stehen |
 | `ocdeck down <profil>` | stoppt es |
 | `ocdeck status` | zeigt Profile und Forwards |
+| `ocdeck local <name>` | bereitet einen lokalen Start vor: Env-Datei, Forwards, auf Wunsch umleiten (läuft in IntelliJ vor dem Start) |
+| `ocdeck local <name> --stop` | beendet ihn und holt einen umgeleiteten Dienst zurück in den Cluster |
 | `ocdeck open` | öffnet die Oberfläche des laufenden ocdeck |
 | `ocdeck quit` | beendet das laufende ocdeck samt Forwards |
 
@@ -417,6 +499,10 @@ keine nachgeladenen Schriften oder Skripte. Oberfläche und Forwards hören nur 
 „Anmelden“ und Route-Links öffnen den Browser auf Adressen des Clusters. Für die Log-Level
 schickt ocdeck HTTP-Anfragen an localhost, durch einen `oc port-forward` zum Pod.
 
+Beim Umleiten laufen die Anfragen aus dem Cluster über deinen `oc port-forward` zu deinem
+Rechner; der Weiterleiter im Pod spricht nur mit ocdeck. Seine Klasse liegt im Repository, als
+Quelltext und übersetzt.
+
 Die Tests halten das fest: `tests/e2e.cjs` schlägt fehl, sobald die Oberfläche etwas
 anderes als das lokale ocdeck anspricht, `tests/api.cjs`, sobald ein Port über eine
 Netzwerk-Adresse des Rechners erreichbar ist.
@@ -454,6 +540,15 @@ sich `Cargo.lock` ändert). Danach geht es mit `cargo build --release --offline`
   können das; eine IDE, die sich nur selbst verbindet, nicht. Setzt ein HorizontalPodAutoscaler
   die Anzahl der Pods wieder hoch, wartet jeder weitere Pod auf einen Debugger.
 
+- Lokal starten: Variablen aus dem Image selbst (`ENV` im Dockerfile) kennt ocdeck nicht;
+  mehrzeilige Werte kann die Env-Datei nicht tragen. Eine Adresse wird nur umgeschrieben, wenn
+  sie eindeutig auf einen Service zeigt (mit `http://`, Port oder Namespace). Bei HTTPS passt
+  das Zertifikat nicht zu `localhost`. Die Run-Konfiguration setzt eine Shell voraus (macOS,
+  Linux).
+- Umleiten: Der Weiterleiter braucht Java im Image. Fehlt es, holt ocdeck den Dienst gleich
+  zurück und sagt das. Ein HorizontalPodAutoscaler oder ein GitOps-Werkzeug wie Argo CD kann
+  die Änderung am Deployment wieder zurückdrehen. Nur TCP wird weitergeleitet.
+
 ## Fenster mit Icon in der Menüleiste
 
 Unter `app/` liegt eine Hülle, die dieselbe Oberfläche in einem eigenen Fenster zeigt
@@ -484,6 +579,11 @@ Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
 - `src/diagnose.rs` sagt, warum ein Pod nicht läuft.
 - `src/debug.rs` schaltet den Debug-Agenten ein und verbindet die wartende IDE mit ihm.
 - `src/actuator.rs` liest und setzt Log-Level über Spring Boot Actuator und gibt `/loggers` frei.
+- `src/local.rs` rechnet die Konfiguration eines Deployments für den Rechner um,
+  `src/intellij.rs` schreibt die Run-Konfigurationen, `src/localrun.rs` hält die lokalen Starts.
+- `src/takeover.rs` leitet die Anfragen aus dem Cluster um; `relay/OcdeckRelay.java` ist der
+  Weiterleiter im Pod. Nach einer Änderung neu übersetzen:
+  `javac --release 8 -d relay relay/OcdeckRelay.java` (die Prüfung in GitHub Actions vergleicht).
 - `src/watch.rs` und `src/notify.rs` melden Probleme.
 - `src/server.rs` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token).
 - `src/runtime.rs` und `src/main.rs` sind die Befehlszeile.
@@ -510,6 +610,7 @@ Alles dafür landet unter `.dev/`; deine `~/.kube/config` bleibt unberührt.
 dev/cluster-up.sh        # Übungs-Cluster anlegen oder wieder starten
 cargo test               # Tests des Kerns
 node tests/api.cjs       # Schnittstelle und Befehlszeile gegen den Übungs-Cluster
+node tests/local.cjs     # Lokal starten und Umleiten, mit einer echten JVM auf dem Rechner
 node tests/e2e.cjs       # bedient die echte Oberfläche gegen den Übungs-Cluster
 dev/cluster-stop.sh      # Übungs-Cluster anhalten
 dev/cluster-down.sh      # Übungs-Cluster ganz entfernen

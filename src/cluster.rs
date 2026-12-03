@@ -128,6 +128,8 @@ pub struct WorkloadInfo {
     pub debug: bool,
     /// Hat ocdeck `/actuator/loggers` freigegeben?
     pub loggers_exposed: bool,
+    /// Läuft der Dienst gerade auf dem Rechner eines Entwicklers (umgeleitet von ocdeck)?
+    pub local: Option<crate::takeover::Mark>,
     /// Warum keine neuen Pods entstehen, etwa wegen der Quota.
     pub problem: Option<Diagnosis>,
 }
@@ -483,6 +485,7 @@ pub fn parse_workloads(json: &str, kind: &'static str) -> Result<Vec<WorkloadInf
                 images: list(w, "/spec/template/spec/containers").filter_map(|c| text(c, "/image")).collect(),
                 debug: list(w, "/spec/template/spec/containers").any(crate::debug::has_agent),
                 loggers_exposed: crate::actuator::exposed(w),
+                local: crate::takeover::mark(w),
                 problem: diagnose::workload(w),
             })
         })

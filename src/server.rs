@@ -7,7 +7,7 @@
 //! Downloads holt der Browser über einen Link; der trägt einen Schein, der nur einmal gilt.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     convert::Infallible,
     sync::{Arc, Mutex},
     time::Duration,
@@ -37,12 +37,12 @@ use crate::{
     events::Event,
     files,
     forward::ForwardManager,
-    logs,
+    intellij, local, localrun, logs,
     oc::{Oc, OcError, OcErrorKind},
     profiles::{valid_context, valid_namespace, valid_resource_name, Profile, ProfileInput, Store},
     props,
-    settings::{Favorite, SettingsStore},
-    shell,
+    settings::{Favorite, LocalSetup, SettingsStore},
+    shell, takeover,
 };
 
 pub struct App {
@@ -64,13 +64,20 @@ pub struct App {
     pub debug: debug::Sessions,
     /// Wo der Actuator eines Workloads antwortet, sobald er einmal gefunden wurde.
     pub actuators: Mutex<HashMap<String, actuator::Endpoint>>,
+    /// Lokale Starts mit ihren Forwards und Umleitungen.
+    pub local: localrun::Runs,
 }
 
 impl App {
     /// Merkt sich, welche Forwards eingeschaltet sind, damit der nächste Start sie fortsetzen kann.
     pub fn remember_running(&self) {
-        // Debug-Forwards gehören zu keinem Profil; sie startet der Nutzer jedes Mal selbst.
-        let on: Vec<_> = self.forwards.switched_on().into_iter().filter(|(p, _)| p != debug::FORWARD_PROFILE).collect();
+        // Forwards zum Debuggen und für lokale Starts gehören zu keinem Profil; sie startet der Nutzer jedes Mal selbst.
+        let on: Vec<_> = self
+            .forwards
+            .switched_on()
+            .into_iter()
+            .filter(|(p, _)| p != debug::FORWARD_PROFILE && p != localrun::FORWARD_PROFILE)
+            .collect();
         let _ = self.settings.update(|s| s.running = on);
     }
 
@@ -258,6 +265,15 @@ pub fn router(app: AppState) -> Router {
         .route("/debug/connect", post(connect_debug))
         .route("/debug/disconnect", post(disconnect_debug))
         .route("/debug/stop", post(stop_debug))
+        .route("/local", get(local_runs))
+        .route("/local/preview", post(local_preview))
+        .route("/local/project", get(local_project))
+        .route("/local/setup", post(local_setup))
+        .route("/local/restore", post(local_restore))
+        .route("/local/{id}", axum::routing::delete(local_remove))
+        .route("/local/{id}/prepare", post(local_prepare))
+        .route("/local/{id}/back", post(local_back))
+        .route("/local/{id}/stop", post(local_stop))
         .route("/loggers", get(loggers).post(set_logger))
         .route("/loggers/expose", post(expose_loggers))
         .route("/loggers/conceal", post(conceal_loggers))
@@ -420,6 +436,9 @@ async fn start_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRe
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     writable(&app, context)?;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    if takeover::before(&workload).is_some() {
+        return Err(ApiError::bad_request("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
+    }
     let container = cluster::app_container(&workload).ok_or_else(|| ApiError::bad_request("Der Workload hat keinen Container."))?;
     let current = debug::tool_options(container);
     if current == debug::ToolOptions::Unset {
@@ -459,6 +478,238 @@ async fn stop_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
     if let Some(patch) = debug::stop_patch(&workload) {
         debug::apply(&app.oc, context, namespace, &target, &patch).await?;
     }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Angaben für einen lokalen Start, aus der Oberfläche.
+#[derive(Deserialize)]
+struct LocalInput {
+    context: String,
+    namespace: String,
+    kind: String,
+    name: String,
+    #[serde(default)]
+    project: String,
+    #[serde(default)]
+    main_class: String,
+    #[serde(default)]
+    module: String,
+    #[serde(default)]
+    intercept: bool,
+    #[serde(default)]
+    ports: BTreeMap<u16, u16>,
+}
+
+impl LocalInput {
+    /// Kontext, Namespace und Ziel wie `deployment/orders-api`, geprüft.
+    fn target(&self) -> Result<(&str, &str, String), ApiError> {
+        let scope = Scope::from_parts(&self.context, &self.namespace, &self.kind, &self.name);
+        scope.context()?;
+        scope.namespace()?;
+        let target = scope.workload()?;
+        Ok((&self.context, &self.namespace, target))
+    }
+}
+
+impl Scope {
+    fn from_parts(context: &str, namespace: &str, kind: &str, name: &str) -> Self {
+        let v = json!({"context": context, "namespace": namespace, "kind": kind, "name": name});
+        serde_json::from_value(v).expect("Scope aus festen Feldern")
+    }
+}
+
+fn local_error(message: String) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "local", message)
+}
+
+fn local_id(id: &str) -> Result<&str, ApiError> {
+    if localrun::valid_id(id) {
+        Ok(id)
+    } else {
+        Err(ApiError::bad_request("Ungültige Kennung."))
+    }
+}
+
+async fn local_runs(State(app): State<AppState>) -> ApiResult {
+    Ok(Json(json!({"runs": app.local.list(), "setups": app.settings.get().local})))
+}
+
+/// Was ein lokaler Start übernähme: Variablen (Werte aus Secrets verdeckt), Dateien, Dienste
+/// mit ihren lokalen Ports, Hinweise, die Ports der App und zuletzt geöffnete IntelliJ-Projekte.
+async fn local_preview(State(app): State<AppState>, Json(input): Json<LocalInput>) -> ApiResult {
+    let (context, namespace, target) = input.target()?;
+    let settings = app.settings.get();
+    let id = localrun::new_id(&settings.local, context, namespace, &target);
+    let setup = settings.local.get(&id).filter(|s| s.context == context && s.namespace == namespace && s.target == target).cloned();
+    let ports = if input.ports.is_empty() { setup.as_ref().map(|s| s.ports.clone()).unwrap_or_default() } else { input.ports.clone() };
+    let computed = localrun::compute(&app, &id, context, namespace, &target, &ports).await?;
+    let container = takeover::original_container(&computed.workload).unwrap_or(Value::Null);
+    let named: HashMap<u64, String> = cluster::list(&container, "/ports")
+        .filter_map(|p| Some((p.get("containerPort")?.as_u64()?, cluster::text(p, "/name")?)))
+        .collect();
+    let app_ports: Vec<Value> = takeover::app_ports(&container)
+        .into_iter()
+        .map(|p| json!({"port": p, "name": named.get(&u64::from(p)), "local": ports.get(&p).copied().unwrap_or(p)}))
+        .collect();
+    let vars: Vec<Value> = computed
+        .plan
+        .vars
+        .iter()
+        .map(|v| {
+            let mut out = serde_json::to_value(v).unwrap_or(Value::Null);
+            if v.secret {
+                out["value"] = json!("••••••");
+            }
+            out
+        })
+        .collect();
+    let debugging = debug::before(&computed.workload).is_some() || cluster::list(&computed.workload, "/spec/template/spec/containers").any(debug::has_agent);
+    Ok(Json(json!({
+        "id": id,
+        "setup": setup,
+        "vars": vars,
+        "files": computed.plan.files,
+        "links": computed.plan.links,
+        "notes": computed.plan.notes,
+        "ports": app_ports,
+        "redirected": takeover::mark(&computed.workload),
+        "debug": debugging,
+        "protected": app.settings.is_protected(context),
+        "projects": intellij::recent_projects(),
+        "env_file": local::slash_path(&computed.env_file),
+    })))
+}
+
+#[derive(Deserialize)]
+struct ProjectQuery {
+    path: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// Hauptklasse und Modul in einem Projektordner.
+async fn local_project(Query(q): Query<ProjectQuery>) -> ApiResult {
+    let path = std::path::PathBuf::from(q.path.trim());
+    if !path.is_absolute() {
+        return Err(ApiError::bad_request("Bitte den vollständigen Pfad des Projekts angeben."));
+    }
+    let found = tokio::task::spawn_blocking(move || intellij::detect(&path, &q.name)).await.map_err(|e| local_error(e.to_string()))?;
+    Ok(Json(json!(found.map_err(local_error)?)))
+}
+
+/// Richtet einen lokalen Start ein: merkt ihn, schreibt Env-Datei und, mit Projekt, die
+/// Run-Konfigurationen für IntelliJ.
+async fn local_setup(State(app): State<AppState>, Json(input): Json<LocalInput>) -> ApiResult {
+    let (context, namespace, target) = input.target()?;
+    if input.intercept {
+        writable(&app, context)?;
+    }
+    if input.ports.iter().any(|(p, l)| *p == 0 || *l == 0) {
+        return Err(ApiError::bad_request("Ungültiger Port."));
+    }
+    let id = localrun::new_id(&app.settings.get().local, context, namespace, &target);
+    let mut setup = LocalSetup {
+        context: context.to_string(),
+        namespace: namespace.to_string(),
+        target: target.clone(),
+        project: input.project.trim().to_string(),
+        main_class: input.main_class.trim().to_string(),
+        module: input.module.trim().to_string(),
+        intercept: input.intercept,
+        ports: input.ports.iter().filter(|(p, l)| p != l).map(|(p, l)| (*p, *l)).collect(),
+    };
+    let computed = localrun::compute(&app, &id, context, namespace, &target, &setup.ports).await?;
+    localrun::write(&computed, context, namespace, &target).map_err(local_error)?;
+    let env_file = local::slash_path(&computed.env_file);
+    let mut written: Vec<String> = Vec::new();
+    if !setup.project.is_empty() {
+        let project = std::path::PathBuf::from(&setup.project);
+        if !project.is_absolute() || !project.is_dir() {
+            return Err(ApiError::bad_request("Den Projektordner gibt es nicht."));
+        }
+        if setup.main_class.is_empty() || setup.module.is_empty() {
+            let (dir, name) = (project.clone(), input.name.clone());
+            let found = tokio::task::spawn_blocking(move || intellij::detect(&dir, &name))
+                .await
+                .map_err(|e| local_error(e.to_string()))?
+                .map_err(local_error)?;
+            if setup.main_class.is_empty() {
+                setup.main_class = found.main_class;
+            }
+            if setup.module.is_empty() {
+                setup.module = found.module;
+            }
+        }
+        let prepare = localrun::prepare_command(&app, &id).map_err(local_error)?;
+        let config = intellij::RunConfig { id: &id, main_class: &setup.main_class, module: &setup.module, env_file: &env_file, prepare: &prepare };
+        let paths = intellij::write(&project, &config).map_err(|e| local_error(format!("Die Run-Konfiguration lässt sich nicht schreiben: {e}")))?;
+        written = paths.iter().map(|p| local::slash_path(p)).collect();
+    }
+    app.settings
+        .update(|s| {
+            s.local.insert(id.clone(), setup.clone());
+        })
+        .map_err(ApiError::storage)?;
+    let _ = app.events.send(Event::Local);
+    Ok(Json(json!({
+        "id": id,
+        "setup": setup,
+        "written": written,
+        "env_file": env_file,
+        "run_config": format!("{id} (ocdeck)"),
+    })))
+}
+
+/// Vor dem Start (auch aus `ocdeck local`): Werte frisch holen, Forwards öffnen, umleiten.
+async fn local_prepare(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let run = localrun::prepare(&app, local_id(&id)?).await.map_err(local_error)?;
+    Ok(Json(json!(run)))
+}
+
+/// „Zurück in den Cluster“: die Umleitung beenden.
+async fn local_back(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    localrun::back(&app, local_id(&id)?).await.map_err(local_error)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Beendet einen lokalen Start: Umleitung zurück, Forwards zu.
+async fn local_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    localrun::stop(&app, local_id(&id)?).await.map_err(local_error)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Vergisst einen lokalen Start samt Run-Konfigurationen und Dateien.
+async fn local_remove(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let id = local_id(&id)?;
+    localrun::stop(&app, id).await.map_err(local_error)?;
+    let removed = app.settings.get().local.get(id).cloned();
+    app.settings
+        .update(|s| {
+            s.local.remove(id);
+        })
+        .map_err(ApiError::storage)?;
+    if let Some(setup) = removed.filter(|s| !s.project.is_empty()) {
+        intellij::remove(std::path::Path::new(&setup.project), id);
+    }
+    let dir = std::path::PathBuf::from(&app.config_dir);
+    let _ = std::fs::remove_file(localrun::env_path(&dir, id));
+    let _ = std::fs::remove_dir_all(local::dir_of(&dir, id));
+    let _ = app.events.send(Event::Local);
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Holt einen umgeleiteten Dienst zurück in den Cluster, egal wer ihn umgeleitet hat.
+async fn local_restore(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    writable(&app, context)?;
+    let mine = app.local.list().into_iter().find(|r| r.context == context && r.namespace == namespace && r.target == target && r.redirect.is_some());
+    match mine {
+        Some(run) => localrun::back(&app, &run.id).await.map_err(local_error)?,
+        None => {
+            takeover::restore(&app.oc, context, namespace, &target, None).await?;
+        }
+    }
+    let _ = app.events.send(Event::Local);
     Ok(Json(json!({"ok": true})))
 }
 

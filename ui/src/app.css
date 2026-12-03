@@ -1391,6 +1391,135 @@ button.v:hover {
   border-top: 1px solid var(--line);
 }
 
+/* Lokal starten */
+.localwin {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(680px, calc(100vw - 32px));
+  max-height: 78vh;
+  padding: 18px 20px;
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+.backdrop:has(.localwin) {
+  padding-top: 8vh;
+}
+.localwin > header {
+  position: sticky;
+  top: -18px;
+  z-index: 1;
+  margin: -18px -20px 0;
+  padding: 18px 20px 10px;
+  background: var(--bg);
+}
+.localwin h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.localwin h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg2);
+}
+.localwin .banner {
+  margin: 0;
+}
+.lssec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lsfact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.lsfact {
+  cursor: pointer;
+}
+button.lsfact[aria-expanded='false'] svg {
+  transform: rotate(-90deg);
+}
+.lsvars {
+  display: flex;
+  flex-direction: column;
+  max-height: 34vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.lsvar {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) minmax(0, 2fr);
+  gap: 8px;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.lsvar:last-child {
+  border-bottom: 0;
+}
+.lsvar.changed .val {
+  color: var(--accent);
+}
+.lsnotes {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+.lsport {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lsport .in {
+  width: 96px;
+  height: 28px;
+}
+.lscheck {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.lscheck > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lscheck input {
+  margin-top: 3px;
+}
+.lsdone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lslist {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+@media (max-width: 560px) {
+  .lsvar {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 6px 10px;
+  }
+}
+
 /* Terminal */
 .backdrop:has(.termwin) {
   padding-top: 6vh;
