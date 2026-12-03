@@ -396,7 +396,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: 
     let mut pool = None;
     if !old.ports.is_empty() {
         let key = (FORWARD_PROFILE.to_string(), forward_id.clone());
-        app.forwards.start_extra(key, context, namespace, target, old.tunnel, tunnel, Some(takeover::is_relay_pod));
+        app.forwards.start_draining(key, context, namespace, target, old.tunnel, tunnel, takeover::is_relay_pod);
         let state = Arc::new(Pool::default());
         let task = takeover::spawn_pool(tunnel, ports.iter().copied().collect(), state.clone());
         pool = Some((state, task));

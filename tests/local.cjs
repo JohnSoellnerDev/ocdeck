@@ -184,6 +184,12 @@ async function stopServer(child) {
       v('CONFIG_FILE')?.value,
     );
     check(
+      'Ein Pfad auf eine Datei, die ocdeck nicht hat, fällt weg',
+      !v('SERVER_SSL_TRUST_STORE') && pv.body.notes.some((n) => n.startsWith('SERVER_SSL_TRUST_STORE zeigt auf /etc/checkout/keys/truststore.p12 im Pod.')),
+      JSON.stringify(pv.body.notes),
+    );
+    check('Relative Pfade bleiben, wie sie sind', v('SSL_RELATIVE')?.value === 'file:ssl/zertifikat.p12' && !v('SSL_RELATIVE').changed);
+    check(
       'Ports der App mit Namen',
       JSON.stringify(pv.body.ports.map((p) => [p.port, p.name, p.local])) === JSON.stringify([[8080, 'http', APP_PORT], [8081, 'management', MGMT_PORT]]),
       JSON.stringify(pv.body.ports),
@@ -279,10 +285,12 @@ async function stopServer(child) {
     check('Am Deployment steht, wer umgeleitet hat', saved.user === user && saved.ports?.join() === '8080,8081', JSON.stringify(saved));
     check('Die ConfigMap mit dem Weiterleiter liegt im Namespace', hasConfigMap('ocdeck-relay-checkout-api'));
     check('Anfragen aus dem Cluster kommen bei der App auf dem Rechner an', !!(await until(() => inCluster('/') === 'checkout-lokal', 240000, 2000)), inCluster('/'));
+    // Auch der alte Pod, der gerade beendet wird, muss weg sein: Er bekommt sonst noch Anfragen,
+    // und die Übungs-App bricht sie beim Beenden ab (ohne Graceful Shutdown wie Spring Boot).
     const relay = await until(() => {
-      const list = pods('checkout-api');
-      return list.length === 1 && ready(list[0]) && !before.includes(list[0].metadata.name) ? list[0] : null;
-    }, 60000, 1000);
+      const all = JSON.parse(oc('get', 'pods', '-n', NS, '-l', 'app=checkout-api', '-o', 'json')).items;
+      return all.length === 1 && ready(all[0]) && !before.includes(all[0].metadata.name) ? all[0] : null;
+    }, 90000, 1000);
     check('Der alte Pod ist weg; der neue mit Weiterleiter ist bereit', !!relay && relay.spec.containers[0].command.includes('OcdeckRelay'));
     const relayEnv = relay?.spec.containers[0].env ?? [];
     // Leer speichert der Cluster ohne `value`. Dass der Pod mit -XX:+UseG1GC der App überhaupt läuft, zeigt es auch.
@@ -328,11 +336,16 @@ async function stopServer(child) {
     let gaps = 0;
     let calls = 0;
     let probing = true;
+    const failures = [];
     const prober = (async () => {
       while (probing) {
-        const answer = inCluster('/');
+        const r = spawnSync(OC, ['exec', '-n', NS, 'deploy/shipping-api', '--', 'wget', '-qO-', '-T', '5', 'http://checkout-api:8080/'], { env: { ...process.env, KUBECONFIG }, encoding: 'utf8' });
+        const answer = r.status === 0 ? r.stdout.trim() : null;
         calls += 1;
-        if (answer !== 'checkout-lokal' && answer !== 'checkout-api') gaps += 1;
+        if (answer !== 'checkout-lokal' && answer !== 'checkout-api') {
+          gaps += 1;
+          failures.push(`${new Date().toISOString()} ${r.status} ${(r.stderr || r.stdout).trim().slice(0, 160)}`);
+        }
         await sleep(500);
       }
     })();
@@ -342,7 +355,7 @@ async function stopServer(child) {
     check('… bis der Pod der App bereit ist', !!(await until(async () => (await runOf())?.redirect === null, 240000, 1000)) && inCluster('/') === 'checkout-api');
     probing = false;
     await prober;
-    check('Der Wechsel zurück geht ohne Lücke', gaps === 0 && calls > 3, `${gaps} von ${calls} Anfragen ohne Antwort`);
+    check('Der Wechsel zurück geht ohne Lücke', gaps === 0 && calls > 3, `${gaps} von ${calls} Anfragen ohne Antwort: ${failures.join(' | ')}`);
     check('Die Forwards zu den Diensten bleiben dabei offen', (await httpText(shipping.local_port, '/')).body === 'shipping-api');
     await until(() => pods('checkout-api').length === 1 && ready(pods('checkout-api')[0]), 240000, 2000);
 

@@ -342,6 +342,10 @@ klicken. Der Dialog zeigt, was ocdeck übernimmt:
 - **Dateien** aus ConfigMap- und Secret-Volumes, etwa `/config/application.yml`. ocdeck legt
   Kopien in seinen Ordner, und Pfade darauf zeigen auf die Kopien. Eine eingebundene
   `application.yml`, auf die nichts verweist, lädt Spring über `SPRING_CONFIG_ADDITIONAL_LOCATION`.
+  Zeigt ein Wert auf eine Datei, die ocdeck nicht hat (etwa aus einem Secret, das du nicht lesen
+  darfst), lässt es ihn weg; dann gilt die Konfiguration deiner App. Relative Pfade wie
+  `file:ssl/zertifikat.p12` bleiben, wie sie sind. Optionen, die nur im Pod stimmen
+  (`-Duser.dir`, `-Duser.home`, `-Djava.io.tmpdir`), übernimmt ocdeck nicht.
 - **Adressen anderer Dienste** wie `http://shipping-api/` oder
   `redis.payments.svc.cluster.local:6379` werden zu `localhost:<Port>`, mit einem Forward
   dorthin. Ein Paar wie `DB_HOST=postgres` und `DB_PORT=5432` auch. Jeder Dienst behält seinen

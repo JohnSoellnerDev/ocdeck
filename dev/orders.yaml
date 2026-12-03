@@ -503,6 +503,10 @@ spec:
             - {name: MANAGEMENT_SERVER_PORT, value: "8081"}
             - {name: CONFIG_FILE, value: /config/application.properties}
             - {name: KEYSTORE, value: /etc/checkout/keys/store.p12}
+            # Gibt es im Secret nicht: Lokal fällt die Variable weg, damit die Konfiguration der App gilt.
+            - {name: SERVER_SSL_TRUST_STORE, value: "file:/etc/checkout/keys/truststore.p12"}
+            # Relativ: bleibt, wie es ist.
+            - {name: SSL_RELATIVE, value: "file:ssl/zertifikat.p12"}
             - {name: SHIPPING_URL, value: "http://shipping-api/"}
             - {name: ORDERS_URL, value: "http://orders-api.orders-dev.svc.cluster.local:8080/"}
             - {name: PRICE_LABEL, value: "Preis in $(CURRENCY)"}
