@@ -514,17 +514,14 @@ Chromium (Pfad in `CHROMIUM_BIN`). Er legt Bildschirmfotos ab (Ordner in `SHOTS`
 
 ### Eine Version veröffentlichen
 
-1. Version in `Cargo.toml`, `app/Cargo.toml` und `app/tauri.conf.json` erhöhen und committen.
-2. Ein Tag mit derselben Version setzen und pushen:
+1. Version in `Cargo.toml`, `app/Cargo.toml` und `app/tauri.conf.json` erhöhen, einmal
+   `cargo build` (damit `Cargo.lock` mitzieht) und committen.
+2. Nach `main` pushen.
 
-   ```sh
-   git tag v0.5.0
-   git push origin v0.5.0
-   ```
-
-GitHub Actions baut dann ocdeck für Linux, macOS und Windows und legt ein Release mit den
-Archiven und ihren Prüfsummen an. Passt das Tag nicht zur Version in `Cargo.toml`, bricht der
-Lauf ab, bevor etwas veröffentlicht wird.
+Den Rest erledigen die Abläufe: Gitea legt den Tag `v<Version>` an (`.gitea/workflows/tag.yml`),
+der Spiegel bringt ihn zu GitHub, und GitHub Actions baut ocdeck für Linux, macOS und Windows
+und legt ein Release mit den Archiven und ihren Prüfsummen an. Passen die Versionen in den vier
+Dateien nicht zusammen, legt Gitea keinen Tag an.
 
 ## Lizenz
 
