@@ -9,6 +9,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { fakeIde, silentListener } = require('./ide.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const OC = path.join(ROOT, '.dev/bin/oc');
@@ -100,8 +101,6 @@ const podsOf = (app, ns = NS) =>
 /** Die kaputten Dienste in orders-dev laufen nur während der Prüfungen (siehe dev/orders.yaml). */
 const brokenDemo = (replicas) => oc('scale', '-n', 'orders-dev', `--replicas=${replicas}`, ...['invoice-service', 'pdf-renderer', 'search-indexer', 'audit-log', 'report-export'].map((d) => `deploy/${d}`));
 
-/** Antwortet hinter dem Port eine JVM mit Debug-Agent? JDWP beginnt mit diesem Gruß in beide Richtungen. */
-const jdwpHandshake = async (port) => (await echo(port, Buffer.from('JDWP-Handshake'), 5000)).toString() === 'JDWP-Handshake';
 
 function startServer(configDir, extraEnv = {}, extraArgs = []) {
   const child = spawn(BIN, ['--no-open', '--port', String(PORT), '--oc', OC, '--config-dir', configDir, ...extraArgs], {
@@ -350,7 +349,12 @@ const allActive = (profile) => async () => {
     const ordersApi = { context: CONTEXT, namespace: ORDERS, kind: 'deploy', name: 'orders-api' };
     const blockedDebug = await api('POST', '/debug/start', ordersApi);
     const blockedLevel = await api('POST', '/loggers', { ...ordersApi, logger: 'ROOT', level: 'DEBUG' });
-    check('Schreibschutz blockt Debugger und Log-Level', [blockedDebug, blockedLevel].every((r) => r.status === 403 && r.body.error.kind === 'protected'));
+    const blockedExpose = await api('POST', '/loggers/expose', { ...ordersApi, name: 'shipping-api' });
+    const blockedConceal = await api('POST', '/loggers/conceal', { ...ordersApi, name: 'shipping-api' });
+    check(
+      'Schreibschutz blockt Debugger, Log-Level und die Freigabe von /loggers',
+      [blockedDebug, blockedLevel, blockedExpose, blockedConceal].every((r) => r.status === 403 && r.body.error.kind === 'protected'),
+    );
     check('Lesen bleibt im Schreibschutz möglich', (await get('/pods' + scope())).status === 200);
     await api('PUT', '/settings', { protected_contexts: [] });
 
@@ -656,49 +660,132 @@ const allActive = (profile) => async () => {
     await setLevel('com.example.orders.OrderRepository', null);
     const afterReset = (await get('/loggers' + ordersScope({ kind: 'deploy', name: 'orders-api' }))).body.loggers;
     check('Zurücksetzen nimmt den Level wieder heraus', afterReset.find((l) => l.name === 'com.example.orders.OrderRepository')?.configured === null);
+
+    // Gibt ein Dienst /loggers nicht frei, holt ocdeck das nach: über die Umgebungsvariable, mit Neustart.
+    const shipping = { ...ordersApi, name: 'shipping-api' };
+    const shippingScope = ordersScope({ kind: 'deploy', name: 'shipping-api' });
+    const exposureVar = () =>
+      JSON.parse(oc('get', 'deploy/shipping-api', '-n', ORDERS, '-o', 'jsonpath={.spec.template.spec.containers[0].env}') || '[]').find(
+        (e) => e.name === 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE',
+      )?.value;
+    const exposureMark = () => JSON.parse(oc('get', 'deploy/shipping-api', '-n', ORDERS, '-o', 'jsonpath={.metadata.annotations}') || '{}')['ocdeck/exposure-before'];
+    const loggersReady = () => until(async () => (await get('/loggers' + shippingScope)).body?.state === 'ready', 240000, 2000);
+    const hiddenList = await get('/loggers' + shippingScope);
+    check('Ohne Freigabe von /loggers: Zustand „hidden“', hiddenList.status === 200 && hiddenList.body.state === 'hidden' && hiddenList.body.exposed === false, JSON.stringify(hiddenList.body));
+    check('Vorher sagt ocdeck, dass ein Ingress auf den Port des Actuators führt', JSON.stringify(hiddenList.body.outside) === '["Ingress shipping-api"]', JSON.stringify(hiddenList.body.outside));
+    const exposeRes = await api('POST', '/loggers/expose', shipping);
+    check(
+      'Freigeben behält die vorhandenen Endpunkte und ergänzt loggers',
+      exposeRes.status === 200 && exposureVar() === 'health,info,prometheus,loggers' && exposureMark() === '',
+      JSON.stringify(exposeRes.body) + ' ' + exposureVar(),
+    );
+    const exposedWorkload = (await get('/workloads' + ordersScope())).body.workloads.find((w) => w.name === 'shipping-api');
+    check('Der Workload meldet die Freigabe', exposedWorkload?.loggers_exposed === true);
+    check('Nach dem Neustart gibt es die Logger', !!(await loggersReady()));
+    const shippingPod = podsOf('shipping-api', ORDERS).find((p) => oc('get', 'pod', p, '-n', ORDERS, '-o', 'jsonpath={.spec.containers[0].env}').includes('loggers'));
+    const shippingDebug = () => oc('logs', shippingPod, '-n', ORDERS, '--since=8s').includes('INSERT INTO orders');
+    const shippingSet = await api('POST', '/loggers', { ...shipping, logger: 'com.example.orders.OrderRepository', level: 'DEBUG' });
+    check('Im freigegebenen Dienst wirkt der Level', shippingSet.status === 200 && shippingSet.body.failed.length === 0 && !!(await until(shippingDebug, 10000, 1000)), JSON.stringify(shippingSet.body));
+    const concealRes = await api('POST', '/loggers/conceal', shipping);
+    check('Freigabe beenden entfernt Variable und Annotation', concealRes.status === 200 && exposureVar() === undefined && exposureMark() === undefined);
+    oc('rollout', 'status', 'deploy/shipping-api', '-n', ORDERS, '--timeout=300s');
+    check('Danach ist /loggers wieder zu', (await get('/loggers' + shippingScope)).body.state === 'hidden');
+    // Stand die Variable schon am Container, kommt ihr Wert zurück.
+    oc('set', 'env', 'deploy/shipping-api', '-n', ORDERS, 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info');
+    oc('rollout', 'status', 'deploy/shipping-api', '-n', ORDERS, '--timeout=300s');
+    await api('POST', '/loggers/expose', shipping);
+    check('Ein vorhandener Wert wird ergänzt und gemerkt', exposureVar() === 'health,info,loggers' && exposureMark() === 'health,info', exposureVar());
+    await loggersReady();
+    await api('POST', '/loggers/conceal', shipping);
+    check('… und beim Beenden zurückgeschrieben', exposureVar() === 'health,info' && exposureMark() === undefined, exposureVar());
+    oc('set', 'env', 'deploy/shipping-api', '-n', ORDERS, 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE-');
+    oc('rollout', 'status', 'deploy/shipping-api', '-n', ORDERS, '--timeout=300s');
+
     const noSpring = await get('/loggers' + scope({ kind: 'deploy', name: 'ledger-service' }));
     check('Ohne Actuator eine klare Meldung', noSpring.status === 502 && /Kein Spring Boot Actuator gefunden/.test(noSpring.body.error.message), noSpring.body?.error?.message);
     check('Die Forwards dafür sind wieder zu', !!(await until(() => count('[o]c .*port-forward --namespace=orders-dev') === 0, 5000)));
 
     // --- Debuggen im Pod ---
+    // Die IDE wartet auf localhost (IntelliJ: „Listen to remote JVM“); ocdeck verbindet sie mit dem Agenten.
     const agentEnv = () => oc('get', 'deploy/orders-api', '-n', ORDERS, '-o', 'jsonpath={.spec.template.spec.containers[0].env}');
     const debugStart = await api('POST', '/debug/start', ordersApi);
     const debugPort = debugStart.body?.port;
-    check('Debuggen schaltet den Agenten am Deployment ein', debugStart.status === 200 && debugPort >= 5005 && agentEnv().includes('address=127.0.0.1:5005'), JSON.stringify(debugStart.body));
+    check(
+      'Debuggen schaltet den Agenten am Deployment ein',
+      debugStart.status === 200 && debugPort >= 5005 && debugStart.body.ide === 'waiting' && agentEnv().includes('address=127.0.0.1:5005'),
+      JSON.stringify(debugStart.body),
+    );
     const debugFwd = async () => (await get('/forwards')).body.forwards.find((f) => f.profile_id === 'debug');
-    const debugActive = await until(async () => (await debugFwd())?.state === 'active' && (await jdwpHandshake(debugPort)), 240000, 2000);
-    check('Die IDE erreicht den Debug-Agenten über localhost', !!debugActive, JSON.stringify(await debugFwd()));
-    const debugPod = (await debugFwd())?.pod;
-    const podEnv = debugPod ? oc('get', 'pod', debugPod, '-n', ORDERS, '-o', 'jsonpath={.spec.containers[0].env}') : '';
-    check('Der Forward hängt an einem Pod mit Agent', podEnv.includes('-agentlib:jdwp'), debugPod);
-    // Von einem anderen Pod aus: Die App antwortet über die Pod-Adresse, der Agent nicht.
-    const podIp = oc('get', 'pod', debugPod, '-n', ORDERS, '-o', 'jsonpath={.status.podIP}').trim();
-    const reach = (port) =>
-      spawnSync(OC, ['exec', '-n', 'payments-ext', 'deploy/runner', '--', 'bash', '-c', `timeout 3 bash -c 'exec 3<>/dev/tcp/${podIp}/${port}'`], {
-        env: { ...process.env, KUBECONFIG },
-      }).status === 0;
-    check('Der Agent lauscht im Pod nur auf 127.0.0.1', reach(8080) && !reach(5005), podIp);
-    const ordersListed = (await get('/workloads' + ordersScope())).body.workloads.find((w) => w.name === 'orders-api');
-    check('Der Workload meldet den Debugger', ordersListed?.debug === true && (await get('/debug')).body.sessions.length === 1);
-    const remembered = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).running || [];
-    check('Der Debug-Forward wird nicht für den nächsten Start gemerkt', !remembered.some(([p]) => p === 'debug'), JSON.stringify(remembered));
-    // Im Schreibschutz lässt sich der Forward trennen, aber der Agent nicht herausnehmen.
-    await api('PUT', '/settings', { protected_contexts: [CONTEXT] });
-    const lockedStop = await api('POST', '/debug/stop', ordersApi);
-    const lockedDisconnect = await api('POST', '/debug/disconnect', ordersApi);
-    await api('PUT', '/settings', { protected_contexts: [] });
-    check(
-      'Im Schreibschutz: Trennen geht, Beenden nicht',
-      lockedStop.status === 403 && lockedDisconnect.status === 200 && !(await portOpen(debugPort)) && agentEnv().includes('jdwp'),
-    );
-    const reconnected = await api('POST', '/debug/connect', ordersApi);
-    check(
-      'Verbinden öffnet den Forward wieder',
-      reconnected.status === 200 && !!(await until(async () => (await debugFwd())?.state === 'active' && (await jdwpHandshake(reconnected.body.port)), 30000, 1000)),
-    );
-    const debugStop = await api('POST', '/debug/stop', ordersApi);
-    check('Beenden nimmt den Agenten wieder heraus', debugStop.status === 200 && !agentEnv().includes('jdwp') && !(await portOpen(reconnected.body.port)));
-    check('Danach gibt es keine Debug-Sitzung mehr', (await get('/debug')).body.sessions.length === 0);
+    const ideState = async () => (await get('/debug')).body.sessions[0]?.ide;
+    check('Der Forward zum Agenten steht', !!(await until(async () => (await debugFwd())?.state === 'active', 240000, 2000)), JSON.stringify(await debugFwd()));
+    // Ein Programm auf dem Port, das selbst auf einen Debugger wartet: ocdeck verbindet es nicht.
+    const silent = silentListener(debugPort);
+    await silent.ready;
+    check('Ein Programm ohne JDWP-Gruß gilt nicht als IDE', !!(await until(async () => (await ideState()) === 'foreign', 20000, 500)));
+    await silent.close();
+    const ide = fakeIde(debugPort);
+    await ide.ready;
+    try {
+      check(
+        'ocdeck verbindet die wartende IDE mit der JVM im Pod',
+        !!(await until(async () => ide.answered >= 1 && (await ideState()) === 'connected', 40000, 500)),
+        `answered=${ide.answered} ide=${await ideState()}`,
+      );
+      const ports = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).debug_ports || {};
+      check('Der Port der IDE bleibt dem Dienst', ports[`${CONTEXT}|${ORDERS}|deployment/orders-api`] === debugPort, JSON.stringify(ports));
+      // Beendet die IDE ihre Sitzung und wartet wieder, verbindet ocdeck sie von selbst neu.
+      let answered = ide.answered;
+      ide.drop();
+      check(
+        'Trennt sich die IDE, verbindet ocdeck sie wieder',
+        !!(await until(async () => ide.answered > answered && ide.open === 1 && (await ideState()) === 'connected', 20000, 300)),
+        `answered=${ide.answered}`,
+      );
+      const debugPod = (await debugFwd())?.pod;
+      const podEnv = debugPod ? oc('get', 'pod', debugPod, '-n', ORDERS, '-o', 'jsonpath={.spec.containers[0].env}') : '';
+      check('Der Forward hängt an einem Pod mit Agent', podEnv.includes('-agentlib:jdwp'), debugPod);
+      // Von einem anderen Pod aus: Die App antwortet über die Pod-Adresse, der Agent nicht.
+      const podIp = oc('get', 'pod', debugPod, '-n', ORDERS, '-o', 'jsonpath={.status.podIP}').trim();
+      const reach = (port) =>
+        spawnSync(OC, ['exec', '-n', 'payments-ext', 'deploy/runner', '--', 'bash', '-c', `timeout 3 bash -c 'exec 3<>/dev/tcp/${podIp}/${port}'`], {
+          env: { ...process.env, KUBECONFIG },
+        }).status === 0;
+      check('Der Agent lauscht im Pod nur auf 127.0.0.1', reach(8080) && !reach(5005), podIp);
+      const ordersListed = (await get('/workloads' + ordersScope())).body.workloads.find((w) => w.name === 'orders-api');
+      check('Der Workload meldet den Debugger', ordersListed?.debug === true && (await get('/debug')).body.sessions.length === 1);
+      const remembered = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).running || [];
+      check('Der Debug-Forward wird nicht für den nächsten Start gemerkt', !remembered.some(([p]) => p === 'debug'), JSON.stringify(remembered));
+      // Startet der Pod neu, verbindet ocdeck die IDE mit dem neuen Pod, ohne dass jemand etwas tut.
+      answered = ide.answered;
+      oc('delete', 'pod', debugPod, '-n', ORDERS, '--wait=false');
+      check(
+        'Nach einem Neustart des Pods verbindet ocdeck die IDE von selbst wieder',
+        !!(await until(async () => ide.answered > answered && (await ideState()) === 'connected' && (await debugFwd())?.pod !== debugPod, 240000, 1000)),
+        `answered=${ide.answered} pod=${(await debugFwd())?.pod}`,
+      );
+      // Im Schreibschutz lässt sich die Sitzung trennen, aber der Agent nicht herausnehmen.
+      await api('PUT', '/settings', { protected_contexts: [CONTEXT] });
+      const lockedStop = await api('POST', '/debug/stop', ordersApi);
+      const lockedDisconnect = await api('POST', '/debug/disconnect', ordersApi);
+      await api('PUT', '/settings', { protected_contexts: [] });
+      check(
+        'Im Schreibschutz: Trennen geht, Beenden nicht',
+        lockedStop.status === 403 && lockedDisconnect.status === 200 && !!(await until(() => ide.open === 0, 5000, 100)) && agentEnv().includes('jdwp'),
+      );
+      check('Getrennt gibt es keine Sitzung mehr', (await get('/debug')).body.sessions.length === 0);
+      answered = ide.answered;
+      const reconnected = await api('POST', '/debug/connect', ordersApi);
+      check(
+        'Verbinden bringt die IDE wieder an den Agenten, auf demselben Port',
+        reconnected.status === 200 && reconnected.body.port === debugPort && !!(await until(async () => ide.answered > answered && (await ideState()) === 'connected', 60000, 1000)),
+        `answered=${ide.answered}`,
+      );
+      const debugStop = await api('POST', '/debug/stop', ordersApi);
+      check('Beenden nimmt den Agenten wieder heraus und trennt die IDE', debugStop.status === 200 && !agentEnv().includes('jdwp') && !!(await until(() => ide.open === 0, 5000, 100)));
+      check('Danach gibt es keine Debug-Sitzung mehr', (await get('/debug')).body.sessions.length === 0);
+    } finally {
+      await ide.close();
+    }
     oc('rollout', 'status', 'deploy/orders-api', '-n', ORDERS, '--timeout=300s');
 
     // Kommt JAVA_TOOL_OPTIONS über envFrom, würde ein eigener Wert ihn verdecken: ocdeck lässt es.

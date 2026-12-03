@@ -15,6 +15,8 @@ pub enum Event {
     Profiles,
     /// Einstellungen wurden geändert.
     Settings,
+    /// Eine Debug-Sitzung hat sich geändert, etwa weil sich die IDE verbunden hat.
+    Debug,
     /// Kurzer Hinweis für den Nutzer, z. B. dass ein Forward dauerhaft unterbrochen ist.
     Notice { text: String, problem: bool },
 }

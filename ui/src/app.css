@@ -1382,6 +1382,10 @@ button.v:hover {
   width: 28px;
   flex: none;
 }
+.lgfoot {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
 
 /* Terminal */
 .backdrop:has(.termwin) {

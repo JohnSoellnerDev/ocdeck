@@ -133,6 +133,32 @@ pub struct ForwardManager {
     running: Mutex<HashMap<Key, Running>>,
 }
 
+/// Liest die Zustände der Forwards, auch aus einer eigenen Aufgabe heraus.
+#[derive(Clone)]
+pub struct States(Arc<Mutex<HashMap<Key, ForwardStatus>>>);
+
+impl States {
+    /// Steht der Forward gerade?
+    pub fn active(&self, key: &Key) -> bool {
+        self.0.lock().unwrap().get(key).is_some_and(|s| s.state == FwState::Active)
+    }
+
+    /// Für Tests: Zustände ohne Manager, `active` steht.
+    #[cfg(test)]
+    pub fn with_active(key: &Key) -> Self {
+        let status = ForwardStatus {
+            profile_id: key.0.clone(),
+            forward_id: key.1.clone(),
+            state: FwState::Active,
+            detail: None,
+            pod: None,
+            since_ms: 0,
+            restarts: 0,
+        };
+        Self(Arc::new(Mutex::new(HashMap::from([(key.clone(), status)]))))
+    }
+}
+
 impl ForwardManager {
     pub fn new(oc: Arc<Oc>, events: broadcast::Sender<Event>) -> Self {
         Self { shared: Shared { oc, events, status: Arc::default() }, running: Mutex::default() }
@@ -140,6 +166,10 @@ impl ForwardManager {
 
     pub fn statuses(&self) -> Vec<ForwardStatus> {
         self.shared.status.lock().unwrap().values().cloned().collect()
+    }
+
+    pub fn states(&self) -> States {
+        States(self.shared.status.clone())
     }
 
     /// Läuft für dieses Profil gerade mindestens ein Aufpasser?

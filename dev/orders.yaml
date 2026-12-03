@@ -33,6 +33,8 @@ data:
 
     /** Übungsdienst: antwortet wie Spring Boot Actuator auf /actuator/loggers und loggt je nach Level. */
     public class Main {
+        static final String NAME = System.getenv().getOrDefault("APP_NAME", "orders-api");
+        static final Set<String> EXPOSED = exposure();
         static final List<String> LEVELS = List.of("OFF", "ERROR", "WARN", "INFO", "DEBUG", "TRACE");
         static final List<String> KNOWN = List.of("ROOT", "com.example", "com.example.orders",
             "com.example.orders.OrderController", "com.example.orders.OrderRepository",
@@ -54,6 +56,38 @@ data:
             }
         }
 
+        /** application.properties, falls eingebunden. Ohne sie verhält sich der Dienst wie orders-api. */
+        static Properties config() {
+            Properties props = new Properties();
+            try (var in = new java.io.FileInputStream("/config/application.properties")) {
+                props.load(in);
+                props.setProperty("present", "true");
+            } catch (IOException e) {
+                // Keine Datei.
+            }
+            return props;
+        }
+
+        /** Wie Spring Boot: Die Umgebungsvariable geht vor application.properties. */
+        static Set<String> exposure() {
+            String include = System.getenv("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE");
+            if (include == null) include = config().getProperty("management.endpoints.web.exposure.include", "health,loggers");
+            Set<String> out = new LinkedHashSet<>();
+            for (String id : include.split(",")) out.add(id.trim());
+            return out;
+        }
+
+        /** Wie Spring Boot: ohne eigenen Management-Port auf dem Port der App. */
+        static int managementPort() {
+            Properties props = config();
+            String fallback = props.containsKey("present") ? props.getProperty("server.port", "8080") : "8081";
+            return Integer.parseInt(props.getProperty("management.server.port", fallback));
+        }
+
+        static boolean exposed(String id) {
+            return EXPOSED.contains(id) || EXPOSED.contains("*");
+        }
+
         static void log(String logger, String level, String message) {
             String limit = effective(logger);
             if (!limit.equals("OFF") && LEVELS.indexOf(level) <= LEVELS.indexOf(limit)) {
@@ -65,13 +99,18 @@ data:
             HttpServer app = HttpServer.create(new InetSocketAddress(8080), 0);
             app.createContext("/", ex -> {
                 log("com.example.orders.OrderController", "DEBUG", "GET " + ex.getRequestURI());
-                reply(ex, 200, "text/plain", "orders-api\n");
+                reply(ex, 200, "text/plain", NAME + "\n");
             });
+            int managementPort = managementPort();
+            if (managementPort == 8080) {
+                app.createContext("/actuator", Main::actuator);
+            } else {
+                HttpServer management = HttpServer.create(new InetSocketAddress(managementPort), 0);
+                management.createContext("/actuator", Main::actuator);
+                management.start();
+            }
             app.start();
-            HttpServer management = HttpServer.create(new InetSocketAddress(8081), 0);
-            management.createContext("/actuator", Main::actuator);
-            management.start();
-            log("com.example.orders", "INFO", "orders-api läuft auf Port 8080, Actuator auf 8081");
+            log("com.example.orders", "INFO", NAME + " läuft auf Port 8080, Actuator auf " + managementPort + ": " + EXPOSED);
             for (long n = 1001; ; n++) {
                 Thread.sleep(3000);
                 log("com.example.orders.OrderController", "INFO", "Bestellung " + n + " angenommen");
@@ -84,12 +123,23 @@ data:
             String path = ex.getRequestURI().getPath();
             String method = ex.getRequestMethod();
             if (path.equals("/actuator")) {
-                reply(ex, 200, JSON, "{\"_links\":{\"self\":{\"href\":\"/actuator\"},\"health\":{\"href\":\"/actuator/health\"},\"loggers\":{\"href\":\"/actuator/loggers\"}}}");
-            } else if (path.equals("/actuator/health")) {
+                StringBuilder links = new StringBuilder("{\"_links\":{\"self\":{\"href\":\"/actuator\",\"templated\":false}");
+                for (String id : List.of("health", "info", "prometheus", "loggers")) {
+                    if (!exposed(id)) continue;
+                    links.append(",\"").append(id).append("\":{\"href\":\"/actuator/").append(id).append("\",\"templated\":false}");
+                    if (id.equals("health")) links.append(",\"health-path\":{\"href\":\"/actuator/health/{*path}\",\"templated\":true}");
+                    if (id.equals("loggers")) links.append(",\"loggers-name\":{\"href\":\"/actuator/loggers/{name}\",\"templated\":true}");
+                }
+                reply(ex, 200, JSON, links.append("}}").toString());
+            } else if (path.equals("/actuator/health") && exposed("health")) {
                 reply(ex, 200, JSON, "{\"status\":\"UP\"}");
-            } else if (path.equals("/actuator/loggers") && method.equals("GET")) {
+            } else if (path.equals("/actuator/info") && exposed("info")) {
+                reply(ex, 200, JSON, "{}");
+            } else if (path.equals("/actuator/prometheus") && exposed("prometheus")) {
+                reply(ex, 200, "text/plain", "jvm_threads_live_threads 12\n");
+            } else if (path.equals("/actuator/loggers") && method.equals("GET") && exposed("loggers")) {
                 reply(ex, 200, JSON, loggers());
-            } else if (path.startsWith("/actuator/loggers/") && method.equals("POST")) {
+            } else if (path.startsWith("/actuator/loggers/") && method.equals("POST") && exposed("loggers")) {
                 String name = path.substring("/actuator/loggers/".length());
                 Matcher m = LEVEL.matcher(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 String level = m.find() ? m.group(1).toUpperCase() : null;
@@ -182,6 +232,63 @@ metadata: {name: orders-api, namespace: orders-dev}
 spec:
   selector: {app: orders-api}
   ports: [{name: http, port: 8080, targetPort: http}]
+---
+# Gibt /actuator/loggers nicht frei, wie viele Dienste; ocdeck kann das nachholen. Der Actuator
+# liegt auf dem Port der App, und ein Ingress führt dorthin: Die Freigabe wäre also auch von
+# außerhalb des Clusters erreichbar, und das sagt ocdeck vorher.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: shipping-api-config, namespace: orders-dev}
+data:
+  application.properties: |
+    management.endpoints.web.exposure.include=health,info,prometheus
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: shipping-api, namespace: orders-dev}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: shipping-api}}
+  template:
+    metadata: {labels: {app: shipping-api}}
+    spec:
+      terminationGracePeriodSeconds: 2
+      containers:
+        - name: app
+          image: eclipse-temurin:21-jdk-alpine
+          command: ["java", "-Xshare:auto", "/app/Main.java"]
+          env: [{name: APP_NAME, value: shipping-api}]
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /actuator/health, port: http}
+            periodSeconds: 3
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts:
+            - {name: code, mountPath: /app}
+            - {name: config, mountPath: /config}
+      volumes:
+        - name: code
+          configMap: {name: orders-api-code}
+        - name: config
+          configMap: {name: shipping-api-config}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: shipping-api, namespace: orders-dev}
+spec:
+  selector: {app: shipping-api}
+  ports: [{name: web, port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: shipping-api, namespace: orders-dev}
+spec:
+  rules:
+    - host: shipping.example.test
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: shipping-api, port: {number: 80}}}}
 ---
 # Das Secret invoice-db gibt es nicht.
 apiVersion: apps/v1

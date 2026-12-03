@@ -259,6 +259,8 @@ pub fn router(app: AppState) -> Router {
         .route("/debug/disconnect", post(disconnect_debug))
         .route("/debug/stop", post(stop_debug))
         .route("/loggers", get(loggers).post(set_logger))
+        .route("/loggers/expose", post(expose_loggers))
+        .route("/loggers/conceal", post(conceal_loggers))
         .route("/configmaps", get(configmaps))
         .route("/secrets", get(secrets))
         .route("/secret", get(secret))
@@ -417,7 +419,7 @@ async fn start_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRe
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     writable(&app, context)?;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
-    let container = debug::app_container(&workload).ok_or_else(|| ApiError::bad_request("Der Workload hat keinen Container."))?;
+    let container = cluster::app_container(&workload).ok_or_else(|| ApiError::bad_request("Der Workload hat keinen Container."))?;
     let name = cluster::text(container, "/name").unwrap_or_default();
     let current = debug::tool_options(container);
     if current == debug::ToolOptions::Unset {
@@ -431,14 +433,14 @@ async fn start_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRe
     if let Some(value) = debug::with_agent(&current).map_err(ApiError::bad_request)? {
         debug::set_tool_options(&app.oc, context, namespace, &target, &name, Some(&value)).await?;
     }
-    let session = app.debug.connect(&app.forwards, context, namespace, &target).map_err(ApiError::bad_request)?;
+    let session = app.debug.connect(&app.forwards, &app.settings, context, namespace, &target).map_err(ApiError::bad_request)?;
     Ok(Json(json!(session)))
 }
 
 /// Öffnet nur den Forward, etwa wenn der Agent schon vor dem Start von ocdeck eingeschaltet war.
 async fn connect_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    let session = app.debug.connect(&app.forwards, context, namespace, &target).map_err(ApiError::bad_request)?;
+    let session = app.debug.connect(&app.forwards, &app.settings, context, namespace, &target).map_err(ApiError::bad_request)?;
     Ok(Json(json!(session)))
 }
 
@@ -455,7 +457,7 @@ async fn stop_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
     writable(&app, context)?;
     app.debug.disconnect(&app.forwards, context, namespace, &target).await;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
-    if let Some(container) = debug::app_container(&workload) {
+    if let Some(container) = cluster::app_container(&workload) {
         if let Some(value) = debug::without_agent(&debug::tool_options(container)) {
             let name = cluster::text(container, "/name").unwrap_or_default();
             debug::set_tool_options(&app.oc, context, namespace, &target, &name, value.as_deref()).await?;
@@ -464,15 +466,86 @@ async fn stop_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
     Ok(Json(json!({"ok": true})))
 }
 
-/// Die Logger eines Dienstes, gelesen aus seinem neuesten bereiten Pod.
+/// Die bereiten Pods, deren Logger ocdeck ändern kann. Hat ocdeck `/loggers` freigegeben, nur die
+/// mit der Freigabe; die übrigen gehen mit dem Neustart.
+async fn logger_pods(app: &App, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, ApiError> {
+    let mut pods = cluster::ready_pods(&app.oc, context, namespace, workload).await?;
+    if actuator::exposed(workload) {
+        pods.retain(actuator::pod_exposes);
+    }
+    Ok(pods)
+}
+
+/// Die Logger eines Dienstes, gelesen aus seinem neuesten bereiten Pod. `state`:
+/// - `ready`: mit der Liste,
+/// - `hidden`: Der Actuator gibt `/loggers` nicht frei; `outside` nennt Routes und Ingresses, über
+///   die eine Freigabe auch von außerhalb des Clusters erreichbar wäre,
+/// - `starting`: Nach der Freigabe ist noch kein neuer Pod bereit,
+/// - `error`: nur nach einer Freigabe, damit die Oberfläche sie trotzdem beenden kann.
+///
+/// `exposed`: Die Freigabe von ocdeck gilt.
 async fn loggers(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let exposed = actuator::exposed(&workload);
+    let failed = |message: String| Ok(Json(json!({"state": "error", "exposed": true, "message": message})));
+    let pods = logger_pods(&app, context, namespace, &workload).await?;
+    let Some(pod) = pods.first() else {
+        let wanted = workload.pointer("/spec/replicas").and_then(Value::as_u64).unwrap_or(1);
+        return match (exposed, wanted) {
+            (true, 0) => failed("Der Dienst hat keine Pods.".into()),
+            (true, _) => Ok(Json(json!({"state": "starting", "exposed": true}))),
+            _ => Err(ApiError::bad_request("Gerade ist kein Pod bereit.")),
+        };
+    };
+    match actuator::find(&app.oc, context, namespace, pod).await {
+        Ok(actuator::Actuator::Loggers(endpoint, list)) => {
+            app.actuators.lock().unwrap().insert(cluster::workload_key(context, namespace, &target), endpoint);
+            Ok(Json(json!({
+                "state": "ready", "exposed": exposed, "pods": pods.len(), "levels": list.levels, "loggers": list.loggers
+            })))
+        }
+        Ok(actuator::Actuator::Hidden { port, .. }) => {
+            let outside = if exposed { Vec::new() } else { cluster::outside(&app.oc, context, namespace, pod, port).await };
+            Ok(Json(json!({"state": "hidden", "exposed": exposed, "outside": outside})))
+        }
+        Err(e) if exposed => failed(e.message),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Gibt `/loggers` am Workload frei; seine Pods starten dabei neu.
+async fn expose_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    writable(&app, context)?;
+    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    if actuator::exposed(&workload) {
+        return Ok(Json(json!({"ok": true})));
+    }
     let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await?;
     let pod = pods.first().ok_or_else(|| ApiError::bad_request("Gerade ist kein Pod bereit."))?;
-    let (endpoint, list) = actuator::find(&app.oc, context, namespace, pod).await?;
-    app.actuators.lock().unwrap().insert(cluster::workload_key(context, namespace, &target), endpoint);
-    Ok(Json(json!({"pods": pods.len(), "levels": list.levels, "loggers": list.loggers})))
+    let (port, exposed) = match actuator::find(&app.oc, context, namespace, pod).await? {
+        actuator::Actuator::Hidden { port, exposed } => (port, exposed),
+        // Schon freigegeben; nichts zu tun.
+        actuator::Actuator::Loggers(..) => return Ok(Json(json!({"ok": true}))),
+    };
+    let container = actuator::container_for(&workload, port).ok_or_else(|| ApiError::bad_request("Der Workload hat keinen Container."))?;
+    let before = actuator::exposure_var(container).map_err(ApiError::bad_request)?;
+    let name = cluster::text(container, "/name").unwrap_or_default();
+    actuator::expose(&app.oc, context, namespace, &target, &name, &exposed, before.as_deref()).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Nimmt die Freigabe von `/loggers` zurück; die Pods starten dabei neu. Steht nur noch die
+/// Annotation da, geht nur sie.
+async fn conceal_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
+    let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
+    writable(&app, context)?;
+    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let Some(before) = actuator::marked(&workload) else { return Ok(Json(json!({"ok": true}))) };
+    let container = actuator::exposing_container(&workload).and_then(|c| cluster::text(c, "/name"));
+    actuator::conceal(&app.oc, context, namespace, &target, container.as_deref(), &before).await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 /// Setzt den Level eines Loggers in allen bereiten Pods des Dienstes.
@@ -485,17 +558,19 @@ async fn set_logger(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
     }
     writable(&app, context)?;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
-    let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await?;
+    let pods = logger_pods(&app, context, namespace, &workload).await?;
     let first = pods.first().ok_or_else(|| ApiError::bad_request("Gerade ist kein Pod bereit."))?;
     let key = cluster::workload_key(context, namespace, &target);
     let known = app.actuators.lock().unwrap().get(&key).cloned();
     let endpoint = match known {
         Some(e) => e,
-        None => {
-            let (e, _) = actuator::find(&app.oc, context, namespace, first).await?;
-            app.actuators.lock().unwrap().insert(key, e.clone());
-            e
-        }
+        None => match actuator::find(&app.oc, context, namespace, first).await? {
+            actuator::Actuator::Loggers(e, _) => {
+                app.actuators.lock().unwrap().insert(key, e.clone());
+                e
+            }
+            actuator::Actuator::Hidden { .. } => return Err(ApiError::bad_request("Der Dienst gibt /actuator/loggers nicht frei.")),
+        },
     };
     let names: Vec<String> = pods.iter().filter_map(|p| cluster::text(p, "/metadata/name")).collect();
     // Je Pod ein kurzer Forward, höchstens fünf auf einmal.
