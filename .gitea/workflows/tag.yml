@@ -1,0 +1,61 @@
+name: Tag
+
+# Ändert sich die Version in Cargo.toml, legt dieser Ablauf auf Gitea den Tag v<Version> an. Der
+# Push-Spiegel bringt ihn zu GitHub, und dort baut .github/workflows/release.yml das Release.
+#
+# Der Tag muss auf Gitea entstehen, nicht auf GitHub: Der Spiegel überträgt mit --mirror und
+# löscht auf GitHub, was es auf Gitea nicht gibt.
+#
+# Liegt unter .gitea/workflows, damit GitHub ihn nicht ausführt. Gitea liest dann nur noch dieses
+# Verzeichnis; die Abläufe unter .github/workflows laufen ohnehin nur auf GitHub.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+
+concurrency:
+  group: tag
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Tag zur Version anlegen
+        env:
+          TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          set -eu
+          repo="${GITHUB_SERVER_URL%%://*}://ci:${TOKEN}@${GITHUB_SERVER_URL#*://}/${GITHUB_REPOSITORY}.git"
+          git init -q work
+          cd work
+          git fetch -q --depth=1 "$repo" "$GITHUB_SHA"
+
+          # Die Version aus dem Abschnitt [package] einer Cargo.toml.
+          package_version() {
+            git show "FETCH_HEAD:$1" | sed -n '/^\[package\]/,/^\[/ s/^version *= *"\([^"]*\)".*/\1/p' | head -n 1
+          }
+          version=$(package_version Cargo.toml)
+          lock=$(git show FETCH_HEAD:Cargo.lock | awk '$0 == "name = \"ocdeck\"" { getline; print; exit }' | sed 's/^version = "\(.*\)"$/\1/')
+          app=$(package_version app/Cargo.toml)
+          tauri=$(git show FETCH_HEAD:app/tauri.conf.json | sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' | head -n 1)
+
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Keine gültige Version in Cargo.toml: '$version'"
+            exit 1
+          fi
+          # Das Release baut mit --locked; mit veralteter Cargo.lock schlüge es erst dort fehl.
+          if [ "$lock" != "$version" ] || [ "$app" != "$version" ] || [ "$tauri" != "$version" ]; then
+            echo "::error::Die Versionen passen nicht zusammen: Cargo.toml $version, Cargo.lock $lock, app/Cargo.toml $app, app/tauri.conf.json $tauri. Kein Tag angelegt."
+            exit 1
+          fi
+
+          if git ls-remote --exit-code --tags "$repo" "refs/tags/v$version" >/dev/null; then
+            echo "v$version gibt es schon; nichts zu tun."
+            exit 0
+          fi
+          git -c user.name=swoopy -c user.email=112830912+JohnSoellnerDev@users.noreply.github.com \
+            tag -a "v$version" -m "ocdeck $version" FETCH_HEAD
+          git push -q "$repo" "refs/tags/v$version"
+          echo "v$version angelegt. Der Spiegel bringt den Tag zu GitHub, dort entsteht das Release."
