@@ -2465,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "ocdeck"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2487,7 +2487,7 @@ dependencies = [
 
 [[package]]
 name = "ocdeck-app"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "ocdeck",
  "serde_json",
