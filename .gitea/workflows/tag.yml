@@ -32,14 +32,20 @@ jobs:
           cd work
           git fetch -q --depth=1 "$repo" "$GITHUB_SHA"
 
+          # Erst auf die Platte: Der Runner nutzt pipefail, und ein Leser, der früher aufhört als
+          # `git show`, endete sonst mit SIGPIPE.
+          for f in Cargo.toml Cargo.lock app/Cargo.toml app/tauri.conf.json; do
+            mkdir -p "$(dirname "$f")"
+            git show "FETCH_HEAD:$f" > "$f"
+          done
           # Die Version aus dem Abschnitt [package] einer Cargo.toml.
           package_version() {
-            git show "FETCH_HEAD:$1" | sed -n '/^\[package\]/,/^\[/ s/^version *= *"\([^"]*\)".*/\1/p' | head -n 1
+            sed -n '/^\[package\]/,/^\[/ s/^version *= *"\([^"]*\)".*/\1/p' "$1"
           }
           version=$(package_version Cargo.toml)
-          lock=$(git show FETCH_HEAD:Cargo.lock | awk '$0 == "name = \"ocdeck\"" { getline; print; exit }' | sed 's/^version = "\(.*\)"$/\1/')
+          lock=$(awk '$0 == "name = \"ocdeck\"" { getline; print; exit }' Cargo.lock | sed 's/^version = "\(.*\)"$/\1/')
           app=$(package_version app/Cargo.toml)
-          tauri=$(git show FETCH_HEAD:app/tauri.conf.json | sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' | head -n 1)
+          tauri=$(sed -n '0,/"version"/ s/^ *"version": *"\([^"]*\)".*/\1/p' app/tauri.conf.json)
 
           if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "::error::Keine gültige Version in Cargo.toml: '$version'"
