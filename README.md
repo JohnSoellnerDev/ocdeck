@@ -80,7 +80,7 @@ cargo install --git https://github.com/JohnSoellnerDev/ocdeck --locked ocdeck
 
 ocdeck landet in `~/.cargo/bin` (unter Windows `%USERPROFILE%\.cargo\bin`); rustup hat diesen
 Ordner schon in den PATH aufgenommen. Für eine bestimmte Version hängst du zum Beispiel
-`--tag v0.8.1` an. Zum Aktualisieren führst du denselben Befehl noch einmal aus.
+`--tag v0.8.2` an. Zum Aktualisieren führst du denselben Befehl noch einmal aus.
 
 ### Fertiges Programm
 
