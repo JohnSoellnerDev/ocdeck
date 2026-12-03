@@ -126,6 +126,8 @@ pub struct WorkloadInfo {
     pub images: Vec<String>,
     /// Läuft der Debug-Agent von ocdeck in den Pods?
     pub debug: bool,
+    /// Hat ocdeck `/actuator/loggers` freigegeben?
+    pub loggers_exposed: bool,
     /// Warum keine neuen Pods entstehen, etwa wegen der Quota.
     pub problem: Option<Diagnosis>,
 }
@@ -480,6 +482,7 @@ pub fn parse_workloads(json: &str, kind: &'static str) -> Result<Vec<WorkloadInf
                 ready: w.pointer("/status/readyReplicas").and_then(Value::as_u64).unwrap_or(0),
                 images: list(w, "/spec/template/spec/containers").filter_map(|c| text(c, "/image")).collect(),
                 debug: list(w, "/spec/template/spec/containers").any(crate::debug::has_agent),
+                loggers_exposed: crate::actuator::exposed(w),
                 problem: diagnose::workload(w),
             })
         })
@@ -588,6 +591,92 @@ pub fn parse_workload_selector(json: &str) -> Vec<(String, String)> {
 fn workload_selector(v: &Value) -> Vec<(String, String)> {
     let labels = label_map(v, "/spec/selector/matchLabels");
     if labels.is_empty() { label_map(v, "/spec/selector") } else { labels }
+}
+
+/// Der erste Container im Pod-Template eines Workloads (`oc get deployment/NAME -o json`). Dort
+/// läuft die App; Sidecars hängt der Cluster erst an die Pods selbst.
+pub fn app_container(workload: &Value) -> Option<&Value> {
+    list(workload, "/spec/template/spec/containers").next()
+}
+
+/// Über welche Routes und Ingresses `port` eines Pods von außerhalb des Clusters erreichbar ist,
+/// etwa `Route orders-api`. Die Listen sind die JSON-Antworten von `oc get … -o json`.
+pub fn outside_paths(pod: &Value, port: u16, services: &Value, routes: &Value, ingresses: &Value) -> Vec<String> {
+    let labels = label_map(pod, "/metadata/labels");
+    let port_name = list(pod, "/spec/containers")
+        .flat_map(|c| list(c, "/ports"))
+        .find(|p| p.get("containerPort").and_then(Value::as_u64) == Some(u64::from(port)))
+        .and_then(|p| text(p, "/name"));
+    // (Service, Port des Service, Name des Ports), die auf den Port im Pod zeigen.
+    let mut targets: Vec<(String, u64, Option<String>)> = Vec::new();
+    for svc in items(services) {
+        let selector = label_map(svc, "/spec/selector");
+        if selector.is_empty() || !selector.iter().all(|pair| labels.contains(pair)) {
+            continue;
+        }
+        let Some(name) = text(svc, "/metadata/name") else { continue };
+        for sp in list(svc, "/spec/ports") {
+            let Some(number) = sp.get("port").and_then(Value::as_u64) else { continue };
+            let hits = match sp.get("targetPort") {
+                Some(Value::Number(n)) => n.as_u64() == Some(u64::from(port)),
+                Some(Value::String(s)) => s.parse::<u16>().ok() == Some(port) || port_name.as_deref() == Some(s.as_str()),
+                _ => number == u64::from(port),
+            };
+            if hits {
+                targets.push((name.clone(), number, text(sp, "/name")));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for route in items(routes) {
+        let backends: Vec<String> = std::iter::once(route.pointer("/spec/to"))
+            .flatten()
+            .chain(list(route, "/spec/alternateBackends"))
+            .filter_map(|b| text(b, "/name"))
+            .collect();
+        // Ohne Port geht die Route auf alle Ports des Service.
+        let hits = targets.iter().any(|(svc, number, name)| {
+            backends.contains(svc)
+                && match route.pointer("/spec/port/targetPort") {
+                    Some(Value::Number(n)) => n.as_u64() == Some(u64::from(port)) || n.as_u64() == Some(*number),
+                    Some(Value::String(s)) => name.as_deref() == Some(s.as_str()) || s.parse::<u16>().ok() == Some(port),
+                    _ => true,
+                }
+        });
+        if let Some(name) = text(route, "/metadata/name").filter(|_| hits) {
+            out.push(format!("Route {name}"));
+        }
+    }
+    for ingress in items(ingresses) {
+        let backends = list(ingress, "/spec/rules")
+            .flat_map(|r| list(r, "/http/paths"))
+            .filter_map(|p| p.pointer("/backend/service"))
+            .chain(ingress.pointer("/spec/defaultBackend/service"));
+        let hits = backends.into_iter().any(|b| {
+            targets.iter().any(|(svc, number, name)| {
+                text(b, "/name").as_deref() == Some(svc.as_str())
+                    && (b.pointer("/port/number").and_then(Value::as_u64) == Some(*number)
+                        || (name.is_some() && text(b, "/port/name") == *name))
+            })
+        });
+        if let Some(name) = text(ingress, "/metadata/name").filter(|_| hits) {
+            out.push(format!("Ingress {name}"));
+        }
+    }
+    out
+}
+
+/// Wie `outside_paths`, mit den Listen aus dem Cluster. Fehlt eine (kein OpenShift, kein Recht),
+/// zählt sie als leer.
+pub async fn outside(oc: &Oc, context: &str, namespace: &str, pod: &Value, port: u16) -> Vec<String> {
+    let ns = format!("--namespace={namespace}");
+    let get = |kind: &'static str| {
+        let ns = ns.clone();
+        async move { oc.run(Some(context), &["get", kind, &ns, "-o", "json"]).await.ok().and_then(|j| parse(&j).ok()).unwrap_or(Value::Null) }
+    };
+    let (services, routes, ingresses) =
+        tokio::join!(get("services"), get("routes.route.openshift.io"), get("ingresses.networking.k8s.io"));
+    outside_paths(pod, port, &services, &routes, &ingresses)
 }
 
 /// Kennung eines Workloads über Cluster und Namespace hinweg, etwa für Zwischenspeicher.
@@ -986,5 +1075,25 @@ mod tests {
         let r = parse_routes(&routes.to_string()).unwrap();
         assert_eq!(r[0].url, "https://payment-api-payments-dev.apps.dev.example.internal/api");
         assert_eq!(r[1].url, "http://plain.apps.dev.example.internal");
+    }
+
+    #[test]
+    fn a_port_behind_a_route_or_ingress_is_reachable_from_outside() {
+        let pod = json!({"metadata": {"labels": {"app": "shop", "pod-template-hash": "x"}},
+            "spec": {"containers": [{"name": "app", "ports": [{"name": "http", "containerPort": 8080}, {"name": "management", "containerPort": 8081}]}]}});
+        let services = json!({"items": [
+            {"metadata": {"name": "shop"}, "spec": {"selector": {"app": "shop"}, "ports": [{"name": "web", "port": 80, "targetPort": "http"}]}},
+            {"metadata": {"name": "shop-mgmt"}, "spec": {"selector": {"app": "shop"}, "ports": [{"port": 8081}]}},
+            {"metadata": {"name": "other"}, "spec": {"selector": {"app": "other"}, "ports": [{"port": 8080}]}}]});
+        let routes = json!({"items": [
+            {"metadata": {"name": "shop"}, "spec": {"to": {"kind": "Service", "name": "shop"}, "port": {"targetPort": "web"}}},
+            {"metadata": {"name": "other"}, "spec": {"to": {"name": "other"}}}]});
+        let ingresses = json!({"items": [
+            {"metadata": {"name": "shop-in"}, "spec": {"rules": [{"http": {"paths": [{"backend": {"service": {"name": "shop", "port": {"number": 80}}}}]}}]}},
+            {"metadata": {"name": "mgmt-in"}, "spec": {"defaultBackend": {"service": {"name": "shop-mgmt", "port": {"number": 8081}}}}}]});
+        assert_eq!(outside_paths(&pod, 8080, &services, &routes, &ingresses), ["Route shop", "Ingress shop-in"]);
+        assert_eq!(outside_paths(&pod, 8081, &services, &routes, &ingresses), ["Ingress mgmt-in"]);
+        assert!(outside_paths(&pod, 8081, &services, &routes, &Value::Null).is_empty());
+        assert!(outside_paths(&pod, 9090, &services, &routes, &ingresses).is_empty());
     }
 }

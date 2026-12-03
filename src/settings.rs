@@ -1,6 +1,7 @@
 //! Einstellungen und der gemerkte Zustand zwischen zwei Starts.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -30,6 +31,10 @@ pub struct Settings {
     /// Eingeschaltete Forwards als (Profil, Forward).
     #[serde(default)]
     pub running: Vec<(String, String)>,
+    /// Port der IDE je Workload (Kontext|Namespace|Ziel), damit eine Debug-Konfiguration in der
+    /// IDE immer zum selben Dienst gehört.
+    #[serde(default)]
+    pub debug_ports: BTreeMap<String, u16>,
 }
 
 fn yes() -> bool {
@@ -38,7 +43,14 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { protected_contexts: Vec::new(), favorites: Vec::new(), notifications: true, restore: true, running: Vec::new() }
+        Self {
+            protected_contexts: Vec::new(),
+            favorites: Vec::new(),
+            notifications: true,
+            restore: true,
+            running: Vec::new(),
+            debug_ports: BTreeMap::new(),
+        }
     }
 }
 

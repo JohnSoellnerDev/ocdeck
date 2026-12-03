@@ -34,5 +34,6 @@ for d in toolbox runner cache gateway; do
 done
 # Das JDK-Image ist groß; beim ersten Mal dauert das Laden.
 "$BIN/oc" -n orders-dev rollout status deploy/orders-api --timeout=600s
+"$BIN/oc" -n orders-dev rollout status deploy/shipping-api --timeout=600s
 "$BIN/oc" get pods -A --field-selector metadata.namespace!=kube-system
 echo "Fertig. KUBECONFIG=$KUBECONFIG"

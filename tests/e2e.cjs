@@ -10,6 +10,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { fakeIde } = require('./ide.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const OC = path.join(ROOT, '.dev/bin/oc');
@@ -56,21 +57,6 @@ function redisPing(port) {
     });
     s.on('close', () => resolve(out.trim()));
     s.on('error', () => resolve(null));
-  });
-}
-
-/** Antwortet hinter dem Port eine JVM mit Debug-Agent? JDWP beginnt mit diesem Gruß in beide Richtungen. */
-function jdwpHandshake(port) {
-  return new Promise((resolve) => {
-    const s = net.connect({ host: '127.0.0.1', port });
-    let got = '';
-    s.setTimeout(5000, () => (s.destroy(), resolve(false)));
-    s.on('connect', () => s.write('JDWP-Handshake'));
-    s.on('data', (d) => {
-      got += d.toString();
-      if (got.length >= 14) (s.destroy(), resolve(got === 'JDWP-Handshake'));
-    });
-    s.on('error', () => resolve(false));
   });
 }
 
@@ -642,19 +628,48 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     await page.keyboard.press('Escape');
     check('Escape schließt die Log-Level', (await logwin.count()) === 0);
 
+    // Ein Dienst ohne /loggers in der Freigabe: ocdeck gibt es frei und nimmt es wieder zurück.
+    const shippingEnv = () => oc('get', 'deploy/shipping-api', '-n', 'orders-dev', '-o', 'jsonpath={.spec.template.spec.containers[0].env}');
+    await group('shipping-api').hover();
+    await group('shipping-api').getByRole('button', { name: 'Log-Level von shipping-api' }).click();
+    await logwin.locator('[data-phase="hidden"]').waitFor({ timeout: 30000 });
+    check('Ohne Freigabe sagt der Dialog das', (await logwin.innerText()).includes('Der Dienst gibt /actuator/loggers nicht frei.'));
+    check('… und warnt, dass ein Ingress auf den Port führt', (await logwin.locator('[data-outside]').innerText().catch(() => '')).includes('Ingress shipping-api'));
+    await shot('25-log-level-freigeben');
+    await logwin.getByRole('button', { name: 'Freigeben und neu starten' }).click();
+    await logwin.locator('[data-logger="ROOT"]').waitFor({ timeout: 240000 });
+    check('Nach der Freigabe zeigt der Dialog die Logger', shippingEnv().includes('health,info,prometheus,loggers'));
+    const concealButton = logwin.getByRole('button', { name: 'Freigabe beenden' });
+    check('Die Freigabe lässt sich beenden', (await concealButton.count()) === 1);
+    await shot('26-log-level-freigegeben');
+    await concealButton.click();
+    check('Freigabe beenden schließt den Dialog und nimmt die Variable heraus', !!(await until(async () => (await logwin.count()) === 0 && !shippingEnv().includes('EXPOSURE'), 15000, 300)));
+    oc('rollout', 'status', 'deploy/shipping-api', '-n', 'orders-dev', '--timeout=300s');
+
     // --- Debuggen im Pod ---
     await group('orders-api').hover();
     await group('orders-api').getByRole('button', { name: 'Debuggen', exact: true }).click();
     await group('orders-api').getByRole('button', { name: 'Mit Debugger neu starten?' }).click();
     const debugBar = page.locator('[data-debug="orders-api"]');
-    const debugReady = await until(async () => {
-      const m = (await debugBar.innerText().catch(() => '')).match(/Debugger auf localhost:(\d+)/);
-      return m && (await jdwpHandshake(Number(m[1]))) ? Number(m[1]) : null;
+    const idePort = await until(async () => {
+      const m = (await debugBar.innerText().catch(() => '')).match(/Warte auf IntelliJ auf Port (\d+)/);
+      return m ? Number(m[1]) : null;
     }, 240000, 1500);
-    check('Debugger über die Oberfläche: Die IDE erreicht den Agenten', !!debugReady);
-    check('Die Debug-Zeile sagt, wie Breakpoints halten', (await debugBar.innerText()).includes('Suspend „Thread“'));
+    check('Die Debug-Zeile wartet auf IntelliJ', !!idePort);
+    check('… und sagt, wie IntelliJ wartet', (await debugBar.innerText()).includes('„Listen to remote JVM“') && (await debugBar.innerText()).includes('„Auto restart“'));
     await shot('23-debugger');
-    await debugBar.getByRole('button', { name: 'Beenden' }).click();
+    const ide = fakeIde(idePort);
+    await ide.ready;
+    try {
+      const linked = await until(async () => ide.answered >= 1 && (await debugBar.innerText()).includes('Debugger verbunden'), 40000, 500);
+      check('Debugger über die Oberfläche: ocdeck verbindet die IDE mit dem Agenten', !!linked);
+      check('Verbunden sagt die Zeile, wie Breakpoints halten', (await debugBar.innerText()).includes('Suspend „Thread“') && !(await debugBar.innerText()).includes('Listen to remote JVM'));
+      await shot('24-debugger-verbunden');
+      await debugBar.getByRole('button', { name: 'Beenden' }).click();
+      check('Beenden trennt die IDE', !!(await until(() => ide.open === 0, 10000, 200)));
+    } finally {
+      await ide.close();
+    }
     const agentGone = await until(async () => (await debugBar.count()) === 0 && !oc('get', 'deploy/orders-api', '-n', 'orders-dev', '-o', 'jsonpath={.spec.template.spec.containers[0].env}').includes('jdwp'), 30000, 500);
     check('Debugger beenden nimmt den Agenten heraus', !!agentGone);
     oc('rollout', 'status', 'deploy/orders-api', '-n', 'orders-dev', '--timeout=300s');

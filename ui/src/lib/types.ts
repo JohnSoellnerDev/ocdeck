@@ -68,14 +68,33 @@ export type WorkloadInfo = {
   images: string[];
   /** Läuft der Debug-Agent von ocdeck in den Pods? */
   debug: boolean;
+  /** Hat ocdeck `/actuator/loggers` freigegeben? */
+  loggers_exposed: boolean;
   /** Warum keine neuen Pods entstehen. */
   problem: Diagnosis | null;
 };
 
-/** Ein offener Forward zum Debug-Agenten eines Workloads. */
-export type DebugSession = { context: string; namespace: string; target: string; port: number; forward_id: string };
+/** Eine Debug-Sitzung: Forward zum Agenten, die IDE wartet auf `port`. */
+export type DebugSession = {
+  context: string;
+  namespace: string;
+  target: string;
+  port: number;
+  forward_id: string;
+  /** `foreign`: Auf dem Port lauscht ein Programm, das kein Debugger ist. */
+  ide: 'waiting' | 'connected' | 'foreign';
+};
 
 export type LoggerInfo = { name: string; configured: string | null; effective: string | null; group: boolean };
+
+/** `exposed`: Die Freigabe von `/loggers` durch ocdeck gilt. */
+export type LoggersReply =
+  | { state: 'ready'; exposed: boolean; pods: number; levels: string[]; loggers: LoggerInfo[] }
+  /** `outside`: Routes und Ingresses, über die eine Freigabe von außerhalb erreichbar wäre. */
+  | { state: 'hidden'; exposed: boolean; outside: string[] }
+  | { state: 'starting'; exposed: true }
+  /** Nur nach einer Freigabe, damit sie sich trotzdem beenden lässt. */
+  | { state: 'error'; exposed: true; message: string };
 
 export type ConfigMapInfo = { name: string; data: Record<string, string> };
 export type SecretInfo = { name: string; kind: string; keys: string[] };
@@ -181,5 +200,6 @@ export type ServerEvent =
   | { type: 'forward'; data: ForwardStatus }
   | { type: 'profiles' }
   | { type: 'settings' }
+  | { type: 'debug' }
   | { type: 'notice'; data: { text: string; problem: boolean } }
   | { type: 'resync' };

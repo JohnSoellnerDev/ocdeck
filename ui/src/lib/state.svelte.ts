@@ -320,6 +320,8 @@ function onEvent(e: ServerEvent) {
     notify(e.data.text, e.data.problem ? 'err' : 'ok');
   } else if (e.type === 'settings') {
     void api.settings().then((s) => (ui.settings = s));
+  } else if (e.type === 'debug') {
+    void loadDebugSessions().catch(() => {});
   } else {
     void resync();
   }

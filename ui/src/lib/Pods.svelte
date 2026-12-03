@@ -92,7 +92,7 @@
     const call = { start: api.startDebug, connect: api.connectDebug, disconnect: api.disconnectDebug, stop: api.stopDebug }[action];
     const done = {
       start: `${w.name} startet mit Debugger neu`,
-      connect: 'Debugger verbunden',
+      connect: 'Debug-Forward offen',
       disconnect: 'Debugger getrennt',
       stop: `${w.name} startet ohne Debugger neu`,
     }[action];
@@ -102,21 +102,35 @@
     }, done);
   }
 
-  /** Was die Debug-Zeile über den Forward sagt. `connect`: Der Forward läuft nicht und lässt sich neu öffnen. */
-  function debugText(w: WorkloadInfo): { tone: 'ok' | 'warn' | 'err'; text: string; connect: boolean } {
+  type DebugLine = {
+    tone: 'ok' | 'warn' | 'err';
+    text: string;
+    /** Der Forward läuft nicht und lässt sich neu öffnen. */
+    connect: boolean;
+    /** Darunter: wie IntelliJ wartet (`setup`) oder worauf bei Breakpoints zu achten ist (`suspend`). */
+    hint: 'setup' | 'suspend' | null;
+  };
+
+  /** Was die Debug-Zeile über den Forward und die IDE sagt. */
+  function debugText(w: WorkloadInfo): DebugLine {
     const session = debugSession(ref(w));
-    if (!session) return { tone: 'warn', text: 'Debug-Agent an', connect: true };
+    if (!session) return { tone: 'warn', text: 'Debug-Agent an', connect: true, hint: null };
     const fw = debugForward(session);
     switch (fw?.state) {
       case 'active':
-        return { tone: 'ok', text: `Debugger auf localhost:${session.port}`, connect: false };
+        if (session.ide === 'connected') return { tone: 'ok', text: 'Debugger verbunden', connect: false, hint: 'suspend' };
+        if (session.ide === 'foreign')
+          return { tone: 'err', text: `Auf Port ${session.port} lauscht ein anderes Programm`, connect: false, hint: null };
+        return { tone: 'warn', text: `Warte auf IntelliJ auf Port ${session.port}`, connect: false, hint: 'setup' };
       case 'port_busy':
-        return { tone: 'err', text: fw.detail ?? 'Port belegt', connect: false };
+        return { tone: 'err', text: fw.detail ?? 'Port belegt', connect: false, hint: null };
       case 'failed':
       case 'stopped':
-        return { tone: 'err', text: fw.detail ?? 'Der Forward steht nicht', connect: true };
+        return { tone: 'err', text: fw.detail ?? 'Der Forward steht nicht', connect: true, hint: null };
       default:
-        return { tone: 'warn', text: w.debug ? 'Pods starten mit Debug-Agent …' : 'Debug-Agent fehlt in den Pods', connect: false };
+        return w.debug
+          ? { tone: 'warn', text: 'Pods starten mit Debug-Agent …', connect: false, hint: 'setup' }
+          : { tone: 'warn', text: 'Debug-Agent fehlt in den Pods', connect: false, hint: null };
     }
   }
 </script>
@@ -163,7 +177,13 @@
               </button>
             {/if}
           {/if}
-          <button class="icon" aria-label="Log-Level von {g.name}" title="Log-Level" onclick={() => (ui.loggers = ref(w))}>
+          <button
+            class="icon"
+            class:active={w.loggers_exposed}
+            aria-label="Log-Level von {g.name}"
+            title={w.loggers_exposed ? 'Log-Level · /loggers von ocdeck freigegeben' : 'Log-Level'}
+            onclick={() => (ui.loggers = ref(w))}
+          >
             <Icon name="levels" size={14} />
           </button>
         {/if}
@@ -194,7 +214,13 @@
           <button class="btn sm" disabled={busy} onclick={() => debug(w, 'disconnect')}>Trennen</button>
         {/if}
       </div>
-      {#if d.tone === 'ok'}
+      {#if d.hint === 'setup'}
+        {@const port = debugSession(ref(w))?.port}
+        <span class="faint">
+          IntelliJ: Run › Edit Configurations › + › Remote JVM Debug, „Listen to remote JVM“, Port {port}, „Auto restart“ an,
+          dann Debug.
+        </span>
+      {:else if d.hint === 'suspend'}
         <span class="faint">
           Breakpoints mit Suspend „Thread“ setzen, sonst startet die Liveness-Probe den Pod neu.{w.replicas > 1
             ? ` Der Debugger hängt an einem von ${w.replicas} Pods.`

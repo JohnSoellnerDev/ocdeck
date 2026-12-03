@@ -80,6 +80,7 @@ pub async fn launch(options: Options) -> Result<Instance, String> {
     let oc = Arc::new(oc::Oc::new(options.oc, events.clone()));
     let app = Arc::new(server::App {
         forwards: forward::ForwardManager::new(oc.clone(), events.clone()),
+        debug: debug::Sessions::new(events.clone()),
         oc,
         store,
         settings,
@@ -90,7 +91,6 @@ pub async fn launch(options: Options) -> Result<Instance, String> {
         openshift: Mutex::new(HashMap::new()),
         quit: Notify::new(),
         downloads: Default::default(),
-        debug: Default::default(),
         actuators: Mutex::new(HashMap::new()),
     });
 

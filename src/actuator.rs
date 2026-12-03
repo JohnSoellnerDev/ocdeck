@@ -1,9 +1,15 @@
 //! Log-Level zur Laufzeit ändern, über Spring Boot Actuator (`/actuator/loggers`).
 //!
 //! ocdeck öffnet je Pod einen kurzen `oc port-forward` und schickt die Anfrage darüber an
-//! localhost; nichts geht an andere Adressen. Der Dienst muss den Endpunkt freigeben
-//! (`management.endpoints.web.exposure.include=health,loggers`). Ein geänderter Level gilt in
-//! jedem Pod, bis er neu startet.
+//! localhost; nichts geht an andere Adressen. Ein geänderter Level gilt in jedem Pod, bis er neu
+//! startet.
+//!
+//! Gibt der Dienst `/loggers` nicht frei, kann ocdeck das nachholen: Die Umgebungsvariable
+//! `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE` am Workload geht in Spring Boot vor `application.yml`.
+//! Ihr Wert sind die schon freigegebenen Endpunkte (aus `GET /actuator`) und `loggers`. Das startet
+//! die Pods neu. Eine Annotation am Workload merkt sich den vorigen Wert, bis „Freigabe beenden“
+//! ihn zurückschreibt. Solange ist `/loggers` für alle offen, die den Pod im Cluster erreichen;
+//! deshalb nur in Dev-Umgebungen.
 
 use std::{
     sync::{Arc, Mutex},
@@ -23,6 +29,12 @@ use crate::{
     cluster::{list, text},
     oc::{classify, tidy_stderr, Oc, OcError, OcErrorKind},
 };
+
+/// Spring Boot liest daraus, welche Endpunkte über HTTP erreichbar sind.
+pub const EXPOSURE_VAR: &str = "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE";
+/// Annotation am Workload, solange ocdeck `/loggers` freigegeben hat. Ihr Wert: der vorige Wert von
+/// `EXPOSURE_VAR` am Container, leer, wenn die Variable dort nicht stand.
+pub const MARK: &str = "ocdeck/exposure-before";
 
 /// Die Level von Spring Boot; FATAL kennen nur manche Log-Systeme (Log4j2), die übrigen lehnen es ab.
 pub const LEVELS: [&str; 7] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "OFF"];
@@ -58,6 +70,13 @@ pub struct Loggers {
     pub loggers: Vec<Logger>,
 }
 
+/// Was der Actuator eines Pods bietet.
+pub enum Actuator {
+    Loggers(Endpoint, Loggers),
+    /// Den Actuator gibt es auf `port`, `/loggers` ist aber nicht freigegeben. `exposed`: was es ist.
+    Hidden { port: u16, exposed: Vec<String> },
+}
+
 pub fn valid_logger(name: &str) -> bool {
     !name.is_empty() && name.len() <= 300 && name.chars().all(|c| c.is_ascii_alphanumeric() || "._$-".contains(c))
 }
@@ -86,6 +105,119 @@ pub fn parse_loggers(body: &str) -> Option<Loggers> {
         loggers.push(Logger { name: name.clone(), configured: text(g, "/configuredLevel"), effective: None, group: true });
     }
     Some(Loggers { levels, loggers })
+}
+
+/// Die freigegebenen Endpunkte aus `GET /actuator`, etwa `health` und `info`. `None`, wenn die
+/// Antwort nicht vom Actuator stammt.
+pub fn parse_exposure(body: &str) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let links = v.get("_links")?.as_object()?;
+    // Neben jedem Endpunkt stehen Vorlagen wie `health-path`; die sind keine eigenen Endpunkte.
+    Some(
+        links
+            .iter()
+            .filter(|(id, link)| *id != "self" && link.get("templated").and_then(Value::as_bool) != Some(true))
+            .map(|(id, _)| id.clone())
+            .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)))
+            .collect(),
+    )
+}
+
+/// Der Wert für `EXPOSURE_VAR`: was schon freigegeben ist, und `loggers`.
+pub fn exposure_with_loggers(exposed: &[String]) -> String {
+    let mut ids: Vec<&str> = exposed.iter().map(String::as_str).filter(|id| *id != "loggers").collect();
+    ids.push("loggers");
+    ids.join(",")
+}
+
+/// Der vorige Wert, wenn ocdeck `/loggers` am Workload freigegeben hat.
+pub fn marked(workload: &Value) -> Option<String> {
+    workload.pointer("/metadata/annotations").and_then(|a| a.get(MARK)).and_then(Value::as_str).map(str::to_string)
+}
+
+/// Gilt die Freigabe von ocdeck am Workload? Die Annotation allein reicht nicht: Nach
+/// `oc rollout undo` oder einem halb gescheiterten Schreiben steht sie ohne die Variable da.
+pub fn exposed(workload: &Value) -> bool {
+    marked(workload).is_some() && workload.pointer("/spec/template").is_some_and(pod_exposes)
+}
+
+/// Der Container im Pod-Template, an dem die Variable gesetzt wird: der mit dem Port des
+/// Actuators, sonst der erste.
+pub fn container_for(workload: &Value, port: u16) -> Option<&Value> {
+    list(workload, "/spec/template/spec/containers")
+        .find(|c| list(c, "/ports").any(|p| p.get("containerPort").and_then(Value::as_u64) == Some(u64::from(port))))
+        .or_else(|| crate::cluster::app_container(workload))
+}
+
+/// Der Container im Pod-Template, an dem ocdeck die Variable gesetzt hat.
+pub fn exposing_container(workload: &Value) -> Option<&Value> {
+    list(workload, "/spec/template/spec/containers").find(|c| container_exposes(c))
+}
+
+/// Gibt ein Container im Pod `/loggers` über `EXPOSURE_VAR` frei? Nach der Freigabe kommen nur noch
+/// solche Pods in Frage; die alten verschwinden mit dem Neustart.
+pub fn pod_exposes(pod: &Value) -> bool {
+    list(pod, "/spec/containers").any(container_exposes)
+}
+
+fn container_exposes(container: &Value) -> bool {
+    list(container, "/env").any(|e| {
+        text(e, "/name").as_deref() == Some(EXPOSURE_VAR)
+            && text(e, "/value").is_some_and(|v| v.split(',').any(|id| matches!(id.trim(), "loggers" | "*")))
+    })
+}
+
+/// `EXPOSURE_VAR`, wie es am Container steht. Kommt der Wert aus einer ConfigMap oder einem Secret,
+/// ändert ocdeck ihn nicht: Zurückschreiben ließe sich nur der Wert, nicht die Quelle.
+pub fn exposure_var(container: &Value) -> Result<Option<String>, String> {
+    match list(container, "/env").find(|e| text(e, "/name").as_deref() == Some(EXPOSURE_VAR)) {
+        None => Ok(None),
+        Some(e) if e.get("valueFrom").is_some() => {
+            Err(format!("{EXPOSURE_VAR} kommt am Container aus einer ConfigMap oder einem Secret. Dort loggers ergänzen."))
+        }
+        Some(e) => Ok(text(e, "/value").filter(|v| !v.is_empty())),
+    }
+}
+
+/// Gibt `/loggers` am Workload frei. Das startet seine Pods neu.
+pub async fn expose(
+    oc: &Oc,
+    context: &str,
+    namespace: &str,
+    target: &str,
+    container: &str,
+    exposed: &[String],
+    before: Option<&str>,
+) -> Result<(), OcError> {
+    let ns = format!("--namespace={namespace}");
+    let mark = format!("{MARK}={}", before.unwrap_or_default());
+    oc.run(Some(context), &["annotate", target, &ns, "--overwrite", &mark]).await?;
+    let assignment = format!("{EXPOSURE_VAR}={}", exposure_with_loggers(exposed));
+    let containers = format!("--containers={container}");
+    if let Err(e) = oc.run(Some(context), &["set", "env", target, &ns, &containers, &assignment]).await {
+        let _ = oc.run(Some(context), &["annotate", target, &ns, &format!("{MARK}-")]).await;
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Schreibt den Wert von vor der Freigabe an `container` zurück (oder entfernt die Variable) und
+/// danach die Annotation. Das startet die Pods neu. Ohne `container` nur die Annotation.
+pub async fn conceal(
+    oc: &Oc,
+    context: &str,
+    namespace: &str,
+    target: &str,
+    container: Option<&str>,
+    before: &str,
+) -> Result<(), OcError> {
+    let ns = format!("--namespace={namespace}");
+    if let Some(container) = container {
+        let containers = format!("--containers={container}");
+        let assignment = if before.is_empty() { format!("{EXPOSURE_VAR}-") } else { format!("{EXPOSURE_VAR}={before}") };
+        oc.run(Some(context), &["set", "env", target, &ns, &containers, &assignment]).await?;
+    }
+    oc.run(Some(context), &["annotate", target, &ns, &format!("{MARK}-")]).await.map(|_| ())
 }
 
 /// Ports und Pfade, unter denen der Actuator liegen kann, die wahrscheinlichsten zuerst.
@@ -281,8 +413,8 @@ fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
 /// Was ein Port über den Actuator verrät.
 enum Probe {
     Found(Endpoint, Loggers),
-    /// Den Actuator gibt es, aber `/loggers` ist nicht freigegeben.
-    Hidden,
+    /// Den Actuator gibt es, aber `/loggers` ist nicht freigegeben. Dabei: was freigegeben ist.
+    Hidden(u16, Vec<String>),
     /// Der Actuator verlangt eine Anmeldung.
     Locked,
     Nothing,
@@ -307,8 +439,8 @@ async fn probe(oc: &Oc, context: &str, namespace: &str, pod: &str, port: u16, ba
             Ok((401 | 403, _)) => outcome = Probe::Locked,
             Ok((404, _)) => {
                 if let Ok((200, body)) = http(tunnel.local, "GET", &base, None).await {
-                    if body.contains("\"_links\"") {
-                        outcome = Probe::Hidden;
+                    if let Some(exposed) = parse_exposure(&body) {
+                        outcome = Probe::Hidden(port, exposed);
                     }
                 }
             }
@@ -322,7 +454,7 @@ async fn probe(oc: &Oc, context: &str, namespace: &str, pod: &str, port: u16, ba
 
 /// Sucht den Actuator in `pod` (JSON des Pods) und liefert ihn mit der Liste der Logger.
 /// Alle Ports werden zugleich ausprobiert, jeder über einen eigenen Forward.
-pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Result<(Endpoint, Loggers), OcError> {
+pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Result<Actuator, OcError> {
     let name = text(pod, "/metadata/name").unwrap_or_default();
     let candidates = candidates(pod);
     let mut ports: Vec<u16> = Vec::new();
@@ -336,24 +468,25 @@ pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Resul
         probe(oc, context, namespace, &name, port, bases)
     });
     let results = join_all(probes).await;
-    let (mut hidden, mut locked, mut reached) = (false, false, false);
+    let (mut hidden, mut locked, mut reached) = (None, false, false);
     let mut failure: Option<OcError> = None;
     for result in results {
         match result {
-            Probe::Found(endpoint, loggers) => return Ok((endpoint, loggers)),
-            Probe::Hidden => hidden = true,
+            Probe::Found(endpoint, loggers) => return Ok(Actuator::Loggers(endpoint, loggers)),
+            Probe::Hidden(port, exposed) => hidden = Some((port, exposed)),
             Probe::Locked => locked = true,
             Probe::Nothing => reached = true,
             Probe::Failed(e) => failure = failure.or(Some(e)),
         }
     }
+    if let Some((port, exposed)) = hidden {
+        return Ok(Actuator::Hidden { port, exposed });
+    }
     // Kam kein einziger Forward zustande, liegt es daran und nicht am Dienst.
-    if let (false, false, false, Some(e)) = (hidden, locked, reached, failure) {
+    if let (false, false, Some(e)) = (locked, reached, failure) {
         return Err(e);
     }
-    let message = if hidden {
-        "Der Actuator gibt /loggers nicht frei. Im Dienst eintragen: management.endpoints.web.exposure.include=health,loggers".to_string()
-    } else if locked {
+    let message = if locked {
         "Der Actuator verlangt eine Anmeldung; ocdeck kommt an /loggers nicht heran.".to_string()
     } else {
         let tried = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
@@ -425,6 +558,46 @@ mod tests {
         let odd = serde_json::json!({"spec": {"containers": [{"name": "app", "env": [
             {"name": "MANAGEMENT_ENDPOINTS_WEB_BASE_PATH", "value": "/a b\r\nX: 1"}]}]}});
         assert!(candidates(&odd).iter().all(|e| e.base == "/actuator"));
+    }
+
+    #[test]
+    fn the_exposure_keeps_what_is_there_and_adds_loggers() {
+        let body = r#"{"_links":{"self":{"href":"http://localhost:8081/actuator","templated":false},
+            "health":{"href":"http://localhost:8081/actuator/health","templated":false},
+            "health-path":{"href":"http://localhost:8081/actuator/health/{*path}","templated":true},
+            "info":{"href":"http://localhost:8081/actuator/info"},"prometheus":{"href":"/actuator/prometheus","templated":false}}}"#;
+        let exposed = parse_exposure(body).unwrap();
+        assert_eq!(exposed, ["health", "info", "prometheus"]);
+        assert_eq!(exposure_with_loggers(&exposed), "health,info,prometheus,loggers");
+        assert_eq!(exposure_with_loggers(&["loggers".into(), "health".into()]), "health,loggers");
+        assert!(parse_exposure(r#"{"status":"UP"}"#).is_none());
+    }
+
+    #[test]
+    fn the_previous_value_and_new_pods_are_recognized() {
+        let workload = serde_json::json!({"metadata": {"annotations": {MARK: ""}}});
+        assert_eq!(marked(&workload).as_deref(), Some(""));
+        assert_eq!(marked(&serde_json::json!({"metadata": {}})), None);
+
+        let container = |env: Value| serde_json::json!({"name": "app", "env": env});
+        assert_eq!(exposure_var(&container(serde_json::json!([]))), Ok(None));
+        assert_eq!(exposure_var(&container(serde_json::json!([{"name": EXPOSURE_VAR, "value": "health"}]))), Ok(Some("health".into())));
+        assert!(exposure_var(&container(serde_json::json!([{"name": EXPOSURE_VAR, "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]))).is_err());
+
+        let pod = |value: &str| serde_json::json!({"spec": {"containers": [{"name": "app", "env": [{"name": EXPOSURE_VAR, "value": value}]}]}});
+        assert!(pod_exposes(&pod("health,loggers")) && pod_exposes(&pod("*")));
+        assert!(!pod_exposes(&pod("health,info")) && !pod_exposes(&serde_json::json!({"spec": {"containers": [{"name": "app"}]}})));
+
+        // Die Annotation ohne die Variable (etwa nach `oc rollout undo`) gilt nicht als Freigabe.
+        let workload = |env: Value| serde_json::json!({"metadata": {"annotations": {MARK: ""}}, "spec": {"template": {"spec": {"containers": [
+            {"name": "proxy", "ports": [{"containerPort": 15000}]},
+            {"name": "app", "ports": [{"containerPort": 8080}], "env": env}]}}}});
+        let on = workload(serde_json::json!([{"name": EXPOSURE_VAR, "value": "health,loggers"}]));
+        assert!(exposed(&on) && !exposed(&workload(serde_json::json!([]))));
+        assert_eq!(exposing_container(&on).and_then(|c| text(c, "/name")).as_deref(), Some("app"));
+        // Die Variable kommt an den Container mit dem Port des Actuators.
+        assert_eq!(container_for(&on, 8080).and_then(|c| text(c, "/name")).as_deref(), Some("app"));
+        assert_eq!(container_for(&on, 9999).and_then(|c| text(c, "/name")).as_deref(), Some("proxy"));
     }
 
     #[test]

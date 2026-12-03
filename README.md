@@ -41,9 +41,11 @@ zeigt jeden Befehl, den es ausführt. Es läuft nur auf deinem Rechner.
 **Java und Spring Boot**
 
 - **Log-Level zur Laufzeit ändern**, in allen Pods eines Dienstes auf einmal, ohne Neustart.
-  DEBUG für ein Paket an, Fehler finden, wieder aus.
-- **Im Pod debuggen**: Ein Klick startet den Dienst mit Debug-Agent, IntelliJ verbindet sich
-  mit `localhost:5005`. Breakpoints halten im Code, der im Cluster läuft.
+  DEBUG für ein Paket an, Fehler finden, wieder aus. Gibt der Dienst `/actuator/loggers` nicht
+  frei, holt ocdeck das mit einem Klick nach.
+- **Im Pod debuggen**: Ein Klick startet den Dienst mit Debug-Agent, ocdeck verbindet IntelliJ
+  von selbst damit, auch nach jedem Neustart des Pods. Breakpoints halten im Code, der im
+  Cluster läuft.
 
 **Drumherum**
 
@@ -260,11 +262,20 @@ Level aus seiner Konfiguration.
 
 ![Log-Level eines Dienstes](docs/screenshots/log-level.png)
 
-Der Dienst muss den Endpunkt freigeben:
+Gibt der Dienst `/actuator/loggers` nicht frei, steht das im Dialog, daneben „Freigeben und neu
+starten“. ocdeck setzt dann `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE` am Deployment: was der
+Dienst schon freigibt (laut `GET /actuator`) und `loggers`. Die Variable geht in Spring Boot vor
+`application.yml`. Die Pods starten damit einmal neu, danach geht alles ohne Neustart.
+„Freigabe beenden“ schreibt den alten Stand zurück und startet die Pods noch einmal neu. Den
+merkt sich ocdeck in der Annotation `ocdeck/exposure-before` am Deployment.
 
-```properties
-management.endpoints.web.exposure.include=health,loggers
-```
+Solange die Freigabe gilt, kann jeder Log-Level setzen, der den Port des Actuators erreicht:
+jeder Pod im Cluster und, wenn eine Route oder ein Ingress auf den Port führt, auch jeder von
+außen. Wer dort `TRACE` einschaltet, kann Anfragen samt Tokens ins Log schreiben lassen. Führt
+eine Route oder ein Ingress auf den Port, sagt der Dialog das vor dem Freigeben. Gib `/loggers`
+deshalb nur in Dev-Umgebungen frei.
+
+![Freigabe von /loggers](docs/screenshots/log-level-freigabe.png)
 
 ocdeck findet den Actuator auf den Ports des Containers, auch auf einem eigenen
 Management-Port (`MANAGEMENT_SERVER_PORT`) und hinter einem Kontextpfad
@@ -272,23 +283,36 @@ Management-Port (`MANAGEMENT_SERVER_PORT`) und hinter einem Kontextpfad
 
 ### 10. Im Pod debuggen
 
-Fahr über einen Java-Dienst, klick auf den Käfer und bestätige „Mit Debugger neu starten?“.
-ocdeck trägt den Debug-Agenten der JVM in `JAVA_TOOL_OPTIONS` ein; die Pods starten damit neu.
-Sobald einer bereit ist, steht unter dem Dienst „Debugger auf localhost:5005“.
+IntelliJ wartet, ocdeck verbindet. Einmal je Projekt in IntelliJ einrichten:
 
-In IntelliJ legst du einmal eine Run-Configuration „Remote JVM Debug“ an: Host `localhost`,
-Port `5005`. Starte sie, setz Breakpoints und schick eine Anfrage an den Dienst. Der Debugger
-hält im Code, der im Cluster läuft.
+1. Run › Edit Configurations › + › Remote JVM Debug.
+2. Debugger mode „Listen to remote JVM“, Port `5005`, „Auto restart“ an.
+3. Mit dem Käfer starten. IntelliJ wartet jetzt auf die JVM.
+
+Dann in ocdeck über den Java-Dienst fahren, auf den Käfer klicken und „Mit Debugger neu
+starten?“ bestätigen. ocdeck trägt den Debug-Agenten der JVM in `JAVA_TOOL_OPTIONS` ein; die
+Pods starten damit neu. Unter dem Dienst steht „Warte auf IntelliJ auf Port 5005“, bis ocdeck
+IntelliJ mit der JVM im Pod verbunden hat; dann „Debugger verbunden“. Startet der Pod neu,
+verbindet ocdeck wieder von selbst.
 
 ![Debugger an einem Dienst](docs/screenshots/debugger.png)
 
-Stell die Breakpoints auf Suspend „Thread“ (Rechtsklick auf den Breakpoint). Mit „All“ hält
-die ganze JVM an, die Liveness-Probe bekommt keine Antwort mehr, und OpenShift startet den Pod
-neu. Hat der Dienst mehrere Pods, hängt der Debugger an einem davon; zum Debuggen hilft es,
-auf einen Pod herunterzuskalieren.
+Breakpoints setzt du wie sonst auch: links neben die Zeilennummer klicken. Dann die Stelle
+auslösen, etwa mit einer Anfrage an den Dienst über einen Forward. Der Code in IntelliJ muss
+dem Stand im Pod entsprechen, sonst halten die Breakpoints an der falschen Zeile.
+
+Stell die Breakpoints auf Suspend „Thread“: Rechtsklick auf den roten Punkt, „Thread“, „Make
+Default“. Mit „All“ hält die ganze JVM an, die Liveness-Probe bekommt keine Antwort mehr, und
+OpenShift startet den Pod neu. Hat der Dienst mehrere Pods, hängt der Debugger an einem davon;
+zum Debuggen hilft es, auf einen Pod herunterzuskalieren.
+
+Jeder Dienst behält seinen Port: der erste 5005, der nächste 5006 und so weiter. Die Zeile
+unter dem Dienst nennt ihn; in IntelliJ gehört dazu je eine Konfiguration. Lauscht auf dem Port
+ein anderes Programm als ein Debugger, sagt die Zeile das.
 
 „Beenden“ nimmt den Agenten wieder heraus; die Pods starten dabei noch einmal neu. Bis dahin
-bleibt er an, auch wenn ocdeck beendet wird. Im Schreibschutz trennt „Trennen“ nur den Forward.
+bleibt er an, auch wenn ocdeck beendet wird. Im Schreibschutz trennt „Trennen“ nur die
+Verbindung.
 
 Der Agent lauscht im Pod nur auf 127.0.0.1. Andere Pods kommen nicht an ihn heran, nur
 `oc port-forward` (wer das Recht `pods/portforward` hat) und Container im selben Pod. Wer sich
@@ -417,7 +441,11 @@ sich `Cargo.lock` ändert). Danach geht es mit `cargo build --release --offline`
   davon, damit nichts verdeckt wird. Das Image prüft es mit `printenv` im laufenden Pod; fehlt
   das, bleibt ein Wert aus dem Image unbemerkt. Startet der Container mehrere JVMs, scheitert
   jede weitere am belegten Port 5005.
-- Log-Level: Ein Actuator nur über HTTPS oder hinter einer Anmeldung geht nicht.
+- Log-Level: Ein Actuator nur über HTTPS oder hinter einer Anmeldung geht nicht. Die Freigabe
+  von `/loggers` greift nicht, wenn der Dienst die Freigabe über die Kommandozeile oder einen
+  Config-Server setzt; das sagt der Dialog dann. Sie braucht die Übersicht unter `/actuator`.
+- Debuggen: Die IDE muss auf ocdeck warten („Listen to remote JVM“). IntelliJ und Eclipse
+  können das; eine IDE, die sich nur selbst verbindet, nicht.
 
 ## Fenster mit Icon in der Menüleiste
 
@@ -447,8 +475,8 @@ Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
 - `src/logs.rs` und `src/shell.rs` sind Logs und Terminal.
 - `src/files.rs` sind die Dateien in einem Container.
 - `src/diagnose.rs` sagt, warum ein Pod nicht läuft.
-- `src/debug.rs` schaltet den Debug-Agenten ein und hält den Forward zu ihm.
-- `src/actuator.rs` liest und setzt Log-Level über Spring Boot Actuator.
+- `src/debug.rs` schaltet den Debug-Agenten ein und verbindet die wartende IDE mit ihm.
+- `src/actuator.rs` liest und setzt Log-Level über Spring Boot Actuator und gibt `/loggers` frei.
 - `src/watch.rs` und `src/notify.rs` melden Probleme.
 - `src/server.rs` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token).
 - `src/runtime.rs` und `src/main.rs` sind die Befehlszeile.

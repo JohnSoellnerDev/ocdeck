@@ -14,7 +14,7 @@ import type {
   ForwardStatus,
   Listing,
   LogLine,
-  LoggerInfo,
+  LoggersReply,
   LogMessage,
   NamespaceInfo,
   PodDetail,
@@ -164,8 +164,10 @@ export const api = {
   /** Schließt nur den Forward; der Agent bleibt im Workload. */
   disconnectDebug: (w: WorkloadRef) => call<{ ok: true }>('POST', '/debug/disconnect', w),
   stopDebug: (w: WorkloadRef) => call<{ ok: true }>('POST', '/debug/stop', w),
-  loggers: (w: WorkloadRef) =>
-    call<{ pods: number; levels: string[]; loggers: LoggerInfo[] }>('GET', '/loggers' + query(w)),
+  loggers: (w: WorkloadRef) => call<LoggersReply>('GET', '/loggers' + query(w)),
+  /** Gibt `/actuator/loggers` am Workload frei; die Pods starten neu. */
+  exposeLoggers: (w: WorkloadRef) => call<{ ok: true }>('POST', '/loggers/expose', w),
+  concealLoggers: (w: WorkloadRef) => call<{ ok: true }>('POST', '/loggers/conceal', w),
   /** `level: null` setzt den Logger zurück. */
   setLogger: (w: WorkloadRef, logger: string, level: string | null) =>
     call<{ pods: number; failed: { pod: string; message: string }[] }>('POST', '/loggers', { ...w, logger, level }),
