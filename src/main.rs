@@ -47,6 +47,18 @@ enum Cmd {
     },
     /// Stoppt ein Profil.
     Down { profile: String },
+    /// Bereitet den lokalen Start eines Dienstes vor; IntelliJ ruft das vor dem Start auf. Holt die
+    /// Werte aus dem Cluster in die Env-Datei, öffnet die Forwards und leitet auf Wunsch um.
+    Local {
+        /// Kennung des lokalen Starts, z. B. `orders-api`.
+        id: String,
+        /// Beendet den lokalen Start: Umleitung zurück in den Cluster, Forwards zu.
+        #[arg(long)]
+        stop: bool,
+        /// Wie viele Sekunden höchstens auf die Forwards gewartet wird.
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
     /// Zeigt Profile und den Zustand ihrer Forwards.
     Status,
     /// Öffnet die Oberfläche des laufenden ocdeck im Browser.
@@ -77,6 +89,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         None | Some(Cmd::Serve) => serve(&cli, dir).await,
         Some(Cmd::Up { profile, timeout }) => up(&cli, &dir, profile, Duration::from_secs(*timeout)).await,
         Some(Cmd::Down { profile }) => down(&dir, profile).await,
+        Some(Cmd::Local { id, stop, timeout }) => local(&cli, &dir, id, *stop, Duration::from_secs(*timeout)).await,
         Some(Cmd::Status) => status(&dir).await,
         Some(Cmd::Open) => {
             let rt = running(&dir).await.ok_or("ocdeck läuft nicht.")?;
@@ -267,6 +280,67 @@ async fn up(cli: &Cli, dir: &Path, wanted: &str, timeout: Duration) -> Result<()
         Some(warning) => Err(warning.to_string()),
         None => Ok(()),
     }
+}
+
+async fn local(cli: &Cli, dir: &Path, id: &str, stop: bool, timeout: Duration) -> Result<(), String> {
+    if stop {
+        let Some(rt) = running(dir).await else {
+            println!("ocdeck läuft nicht, es gibt nichts zu beenden.");
+            return Ok(());
+        };
+        call(&rt, "POST", &format!("/api/local/{id}/stop")).await?;
+        println!("{id}: beendet, der Dienst läuft wieder im Cluster.");
+        return Ok(());
+    }
+    let rt = ensure_running(cli, dir).await?;
+    let run = call(&rt, "POST", &format!("/api/local/{id}/prepare")).await?;
+    let links = run.get("links").and_then(Value::as_array).cloned().unwrap_or_default();
+    let wanted: Vec<String> = links.iter().map(|l| text(l, "forward_id").to_string()).collect();
+    let deadline = Instant::now() + timeout;
+    let last = loop {
+        let body = call(&rt, "GET", "/api/forwards").await?;
+        let now: Vec<(String, String, String)> = body
+            .get("forwards")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|f| text(f, "profile_id") == "local" && wanted.iter().any(|w| w == text(f, "forward_id")))
+            .map(|f| (text(f, "forward_id").to_string(), text(f, "state").to_string(), text(f, "detail").to_string()))
+            .collect();
+        let done = wanted.iter().all(|w| now.iter().any(|s| &s.0 == w && s.1 == "active"));
+        let failed = now.iter().any(|s| s.1 == "failed");
+        if done || failed || Instant::now() >= deadline {
+            break now;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    println!("{} in {}: Start auf diesem Rechner", text(&run, "target"), text(&run, "namespace"));
+    println!("  Env-Datei: {}", text(&run, "env_file"));
+    for l in &links {
+        let state = last.iter().find(|s| s.0 == text(l, "forward_id"));
+        let (name, detail) = state.map(|s| (s.1.as_str(), s.2.as_str())).unwrap_or(("stopped", ""));
+        let note = if detail.is_empty() || name == "active" { String::new() } else { format!(" ({detail})") };
+        let number = |k: &str| l.get(k).and_then(Value::as_u64).unwrap_or(0);
+        println!("  {}:{} -> localhost:{}  {}{note}", text(l, "service"), number("port"), number("local_port"), label(name));
+    }
+    if let Some(r) = run.get("redirect").filter(|r| !r.is_null()) {
+        if r.get("stopped_only").and_then(Value::as_bool).unwrap_or(false) {
+            println!("  Die Pods im Cluster sind gestoppt. Zurück mit: ocdeck local {id} --stop");
+        } else {
+            let ports: Vec<String> = r
+                .get("ports")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some(format!("{} -> localhost:{}", p.get(0)?.as_u64()?, p.get(1)?.as_u64()?)))
+                .collect();
+            println!("  Anfragen aus dem Cluster kommen zu dir, sobald die App antwortet (Port {}).", ports.join(", "));
+        }
+    }
+    if !wanted.iter().all(|w| last.iter().any(|s| &s.0 == w && s.1 == "active")) {
+        return Err("Nicht alle Forwards stehen.".into());
+    }
+    Ok(())
 }
 
 async fn down(dir: &Path, wanted: &str) -> Result<(), String> {

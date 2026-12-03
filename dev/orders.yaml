@@ -56,10 +56,17 @@ data:
             }
         }
 
+        /** Port aus einer Umgebungsvariablen, wie Spring Boot SERVER_PORT liest. */
+        static int port(String variable, int fallback) {
+            String value = System.getenv(variable);
+            return value == null || value.isBlank() ? fallback : Integer.parseInt(value.trim());
+        }
+
         /** application.properties, falls eingebunden. Ohne sie verhält sich der Dienst wie orders-api. */
         static Properties config() {
             Properties props = new Properties();
-            try (var in = new java.io.FileInputStream("/config/application.properties")) {
+            String file = System.getenv().getOrDefault("CONFIG_FILE", "/config/application.properties");
+            try (var in = new java.io.FileInputStream(file)) {
                 props.load(in);
                 props.setProperty("present", "true");
             } catch (IOException e) {
@@ -79,8 +86,10 @@ data:
 
         /** Wie Spring Boot: ohne eigenen Management-Port auf dem Port der App. */
         static int managementPort() {
+            String explicit = System.getenv("MANAGEMENT_SERVER_PORT");
+            if (explicit != null) return Integer.parseInt(explicit.trim());
             Properties props = config();
-            String fallback = props.containsKey("present") ? props.getProperty("server.port", "8080") : "8081";
+            String fallback = props.containsKey("present") ? props.getProperty("server.port", String.valueOf(port("SERVER_PORT", 8080))) : "8081";
             return Integer.parseInt(props.getProperty("management.server.port", fallback));
         }
 
@@ -96,27 +105,58 @@ data:
         }
 
         public static void main(String[] args) throws Exception {
-            HttpServer app = HttpServer.create(new InetSocketAddress(8080), 0);
+            int appPort = port("SERVER_PORT", 8080);
+            HttpServer app = HttpServer.create(new InetSocketAddress(appPort), 0);
             app.createContext("/", ex -> {
                 log("com.example.orders.OrderController", "DEBUG", "GET " + ex.getRequestURI());
                 reply(ex, 200, "text/plain", NAME + "\n");
             });
+            if ("true".equals(System.getenv("DEMO_ENDPOINTS"))) demo(app, args);
             int managementPort = managementPort();
-            if (managementPort == 8080) {
+            // Erst die App, dann der Actuator: Meldet die Readiness-Probe „bereit“, nimmt die App schon an.
+            if (managementPort == appPort) {
                 app.createContext("/actuator", Main::actuator);
+                app.start();
             } else {
+                app.start();
                 HttpServer management = HttpServer.create(new InetSocketAddress(managementPort), 0);
                 management.createContext("/actuator", Main::actuator);
                 management.start();
             }
-            app.start();
-            log("com.example.orders", "INFO", NAME + " läuft auf Port 8080, Actuator auf " + managementPort + ": " + EXPOSED);
+            log("com.example.orders", "INFO", NAME + " läuft auf Port " + appPort + ", Actuator auf " + managementPort + ": " + EXPOSED);
             for (long n = 1001; ; n++) {
                 Thread.sleep(3000);
                 log("com.example.orders.OrderController", "INFO", "Bestellung " + n + " angenommen");
                 log("com.example.orders.OrderRepository", "DEBUG", "INSERT INTO orders (id, status) VALUES (" + n + ", 'NEU')");
                 log("com.example.orders.OrderRepository", "TRACE", "Verbindung aus dem Pool: conn-" + (n % 4));
             }
+        }
+
+        /** Nur im Übungsdienst checkout-api: zeigt, mit welchen Werten er läuft. */
+        static void demo(HttpServer app, String[] args) {
+            app.createContext("/env/", ex -> reply(ex, 200, "text/plain", System.getenv(last(ex)) + "\n"));
+            app.createContext("/prop/", ex -> reply(ex, 200, "text/plain", System.getProperty(last(ex)) + "\n"));
+            app.createContext("/setting/", ex -> reply(ex, 200, "text/plain", config().getProperty(last(ex)) + "\n"));
+            app.createContext("/args", ex -> reply(ex, 200, "text/plain", String.join(" ", args) + "\n"));
+            app.createContext("/file/", ex -> {
+                String path = System.getenv(last(ex));
+                reply(ex, 200, "text/plain", path == null ? "null\n" : java.nio.file.Files.readString(java.nio.file.Path.of(path)));
+            });
+            app.createContext("/fetch/", ex -> {
+                try {
+                    var c = (java.net.HttpURLConnection) java.net.URI.create(System.getenv(last(ex))).toURL().openConnection();
+                    c.setConnectTimeout(5000);
+                    c.setReadTimeout(5000);
+                    reply(ex, 200, "text/plain", new String(c.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+                } catch (Exception e) {
+                    reply(ex, 502, "text/plain", e + "\n");
+                }
+            });
+        }
+
+        static String last(HttpExchange ex) {
+            String path = ex.getRequestURI().getPath();
+            return path.substring(path.lastIndexOf('/') + 1);
         }
 
         static void actuator(HttpExchange ex) throws IOException {
@@ -415,3 +455,109 @@ spec:
         - name: app
           image: busybox:1.36
           command: ["sleep", "infinity"]
+---
+# Übungsdienst für „Lokal starten“: Werte aus ConfigMap, Secret und dem Pod, eingebundene Dateien
+# und Adressen anderer Dienste, wie sie ein Spring-Boot-Dienst typischerweise bekommt. Wie die
+# kaputten Dienste mit `replicas: 0`: Die Tests starten ihn selbst (siehe oben, inotify).
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: checkout-api-env, namespace: orders-dev}
+data:
+  CURRENCY: EUR
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: checkout-api-files, namespace: orders-dev}
+data:
+  application.properties: |
+    shipping.url=http://shipping-api/
+    payments.store=/etc/checkout/keys/store.p12
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: checkout-api-secrets, namespace: orders-dev}
+stringData:
+  DB_PASSWORD: 's3cr#t "quoted"'
+  store.p12: Inhalt des Schlüsselspeichers
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: checkout-api, namespace: orders-dev}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: checkout-api}}
+  template:
+    metadata: {labels: {app: checkout-api, team: kasse}}
+    spec:
+      terminationGracePeriodSeconds: 2
+      containers:
+        - name: app
+          image: eclipse-temurin:21-jdk-alpine
+          command: ["java", "-Xshare:auto", "-Dcheckout.mode=cluster", "/app/Main.java"]
+          args: ["--spring.profiles.active=dev"]
+          envFrom:
+            - configMapRef: {name: checkout-api-env}
+          env:
+            - {name: APP_NAME, value: checkout-api}
+            - {name: DEMO_ENDPOINTS, value: "true"}
+            - {name: MANAGEMENT_SERVER_PORT, value: "8081"}
+            - {name: CONFIG_FILE, value: /config/application.properties}
+            - {name: KEYSTORE, value: /etc/checkout/keys/store.p12}
+            - {name: SHIPPING_URL, value: "http://shipping-api/"}
+            - {name: ORDERS_URL, value: "http://orders-api.orders-dev.svc.cluster.local:8080/"}
+            - {name: PRICE_LABEL, value: "Preis in $(CURRENCY)"}
+            # Ein anderer GC: Der Weiterleiter (mit SerialGC) darf diese Optionen nicht erben.
+            - {name: JAVA_TOOL_OPTIONS, value: "-Dcheckout.tool=an -XX:+UseG1GC"}
+            - name: DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: checkout-api-secrets, key: DB_PASSWORD}}
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: TEAM
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['team']"}}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: management, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /actuator/health, port: management}
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: {path: /actuator/health, port: management}
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts:
+            - {name: code, mountPath: /app}
+            - {name: config, mountPath: /config}
+            - {name: keys, mountPath: /etc/checkout/keys, readOnly: true}
+      volumes:
+        - name: code
+          configMap: {name: orders-api-code}
+        - name: config
+          configMap: {name: checkout-api-files}
+        - name: keys
+          secret: {secretName: checkout-api-secrets, items: [{key: store.p12, path: store.p12}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: checkout-api, namespace: orders-dev}
+spec:
+  selector: {app: checkout-api}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+# Arbeitet ohne Ports, etwa an einer Queue. Beim Umleiten stoppt ocdeck hier nur die Pods. Die
+# Tests starten ihn selbst.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kitchen-worker, namespace: orders-dev}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: kitchen-worker}}
+  template:
+    metadata: {labels: {app: kitchen-worker}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: worker
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'kitchen-worker liest die Queue'; exec sleep infinity"]
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}

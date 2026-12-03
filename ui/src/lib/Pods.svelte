@@ -1,10 +1,11 @@
 <script lang="ts">
   // Pods eines Namespace, gruppiert nach Deployment oder StatefulSet. Am Gruppenkopf lässt sich
   // skalieren, neu starten, mit Debugger starten und der Log-Level ändern, sofern der Cluster nicht
-  // schreibgeschützt ist.
+  // schreibgeschützt ist. Lokal starten geht immer; umleiten nur, wo ocdeck etwas ändern darf.
   import { api, type WorkloadRef } from './api';
   import DebugLine from './DebugLine.svelte';
   import Icon from './Icon.svelte';
+  import LocalLine from './LocalLine.svelte';
   import {
     age,
     attempt,
@@ -12,6 +13,7 @@
     imageTag,
     isProtected,
     loadDebugSessions,
+    localRun,
     notify,
     showLogs,
     ui,
@@ -135,7 +137,7 @@
               <Icon name="refresh" size={14} />
             </button>
           {/if}
-          {#if !w.debug && !debugSession(ref(w))}
+          {#if !w.debug && !debugSession(ref(w)) && !w.local}
             {#if confirmDebug === g.key}
               <button class="btn sm" disabled={busy} onclick={() => startDebug(w)}>Mit Debugger neu starten?</button>
             {:else}
@@ -154,6 +156,9 @@
             <Icon name="levels" size={14} />
           </button>
         {/if}
+        <button class="icon" aria-label="{g.name} lokal starten" title="Lokal starten" onclick={() => (ui.localDialog = ref(w))}>
+          <Icon name="laptop" size={14} />
+        </button>
         <button class="icon" aria-label="Logs von {g.name}" title="Logs" onclick={() => showLogs(g.name)}>
           <Icon name="terminal" size={14} />
         </button>
@@ -168,6 +173,9 @@
   {/if}
   {#if w && (w.debug || debugSession(ref(w)))}
     <DebugLine {w} {context} {namespace} {reload} />
+  {/if}
+  {#if w && (w.local || localRun(ref(w)))}
+    <LocalLine {w} {context} {namespace} {reload} />
   {/if}
   {#each g.pods as p (p.name)}
     {@const tone = p.severity === 'error' ? 'err' : p.severity}

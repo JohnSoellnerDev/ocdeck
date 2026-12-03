@@ -9,6 +9,8 @@ import type {
   Forward,
   ForwardStatus,
   FwState,
+  LocalRun,
+  LocalSetup,
   Profile,
   ProfileInput,
   ServerEvent,
@@ -87,6 +89,12 @@ export const ui = $state({
   debug: [] as DebugSession[],
   /** Dienst, dessen Log-Level gerade bearbeitet werden. */
   loggers: null as WorkloadRef | null,
+  /** Vorbereitete lokale Starts in diesem ocdeck. */
+  local: [] as LocalRun[],
+  /** Gemerkte lokale Starts nach Kennung. */
+  localSetups: {} as Record<string, LocalSetup>,
+  /** Dienst, dessen lokaler Start gerade eingerichtet wird. */
+  localDialog: null as WorkloadRef | null,
 });
 
 /** Darf ocdeck in diesem Cluster nichts verändern? */
@@ -128,6 +136,27 @@ export const debugForward = (s: DebugSession) => forwardState('debug', s.forward
 
 export async function loadDebugSessions() {
   ui.debug = (await api.debugSessions()).sessions;
+}
+
+/** Der vorbereitete lokale Start eines Workloads in diesem ocdeck. */
+export function localRun(w: WorkloadRef): LocalRun | null {
+  const target = `${RESOURCE[w.kind]}/${w.name}`;
+  return ui.local.find((r) => r.context === w.context && r.namespace === w.namespace && r.target === target) ?? null;
+}
+
+/** Kennung des gemerkten lokalen Starts eines Workloads. */
+export function localSetupId(w: WorkloadRef): string | null {
+  const target = `${RESOURCE[w.kind]}/${w.name}`;
+  const hit = Object.entries(ui.localSetups).find(
+    ([, s]) => s.context === w.context && s.namespace === w.namespace && s.target === target,
+  );
+  return hit?.[0] ?? null;
+}
+
+export async function loadLocalRuns() {
+  const r = await api.localRuns();
+  ui.local = r.runs;
+  ui.localSetups = r.setups;
 }
 
 export const STATE_LABEL: Record<FwState, string> = {
@@ -240,7 +269,7 @@ export async function start() {
     return;
   }
   try {
-    const [contexts, profiles, forwards, commands, settings, session, debug] = await Promise.all([
+    const [contexts, profiles, forwards, commands, settings, session, debug, local] = await Promise.all([
       api.contexts(),
       api.profiles(),
       api.forwards(),
@@ -248,8 +277,11 @@ export async function start() {
       api.settings(),
       api.session(),
       api.debugSessions(),
+      api.localRuns(),
     ]);
     ui.debug = debug.sessions;
+    ui.local = local.runs;
+    ui.localSetups = local.setups;
     ui.version = session.version;
     ui.settings = settings;
     ui.contexts = contexts.contexts;
@@ -284,14 +316,17 @@ function setForwards(list: ForwardStatus[]) {
 
 async function resync() {
   try {
-    const [profiles, forwards, commands, debug] = await Promise.all([
+    const [profiles, forwards, commands, debug, local] = await Promise.all([
       api.profiles(),
       api.forwards(),
       api.commands(),
       api.debugSessions(),
+      api.localRuns(),
     ]);
     ui.profiles = profiles.profiles;
     ui.debug = debug.sessions;
+    ui.local = local.runs;
+    ui.localSetups = local.setups;
     setForwards(forwards.forwards);
     ui.commands = commands.commands;
     if (!ui.profiles.some((p) => p.id === ui.selected)) ui.selected = ui.profiles[0]?.id ?? null;
@@ -322,6 +357,8 @@ function onEvent(e: ServerEvent) {
     void api.settings().then((s) => (ui.settings = s));
   } else if (e.type === 'debug') {
     void loadDebugSessions().catch(() => {});
+  } else if (e.type === 'local') {
+    void loadLocalRuns().catch(() => {});
   } else {
     void resync();
   }

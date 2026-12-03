@@ -15,6 +15,11 @@ import type {
   Listing,
   LogLine,
   LoggersReply,
+  LocalPreview,
+  LocalProject,
+  LocalRun,
+  LocalSetup,
+  LocalSetupResult,
   LogMessage,
   NamespaceInfo,
   PodDetail,
@@ -164,6 +169,23 @@ export const api = {
   /** Schließt nur den Forward; der Agent bleibt im Workload. */
   disconnectDebug: (w: WorkloadRef) => call<{ ok: true }>('POST', '/debug/disconnect', w),
   stopDebug: (w: WorkloadRef) => call<{ ok: true }>('POST', '/debug/stop', w),
+  localRuns: () => call<{ runs: LocalRun[]; setups: Record<string, LocalSetup> }>('GET', '/local'),
+  /** Was ein lokaler Start übernähme; `ports` legt Ports der App lokal auf andere. */
+  localPreview: (w: WorkloadRef, ports: Record<string, number> = {}) =>
+    call<LocalPreview>('POST', '/local/preview', { ...w, ports }),
+  localProject: (path: string, name: string) => call<LocalProject>('GET', '/local/project' + query({ path, name })),
+  localSetup: (
+    w: WorkloadRef,
+    input: { project: string; main_class: string; module: string; intercept: boolean; ports: Record<string, number> },
+  ) => call<LocalSetupResult>('POST', '/local/setup', { ...w, ...input }),
+  /** Wie `ocdeck local`: Werte holen, Forwards öffnen, auf Wunsch umleiten. */
+  localPrepare: (id: string) => call<LocalRun>('POST', `/local/${encodeURIComponent(id)}/prepare`),
+  /** Zurück in den Cluster: die Umleitung endet, die Forwards bleiben. */
+  localBack: (id: string) => call<{ ok: true }>('POST', `/local/${encodeURIComponent(id)}/back`),
+  localStop: (id: string) => call<{ ok: true }>('POST', `/local/${encodeURIComponent(id)}/stop`),
+  localRemove: (id: string) => call<{ ok: true }>('DELETE', `/local/${encodeURIComponent(id)}`),
+  /** Holt einen umgeleiteten Dienst zurück, egal wer ihn umgeleitet hat. */
+  localRestore: (w: WorkloadRef) => call<{ ok: true }>('POST', '/local/restore', w),
   loggers: (w: WorkloadRef) => call<LoggersReply>('GET', '/loggers' + query(w)),
   /** Gibt `/actuator/loggers` am Workload frei; die Pods starten neu. */
   exposeLoggers: (w: WorkloadRef) => call<{ ok: true }>('POST', '/loggers/expose', w),

@@ -10,20 +10,12 @@ Alles hier geht allein mit `oc`. Aufwand grob: klein, mittel, groß.
   danach `oc cp` auf den Rechner. Klein, wenn `jcmd` im Image ist.
 - **Erreicht der Pod X?** – DNS, TCP und HTTP aus dem Pod heraus prüfen; die Werkzeuge dafür nutzt
   `relay.rs` schon. Klein.
-- **Liveness-Probe während des Debuggens aussetzen** – sonst beendet sie den Pod, wenn ein
-  Breakpoint alle Threads anhält. Original in einer Annotation merken und danach zurückspielen.
-  Mittel.
 
 ## Lokale Entwicklung
 
-- **Lokal starten wie im Cluster** – Env-Variablen, ConfigMaps und Secrets eines Deployments
-  (`oc set env --list`, `oc extract`) als IntelliJ-Run-Configuration oder `.env`, Hostnamen auf die
-  eigenen Forwards umgeschrieben. Mittel.
 - **Live-Sync** – `oc rsync --watch ./target pod:/deployments`. Klein, hilft nur mit Hot-Reload.
 - **Lokalen Stand in den Dev-Namespace** – `oc start-build bc/x --from-dir=. --follow`, danach
   Rollout. Mittel, nur mit BuildConfigs.
-- **Cluster-Verkehr auf den eigenen Rechner** – ein Relay-Pod übernimmt den Service, die
-  Verbindungen laufen über `oc exec` zurück auf `localhost:8080`. Groß.
 
 ## Deployen und Versionen
 

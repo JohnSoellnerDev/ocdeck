@@ -35,6 +35,34 @@ pub struct Settings {
     /// IDE immer zum selben Dienst gehört.
     #[serde(default)]
     pub debug_ports: BTreeMap<String, u16>,
+    /// Lokale Starts nach Kennung (z. B. `orders-api`), wie `ocdeck local` sie aufruft.
+    #[serde(default)]
+    pub local: BTreeMap<String, LocalSetup>,
+    /// Lokaler Port je Dienst (Kontext|Namespace|Service:Port), damit Adressen gleich bleiben.
+    #[serde(default)]
+    pub local_ports: BTreeMap<String, u16>,
+}
+
+/// Ein Dienst, der auf diesem Rechner mit der Konfiguration aus dem Cluster startet.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LocalSetup {
+    pub context: String,
+    pub namespace: String,
+    /// z. B. `deployment/orders-api`.
+    pub target: String,
+    /// Ordner des IntelliJ-Projekts; leer, wenn nur die Env-Datei gebraucht wird.
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub main_class: String,
+    #[serde(default)]
+    pub module: String,
+    /// Verkehr aus dem Cluster zur App auf dem Rechner umleiten.
+    #[serde(default)]
+    pub intercept: bool,
+    /// Ports der App im Pod, die auf dem Rechner anders liegen.
+    #[serde(default)]
+    pub ports: BTreeMap<u16, u16>,
 }
 
 fn yes() -> bool {
@@ -50,6 +78,8 @@ impl Default for Settings {
             restore: true,
             running: Vec::new(),
             debug_ports: BTreeMap::new(),
+            local: BTreeMap::new(),
+            local_ports: BTreeMap::new(),
         }
     }
 }

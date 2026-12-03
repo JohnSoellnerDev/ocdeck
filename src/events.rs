@@ -17,6 +17,8 @@ pub enum Event {
     Settings,
     /// Eine Debug-Sitzung hat sich geändert, etwa weil sich die IDE verbunden hat.
     Debug,
+    /// Ein lokaler Start hat sich geändert, etwa weil die App auf dem Rechner jetzt antwortet.
+    Local,
     /// Kurzer Hinweis für den Nutzer, z. B. dass ein Forward dauerhaft unterbrochen ist.
     Notice { text: String, problem: bool },
 }

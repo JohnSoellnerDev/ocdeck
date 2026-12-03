@@ -1,0 +1,463 @@
+//! Run-Konfigurationen für IntelliJ: ein Klick auf Run oder Debug startet den Dienst lokal mit
+//! der Konfiguration aus dem Cluster.
+//!
+//! ocdeck legt zwei Dateien in `.run/` des Projekts:
+//! - eine „Application“-Konfiguration für die Hauptklasse; ihre Umgebungsvariablen kommen aus der
+//!   Env-Datei von ocdeck (IntelliJ liest sie bei jedem Start, ab 2023.3),
+//! - eine Shell-Konfiguration, die die erste vor dem Start aufruft: `ocdeck local <name>` holt die
+//!   Werte frisch aus dem Cluster, öffnet die Forwards und leitet auf Wunsch den Verkehr um.
+//!
+//! Beide enthalten Pfade dieses Rechners und gehören deshalb nicht ins Repository; ocdeck trägt sie
+//! in `.git/info/exclude` ein. Werte stehen nur in der Env-Datei im Ordner von ocdeck.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde::Serialize;
+
+/// Was ocdeck in einem Projekt gefunden hat.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Project {
+    /// Klasse mit `main`, z. B. `com.example.orders.OrdersApplication`.
+    pub main_class: String,
+    /// Modul in IntelliJ (bei Maven die artifactId).
+    pub module: String,
+    /// Weitere Kandidaten als (Klasse, Modul).
+    pub candidates: Vec<(String, String)>,
+}
+
+/// Ordner, die beim Suchen nach der Hauptklasse nicht interessieren.
+const SKIP_DIRS: &[&str] = &[".git", ".idea", ".run", ".gradle", ".mvn", "target", "build", "out", "node_modules", "dist", "bin"];
+const MAX_FILES: usize = 40_000;
+const MAX_SOURCE: u64 = 512 * 1024;
+
+/// Sucht die Hauptklasse (bevorzugt mit `@SpringBootApplication`) und ihr Modul. `hint` ist der
+/// Name des Dienstes; passt ein Kandidat dazu, gewinnt er.
+pub fn detect(project: &Path, hint: &str) -> Result<Project, String> {
+    if !project.is_dir() {
+        return Err(format!("{} ist kein Ordner.", project.display()));
+    }
+    let mut sources = Vec::new();
+    collect_sources(project, 0, &mut sources);
+    let read = |p: &PathBuf| -> Option<String> {
+        (fs::metadata(p).ok()?.len() <= MAX_SOURCE).then(|| fs::read_to_string(p).ok()).flatten()
+    };
+    let mut spring = Vec::new();
+    let mut plain = Vec::new();
+    for path in &sources {
+        let Some(text) = read(path) else { continue };
+        let Some(class) = main_class(path, &text) else { continue };
+        let module = module_of(project, path);
+        if text.contains("@SpringBootApplication") {
+            spring.push((class, module));
+        } else if text.contains("static void main(") || text.contains("fun main(") {
+            plain.push((class, module));
+        }
+    }
+    let mut candidates = if spring.is_empty() { plain } else { spring };
+    if candidates.is_empty() {
+        return Err("Im Projekt gibt es keine Klasse mit main-Methode unter src/main.".into());
+    }
+    let wanted = simple(hint);
+    candidates.sort_by_key(|(class, module)| {
+        let score = if !wanted.is_empty() && simple(module).contains(&wanted) {
+            0
+        } else if !wanted.is_empty() && simple(class).contains(&wanted.replace('-', "")) {
+            1
+        } else {
+            2
+        };
+        (score, class.clone())
+    });
+    let (main_class, module) = candidates[0].clone();
+    Ok(Project { main_class, module, candidates: candidates.into_iter().skip(1).collect() })
+}
+
+/// Kleinbuchstaben und Ziffern, damit `orders-api`, `OrdersApi` und `orders_api` gleich aussehen.
+fn simple(s: &str) -> String {
+    s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+fn collect_sources(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 14 || out.len() >= MAX_FILES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            if !SKIP_DIRS.contains(&name.as_str()) && !name.starts_with('.') {
+                collect_sources(&path, depth + 1, out);
+            }
+        } else if kind.is_file() && (name.ends_with(".java") || name.ends_with(".kt")) {
+            let p = path.to_string_lossy().replace('\\', "/");
+            if p.contains("/src/main/java/") || p.contains("/src/main/kotlin/") {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// Voller Name der Klasse in der Datei. Kotlin legt `fun main` einer Datei `X.kt` in die Klasse `XKt`.
+fn main_class(path: &Path, text: &str) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy().to_string();
+    let package = text
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("package "))
+        .map(|p| p.trim_end_matches(';').trim().to_string())
+        .filter(|p| !p.is_empty());
+    let kotlin = path.extension().is_some_and(|e| e == "kt");
+    let class = if kotlin && text.lines().any(|l| l.trim_start().starts_with("fun main(")) { format!("{stem}Kt") } else { stem };
+    Some(match package {
+        Some(p) => format!("{p}.{class}"),
+        None => class,
+    })
+}
+
+/// Das Modul in IntelliJ: aus `.idea/modules.xml`, wenn es die Datei gibt, sonst die artifactId der
+/// nächsten pom.xml (bei Gradle der Ordnername mit `.main`).
+fn module_of(project: &Path, source: &Path) -> String {
+    let mut dir = source.parent();
+    while let Some(d) = dir {
+        if !d.starts_with(project) {
+            break;
+        }
+        if let Some(name) = iml_module(project, d) {
+            return name;
+        }
+        if let Ok(pom) = fs::read_to_string(d.join("pom.xml")) {
+            if let Some(id) = artifact_id(&pom) {
+                return id;
+            }
+        }
+        if d.join("build.gradle").exists() || d.join("build.gradle.kts").exists() {
+            let name = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            return format!("{name}.main");
+        }
+        dir = d.parent();
+    }
+    project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// Ein Modul aus `.idea/modules.xml`, dessen `.iml` in `dir` liegt.
+fn iml_module(project: &Path, dir: &Path) -> Option<String> {
+    let modules = fs::read_to_string(project.join(".idea/modules.xml")).ok()?;
+    let relative = dir.strip_prefix(project).ok()?.to_string_lossy().replace('\\', "/");
+    let prefix = if relative.is_empty() { "$PROJECT_DIR$/".to_string() } else { format!("$PROJECT_DIR$/{relative}/") };
+    modules.split("filepath=\"").skip(1).find_map(|rest| {
+        let path = &rest[..rest.find('"')?];
+        let file = path.strip_prefix(&prefix)?;
+        (!file.contains('/')).then(|| file.strip_suffix(".iml").map(str::to_string)).flatten()
+    })
+}
+
+/// Die artifactId eines Maven-Projekts, nicht die seines Eltern-Projekts.
+pub fn artifact_id(pom: &str) -> Option<String> {
+    let mut text = pom.to_string();
+    while let (Some(a), Some(b)) = (text.find("<!--"), text.find("-->")) {
+        if b < a {
+            break;
+        }
+        text.replace_range(a..b + 3, "");
+    }
+    if let (Some(a), Some(b)) = (text.find("<parent>"), text.find("</parent>")) {
+        if a < b {
+            text.replace_range(a..b + "</parent>".len(), "");
+        }
+    }
+    let start = text.find("<artifactId>")? + "<artifactId>".len();
+    let end = text[start..].find("</artifactId>")? + start;
+    Some(text[start..end].trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Ein Wort für die Shell, in einfachen Anführungszeichen.
+pub fn shell_word(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+pub struct RunConfig<'a> {
+    /// Kennung des lokalen Starts, z. B. `orders-api`.
+    pub id: &'a str,
+    pub main_class: &'a str,
+    pub module: &'a str,
+    pub env_file: &'a str,
+    /// Der Befehl, der vor dem Start läuft.
+    pub prepare: &'a str,
+}
+
+impl RunConfig<'_> {
+    pub fn app_name(&self) -> String {
+        format!("{} (ocdeck)", self.id)
+    }
+
+    pub fn prepare_name(&self) -> String {
+        format!("ocdeck: {} vorbereiten", self.id)
+    }
+
+    /// Die „Application“-Konfiguration: erst bauen, dann vorbereiten, dann starten.
+    pub fn application(&self) -> String {
+        format!(
+            r#"<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="{name}" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="{main}" />
+    <module name="{module}" />
+    <option name="WORKING_DIRECTORY" value="$MODULE_WORKING_DIR$" />
+    <option name="envFilePaths">
+      <option value="{env}" />
+    </option>
+    <method v="2">
+      <option name="Make" enabled="true" />
+      <option name="RunConfigurationTask" enabled="true" run_configuration_name="{prepare}" run_configuration_type="ShConfigurationType" />
+    </method>
+  </configuration>
+</component>
+"#,
+            name = xml(&self.app_name()),
+            main = xml(self.main_class),
+            module = xml(self.module),
+            env = xml(self.env_file),
+            prepare = xml(&self.prepare_name()),
+        )
+    }
+
+    /// Die Shell-Konfiguration, die `ocdeck local` aufruft. Als Schritt vor dem Start läuft sie
+    /// ohne Terminal; IntelliJ wartet auf ihr Ende und startet nur, wenn sie mit 0 endet.
+    pub fn prepare(&self) -> String {
+        format!(
+            r#"<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="{name}" type="ShConfigurationType">
+    <option name="SCRIPT_TEXT" value="{script}" />
+    <option name="INDEPENDENT_SCRIPT_PATH" value="true" />
+    <option name="SCRIPT_PATH" value="" />
+    <option name="SCRIPT_OPTIONS" value="" />
+    <option name="INDEPENDENT_SCRIPT_WORKING_DIRECTORY" value="true" />
+    <option name="SCRIPT_WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <option name="INDEPENDENT_INTERPRETER_PATH" value="true" />
+    <option name="INTERPRETER_PATH" value="/bin/sh" />
+    <option name="INTERPRETER_OPTIONS" value="" />
+    <option name="EXECUTE_IN_TERMINAL" value="false" />
+    <option name="EXECUTE_SCRIPT_FILE" value="false" />
+    <envs />
+    <method v="2" />
+  </configuration>
+</component>
+"#,
+            name = xml(&self.prepare_name()),
+            script = xml(self.prepare),
+        )
+    }
+}
+
+/// Dateinamen der beiden Konfigurationen in `.run/`.
+pub fn file_names(id: &str) -> (String, String) {
+    (format!("ocdeck-{id}.run.xml"), format!("ocdeck-{id}-vorbereiten.run.xml"))
+}
+
+/// Zeile in `.git/info/exclude`, die die Konfigurationen von ocdeck aus Git heraushält.
+const EXCLUDE: &str = "/.run/ocdeck-*.run.xml";
+
+/// Schreibt beide Konfigurationen ins Projekt und hält sie aus Git heraus. Liefert ihre Pfade.
+pub fn write(project: &Path, config: &RunConfig) -> io::Result<Vec<PathBuf>> {
+    let dir = project.join(".run");
+    fs::create_dir_all(&dir)?;
+    let (app, prepare) = file_names(config.id);
+    let paths = vec![dir.join(app), dir.join(prepare)];
+    fs::write(&paths[0], config.application())?;
+    fs::write(&paths[1], config.prepare())?;
+    if let Some(git) = git_dir(project) {
+        let exclude = git.join("info").join("exclude");
+        let current = fs::read_to_string(&exclude).unwrap_or_default();
+        if !current.lines().any(|l| l.trim() == EXCLUDE) {
+            fs::create_dir_all(git.join("info"))?;
+            let mut next = current;
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str("# ocdeck: Run-Konfigurationen mit Pfaden dieses Rechners\n");
+            next.push_str(EXCLUDE);
+            next.push('\n');
+            fs::write(&exclude, next)?;
+        }
+    }
+    Ok(paths)
+}
+
+/// Entfernt die Konfigurationen wieder.
+pub fn remove(project: &Path, id: &str) {
+    let (app, prepare) = file_names(id);
+    let _ = fs::remove_file(project.join(".run").join(app));
+    let _ = fs::remove_file(project.join(".run").join(prepare));
+}
+
+/// Der Git-Ordner des Projekts; bei einem Worktree steht sein Pfad in der Datei `.git`.
+fn git_dir(project: &Path) -> Option<PathBuf> {
+    let dot = project.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = fs::read_to_string(&dot).ok()?;
+    let path = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+    let path = if path.is_absolute() { path } else { project.join(path) };
+    // Ein Worktree teilt `info/exclude` mit dem Haupt-Repository.
+    let common = fs::read_to_string(path.join("commondir")).ok().map(|c| path.join(c.trim()));
+    Some(common.unwrap_or(path))
+}
+
+/// Projekte, die IntelliJ zuletzt geöffnet hat, neueste zuerst.
+pub fn recent_projects() -> Vec<String> {
+    let Some(home) = dirs::home_dir() else { return Vec::new() };
+    let mut roots = Vec::new();
+    if let Some(config) = dirs::config_dir() {
+        roots.push(config.join("JetBrains"));
+    }
+    roots.push(home.join("Library/Application Support/JetBrains"));
+    let mut found: Vec<(u64, String)> = Vec::new();
+    for root in roots {
+        let Ok(products) = fs::read_dir(&root) else { continue };
+        for product in products.flatten() {
+            let name = product.file_name().to_string_lossy().to_string();
+            if !name.starts_with("IntelliJIdea") && !name.starts_with("IdeaIC") {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(product.path().join("options/recentProjects.xml")) {
+                found.extend(parse_recent(&text, &home.to_string_lossy()));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out: Vec<String> = Vec::new();
+    for (_, path) in found {
+        if !out.contains(&path) && Path::new(&path).is_dir() {
+            out.push(path);
+        }
+    }
+    out.truncate(30);
+    out
+}
+
+/// Pfade aus `recentProjects.xml` mit dem Zeitpunkt, zu dem sie zuletzt aktiv waren.
+fn parse_recent(text: &str, home: &str) -> Vec<(u64, String)> {
+    text.split("<entry key=\"")
+        .skip(1)
+        .filter_map(|chunk| {
+            let path = &chunk[..chunk.find('"')?];
+            let path = path.replace("$USER_HOME$", home).replace("&amp;", "&");
+            let stamp = ["activationTimestamp", "projectOpenTimestamp"]
+                .iter()
+                .find_map(|key| {
+                    let at = chunk.find(&format!("name=\"{key}\" value=\""))? + key.len() + 15;
+                    chunk[at..].split('"').next()?.parse::<u64>().ok()
+                })
+                .unwrap_or(0);
+            Some((stamp, path))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ocdeck-ij-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn put(root: &Path, path: &str, text: &str) {
+        let p = root.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    #[test]
+    fn finds_the_spring_boot_class_and_its_maven_module() {
+        let root = temp();
+        put(&root, "pom.xml", "<project><artifactId>shop-parent</artifactId><modules><module>orders-api</module></modules></project>");
+        put(
+            &root,
+            "orders-api/pom.xml",
+            "<project><!-- <artifactId>alt</artifactId> --><parent><artifactId>shop-parent</artifactId></parent><artifactId>orders-api</artifactId></project>",
+        );
+        put(&root, "orders-api/src/main/java/com/example/orders/OrdersApplication.java", "package com.example.orders;\n\n@SpringBootApplication\npublic class OrdersApplication {}\n");
+        put(&root, "orders-api/src/main/java/com/example/orders/Tool.java", "package com.example.orders;\nclass Tool { public static void main(String[] a) {} }\n");
+        put(&root, "billing/pom.xml", "<project><artifactId>billing</artifactId></project>");
+        put(&root, "billing/src/main/kotlin/com/example/billing/Billing.kt", "package com.example.billing\n\n@SpringBootApplication\nclass Billing\n\nfun main(args: Array<String>) {}\n");
+        put(&root, "orders-api/target/classes/Copy.java", "@SpringBootApplication");
+
+        let found = detect(&root, "orders-api").unwrap();
+        assert_eq!(found.main_class, "com.example.orders.OrdersApplication");
+        assert_eq!(found.module, "orders-api");
+        assert_eq!(found.candidates, vec![("com.example.billing.BillingKt".to_string(), "billing".to_string())]);
+        // Ohne passenden Namen: alphabetisch.
+        assert_eq!(detect(&root, "gibt-es-nicht").unwrap().main_class, "com.example.billing.BillingKt");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn modules_xml_names_the_module() {
+        let root = temp();
+        put(&root, ".idea/modules.xml", r#"<modules><module fileurl="file://$PROJECT_DIR$/svc/svc-renamed.iml" filepath="$PROJECT_DIR$/svc/svc-renamed.iml" /></modules>"#);
+        put(&root, "svc/pom.xml", "<project><artifactId>svc</artifactId></project>");
+        put(&root, "svc/src/main/java/a/App.java", "package a;\n@SpringBootApplication class App {}");
+        assert_eq!(detect(&root, "").unwrap().module, "svc-renamed");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn writes_configurations_and_keeps_them_out_of_git() {
+        let root = temp();
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".git/info/exclude"), "*.log").unwrap();
+        let config = RunConfig {
+            id: "orders-api",
+            main_class: "com.example.App",
+            module: "orders-api",
+            env_file: "/Users/me/Library/Application Support/ocdeck/local/orders-api.env",
+            prepare: "'/Users/me/.cargo/bin/ocdeck' local 'orders-api'",
+        };
+        let paths = write(&root, &config).unwrap();
+        let app = fs::read_to_string(&paths[0]).unwrap();
+        assert!(app.contains(r#"<option name="envFilePaths">"#));
+        assert!(app.contains(r#"<option value="/Users/me/Library/Application Support/ocdeck/local/orders-api.env" />"#));
+        assert!(app.contains(r#"run_configuration_name="ocdeck: orders-api vorbereiten" run_configuration_type="ShConfigurationType""#));
+        let prepare = fs::read_to_string(&paths[1]).unwrap();
+        assert!(prepare.contains(r#"<option name="SCRIPT_TEXT" value="'/Users/me/.cargo/bin/ocdeck' local 'orders-api'" />"#));
+        assert!(prepare.contains(r#"<option name="EXECUTE_IN_TERMINAL" value="false" />"#));
+        write(&root, &config).unwrap();
+        let exclude = fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+        assert_eq!(exclude.matches(EXCLUDE).count(), 1);
+        assert!(exclude.starts_with("*.log\n"));
+        remove(&root, "orders-api");
+        assert!(!paths[0].exists() && !paths[1].exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn special_characters_are_escaped() {
+        assert_eq!(xml(r#"a&b<"c">"#), "a&amp;b&lt;&quot;c&quot;&gt;");
+        assert_eq!(shell_word("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn recent_projects_come_newest_first() {
+        let text = r#"<application><component name="RecentProjectsManager"><option name="additionalInfo"><map>
+          <entry key="$USER_HOME$/projects/alt"><value><RecentProjectMetaInfo><option name="activationTimestamp" value="100" /></RecentProjectMetaInfo></value></entry>
+          <entry key="$USER_HOME$/projects/neu &amp; mehr"><value><RecentProjectMetaInfo><option name="activationTimestamp" value="200" /></RecentProjectMetaInfo></value></entry>
+        </map></option></component></application>"#;
+        let mut found = parse_recent(text, "/home/me");
+        found.sort_by(|a, b| b.0.cmp(&a.0));
+        assert_eq!(found, vec![(200, "/home/me/projects/neu & mehr".to_string()), (100, "/home/me/projects/alt".to_string())]);
+    }
+}
