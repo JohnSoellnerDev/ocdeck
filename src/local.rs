@@ -335,13 +335,26 @@ pub fn plan(
         }
     }
 
-    // Pfade in den Dateien selbst; was fehlt, bleibt dort stehen.
+    // Pfade in den Dateien selbst. In einer Spring-Konfiguration wird eine Zeile, deren Datei es auf
+    // dem Rechner nicht gibt, auskommentiert: Sonst überdeckte sie den Wert aus den Ressourcen der App.
     let mut contents: Vec<(usize, String)> = Vec::new();
     for (i, f) in plan.files.iter().enumerate() {
         if let Some(text) = rewritable(&f.pod_path, &f.content) {
-            let (out, missing) = paths.rewrite(&text, &mut referenced);
-            for path in missing {
-                plan.notes.push(format!("{}: {path} gibt es auf dem Rechner nicht; unverändert.", f.pod_path));
+            let (mut out, missing) = paths.rewrite(&text, &mut referenced);
+            if !missing.is_empty() {
+                if matches!(extension(&f.pod_path), "properties" | "yml" | "yaml") {
+                    out = comment_out(&out, &missing);
+                    for path in &missing {
+                        plan.notes.push(format!(
+                            "{}: Die Zeile mit {path} ist auskommentiert, die Datei hat ocdeck nicht; es gilt die Konfiguration deiner App.",
+                            f.pod_path
+                        ));
+                    }
+                } else {
+                    for path in &missing {
+                        plan.notes.push(format!("{}: {path} gibt es auf dem Rechner nicht; unverändert.", f.pod_path));
+                    }
+                }
             }
             if out != text {
                 contents.push((i, out));
@@ -925,6 +938,20 @@ struct Paths<'a> {
     available: &'a dyn Fn(&str) -> bool,
 }
 
+/// Kann an dieser Stelle (nach `before`) ein Pfad auf dem Dateisystem beginnen? Am Anfang, nach
+/// Leerzeichen, `=`, Komma, Anführungszeichen und Ähnlichem, nach `file:` und `configtree:` (auch mit
+/// `optional:` davor) und nach `file://`. Nicht hinter einem anderen Schema: `classpath:/ssl/a.p12`
+/// meint eine Ressource in der App, keinen Pfad, auch wenn im Pod zufällig `/ssl` eingebunden ist.
+fn path_may_start(before: &str) -> bool {
+    let lower = before.to_ascii_lowercase();
+    match before.chars().next_back() {
+        None => true,
+        Some(':') => lower.ends_with("file:") || lower.ends_with("configtree:"),
+        Some('/') => lower.ends_with("file://"),
+        Some(p) => !(p.is_ascii_alphanumeric() || "._-~".contains(p)),
+    }
+}
+
 /// Zeichen, an denen ein Pfad in einem Wert endet.
 fn ends_path(c: char) -> bool {
     c.is_whitespace() || "\"',;:)]}<>|?&".contains(c)
@@ -940,8 +967,7 @@ impl Paths<'_> {
         let mut missing = Vec::new();
         let mut i = 0;
         while i < s.len() {
-            let before_ok = s[..i].chars().next_back().is_none_or(|p| !(p.is_ascii_alphanumeric() || "._/-~".contains(p)));
-            let hit = before_ok
+            let hit = path_may_start(&s[..i])
                 .then(|| {
                     self.mounts.iter().find(|(mount, _)| {
                         s[i..].starts_with(mount.as_str())
@@ -969,6 +995,23 @@ impl Paths<'_> {
         }
         (out, missing)
     }
+}
+
+/// Kommentiert in einer `.properties`- oder YAML-Datei die Zeilen aus, die einen der Pfade enthalten.
+fn comment_out(text: &str, paths: &[String]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let content = body.trim_start();
+        if !content.starts_with('#') && paths.iter().any(|p| body.contains(p.as_str())) {
+            let indent = &body[..body.len() - content.len()];
+            out.push_str(&format!("{indent}# ocdeck: Datei fehlt auf dem Rechner: {content}"));
+            out.push_str(&line[body.len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// Hinweis zu einer Angabe, deren Datei ocdeck nicht hat.
@@ -1322,6 +1365,33 @@ mod tests {
             json,
             json!({"b.store": "/l/files/etc/certs/trust.jks", "n": 3, "server.ssl.trust-store": "file:/l/files/etc/certs/trust.jks"})
         );
+    }
+
+    #[test]
+    fn classpath_resources_are_not_paths() {
+        let mounts = vec![("/ssl".to_string(), true)];
+        let local = |m: &str| format!("/l{m}");
+        let mut seen = BTreeSet::new();
+        assert_eq!(rewrite("classpath:/ssl/zertifikat.p12", &mounts, &local, &mut seen), "classpath:/ssl/zertifikat.p12");
+        assert_eq!(rewrite("classpath*:/ssl/a", &mounts, &local, &mut seen), "classpath*:/ssl/a");
+        assert_eq!(rewrite("http://host:80/ssl/a", &mounts, &local, &mut seen), "http://host:80/ssl/a");
+        assert!(seen.is_empty());
+        assert_eq!(rewrite("file:/ssl/a", &mounts, &local, &mut seen), "file:/l/ssl/a");
+        assert_eq!(rewrite("optional:file:/ssl/", &mounts, &local, &mut seen), "optional:file:/l/ssl/");
+        assert_eq!(rewrite("FILE:/ssl/a", &mounts, &local, &mut seen), "FILE:/l/ssl/a");
+        assert_eq!(rewrite("file:///ssl/a", &mounts, &local, &mut seen), "file:///l/ssl/a");
+        assert_eq!(rewrite("optional:configtree:/ssl/", &mounts, &local, &mut seen), "optional:configtree:/l/ssl/");
+        assert_eq!(rewrite("-Dx=/ssl/a,/ssl/b \"/ssl/c\"", &mounts, &local, &mut seen), "-Dx=/l/ssl/a,/l/ssl/b \"/l/ssl/c\"");
+    }
+
+    #[test]
+    fn config_lines_pointing_to_missing_files_are_commented_out() {
+        let yml = "server:\n  ssl:\n    key-store: file:/etc/tls/keystore.p12\n    key-store-type: PKCS12\n# file:/etc/tls/alt\n";
+        assert_eq!(
+            comment_out(yml, &["/etc/tls/keystore.p12".to_string(), "/etc/tls/alt".to_string()]),
+            "server:\n  ssl:\n    # ocdeck: Datei fehlt auf dem Rechner: key-store: file:/etc/tls/keystore.p12\n    key-store-type: PKCS12\n# file:/etc/tls/alt\n"
+        );
+        assert_eq!(comment_out("a=/x\r\nb=2", &["/x".to_string()]), "# ocdeck: Datei fehlt auf dem Rechner: a=/x\r\nb=2");
     }
 
     #[test]

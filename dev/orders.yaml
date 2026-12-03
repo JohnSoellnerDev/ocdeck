@@ -472,6 +472,7 @@ data:
   application.properties: |
     shipping.url=http://shipping-api/
     payments.store=/etc/checkout/keys/store.p12
+    payments.trust=/etc/checkout/keys/truststore.p12
 ---
 apiVersion: v1
 kind: Secret
@@ -489,7 +490,8 @@ spec:
   template:
     metadata: {labels: {app: checkout-api, team: kasse}}
     spec:
-      terminationGracePeriodSeconds: 2
+      # Wie üblich mehr als ein paar Sekunden: Der Weiterleiter arbeitet beim Beenden noch weiter.
+      terminationGracePeriodSeconds: 15
       containers:
         - name: app
           image: eclipse-temurin:21-jdk-alpine
@@ -507,6 +509,8 @@ spec:
             - {name: SERVER_SSL_TRUST_STORE, value: "file:/etc/checkout/keys/truststore.p12"}
             # Relativ: bleibt, wie es ist.
             - {name: SSL_RELATIVE, value: "file:ssl/zertifikat.p12"}
+            # Eine Ressource in der App, kein Pfad, auch wenn /etc/checkout/keys eingebunden ist.
+            - {name: SSL_CLASSPATH, value: "classpath:/etc/checkout/keys/store.p12"}
             - {name: SHIPPING_URL, value: "http://shipping-api/"}
             - {name: ORDERS_URL, value: "http://orders-api.orders-dev.svc.cluster.local:8080/"}
             - {name: PRICE_LABEL, value: "Preis in $(CURRENCY)"}
