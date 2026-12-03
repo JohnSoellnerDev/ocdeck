@@ -62,8 +62,8 @@ public final class OcdeckRelay {
         start("tunnel", () -> acceptTunnels(tunnels));
         start("health", () -> acceptHealth(health));
         for (final ServerSocket app : apps) start("port-" + app.getLocalPort(), () -> acceptClients(app));
-        // Beim Beenden des Pods noch kurz weiterarbeiten: Bis alle Knoten den Pod aus dem Service
-        // genommen haben, kommen noch Anfragen an.
+        // Beim Beenden des Pods noch weiterarbeiten: Bis alle Knoten den Pod aus dem Service genommen
+        // haben, kommen noch Anfragen an. Höchstens bis zum Ende der Frist des Pods.
         Runtime.getRuntime().addShutdownHook(new Thread(OcdeckRelay::linger, "ocdeck-linger"));
         log("lauscht auf Port " + join(ports) + " und wartet auf ocdeck.");
         while (true) {
@@ -128,9 +128,9 @@ public final class OcdeckRelay {
     /** Ist die App auf dem Rechner erreichbar? Fragt über einen freien Tunnel, der danach weiter wartet. */
     static boolean appReachable() throws InterruptedException {
         for (int attempt = 0; attempt < 2; attempt++) {
-            OcdeckRelay t = IDLE.pollFirst(1, TimeUnit.SECONDS);
+            OcdeckRelay t = IDLE.pollFirst(2, TimeUnit.SECONDS);
             if (t == null) return false;
-            int answer = t.ask(PROBE, readyPort, 3000);
+            int answer = t.ask(PROBE, readyPort, 2500);
             if (answer < 0) continue;
             t.release();
             IDLE.addFirst(t);
@@ -327,7 +327,7 @@ public final class OcdeckRelay {
 
     static void linger() {
         try {
-            Thread.sleep(3000);
+            Thread.sleep(8000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

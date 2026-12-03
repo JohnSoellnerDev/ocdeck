@@ -343,8 +343,9 @@ klicken. Der Dialog zeigt, was ocdeck übernimmt:
   Kopien in seinen Ordner, und Pfade darauf zeigen auf die Kopien. Eine eingebundene
   `application.yml`, auf die nichts verweist, lädt Spring über `SPRING_CONFIG_ADDITIONAL_LOCATION`.
   Zeigt ein Wert auf eine Datei, die ocdeck nicht hat (etwa aus einem Secret, das du nicht lesen
-  darfst), lässt es ihn weg; dann gilt die Konfiguration deiner App. Relative Pfade wie
-  `file:ssl/zertifikat.p12` bleiben, wie sie sind. Optionen, die nur im Pod stimmen
+  darfst), lässt es ihn weg, in einer `application.yml` aus dem Pod kommentiert es die Zeile aus;
+  dann gilt die Konfiguration deiner App. Relative Pfade wie
+  `file:ssl/zertifikat.p12` und Ressourcen wie `classpath:/ssl/zertifikat.p12` bleiben, wie sie sind. Optionen, die nur im Pod stimmen
   (`-Duser.dir`, `-Duser.home`, `-Djava.io.tmpdir`), übernimmt ocdeck nicht.
 - **Adressen anderer Dienste** wie `http://shipping-api/` oder
   `redis.payments.svc.cluster.local:6379` werden zu `localhost:<Port>`, mit einem Forward
@@ -401,7 +402,9 @@ Zurück geht es mit „Zurück in den Cluster“ unter dem Dienst. Von selbst ho
 zurück, wenn deine App 10 Minuten lang nicht antwortet, und wenn ocdeck beendet wird; sonst wäre
 der Dienst für alle im Namespace unerreichbar. Scheitert das Zurückholen (etwa weil die Anmeldung
 abgelaufen ist), sagt ocdeck es und versucht es weiter. Beim Zurückholen steht der Tunnel noch,
-bis die Pods der App bereit sind. Den alten Stand merkt sich ocdeck in der
+bis die Pods der App bereit sind und der Pod mit dem Weiterleiter weg ist; der arbeitet beim
+Beenden noch 8 Sekunden weiter (höchstens bis zum Ende seiner Frist), bis ihn alle Knoten aus
+dem Service genommen haben. Den alten Stand merkt sich ocdeck in der
 Annotation `ocdeck/local-before`, mit deinem Namen. Wer ocdeck hat, sieht „Läuft lokal bei …“
 am Dienst und kann ihn mit „Zurückholen“ ebenfalls zurückholen.
 

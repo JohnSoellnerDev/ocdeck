@@ -228,11 +228,13 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
             "name": name,
             "command": command,
             "args": null,
+            // Erst nach drei Fehlschlägen nicht mehr bereit: Eine einzelne langsame Antwort (etwa wenn der
+            // Knoten ausgelastet ist) soll den Dienst nicht für alle unterbrechen.
             "readinessProbe": {
                 "httpGet": {"path": "/ocdeck/ready", "port": old.health},
                 "periodSeconds": 2,
-                "timeoutSeconds": 4,
-                "failureThreshold": 1,
+                "timeoutSeconds": 5,
+                "failureThreshold": 3,
                 "successThreshold": 1
             },
             "livenessProbe": null,
