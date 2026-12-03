@@ -55,6 +55,8 @@ const JVM_LONG: &[&str] = &[
     "--upgrade-module-path",
     "--source",
 ];
+/// System-Properties, die nur im Pod stimmen; auf dem Rechner würden sie etwa relative Pfade verbiegen.
+const POD_ONLY_PROPS: &[&str] = &["user.dir", "user.home", "java.io.tmpdir"];
 /// Endungen von Dateien, in denen ocdeck Adressen und Pfade umschreibt.
 const TEXT_FILES: &[&str] = &["properties", "yml", "yaml", "json", "xml", "conf", "cfg", "ini", "env", "txt", "toml"];
 /// Größere Dateien schreibt ocdeck nicht um.
@@ -178,6 +180,20 @@ pub fn plan(
     let mut plan = Plan::default();
     let mut vars = env_vars(inputs, &mut plan.notes);
 
+    // Dateien aus ConfigMaps und Secrets, zuerst: Ein Pfad wird nur umgeschrieben, wenn es die Datei
+    // auf dem Rechner auch gibt.
+    let (files, mounts) = mounted_files(inputs, &mut plan.notes);
+    plan.files = files;
+    let files_dir = files_dir.trim_end_matches('/');
+    let local_of = |pod: &str| format!("{files_dir}{pod}");
+    let copied: Vec<String> = plan.files.iter().map(|f| f.pod_path.clone()).collect();
+    let available = |path: &str| {
+        let path = path.trim_end_matches('/');
+        copied.iter().any(|f| f == path || f.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')))
+    };
+    let paths = Paths { mounts: &mounts, local_of: &local_of, available: &available };
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+
     // Optionen der JVM und Spring-Argumente aus Variablen, Befehl und Argumenten.
     let defined: HashMap<String, String> = vars.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
     let mut words: Vec<String> = Vec::new();
@@ -210,9 +226,21 @@ pub fn plan(
             }
         }
     }
+    // Variablen, deren Pfade hier schon umgeschrieben sind.
+    let mut done: BTreeSet<&str> = BTreeSet::new();
     let mut quoted: Vec<String> = Vec::new();
     for w in &system {
-        match quote_word(w) {
+        let key = w[2..].split('=').next().unwrap_or_default();
+        if POD_ONLY_PROPS.contains(&key) {
+            plan.notes.push(format!("{w} gilt nur im Pod und wird nicht übernommen."));
+            continue;
+        }
+        let (w, missing) = paths.rewrite(w, &mut referenced);
+        if let Some(path) = missing.first() {
+            plan.notes.push(missing_file(&format!("-D{key}"), path));
+            continue;
+        }
+        match quote_word(&w) {
             Some(q) => quoted.push(q),
             None => plan.notes.push(format!("{w}: einfache und doppelte Anführungszeichen zugleich, nicht übernommen.")),
         }
@@ -221,22 +249,56 @@ pub fn plan(
         let value = quoted.join(" ");
         vars.push(Var { name: "JAVA_TOOL_OPTIONS".into(), value, source: "-D-Optionen aus dem Pod".into(), secret: false, changed: false });
     }
-    if !spring.is_empty() {
-        let mut json = vars
-            .iter()
-            .find(|v| v.name == "SPRING_APPLICATION_JSON")
-            .and_then(|v| serde_json::from_str::<Map<String, Value>>(&v.value).ok())
-            .unwrap_or_default();
-        for (k, v) in &spring {
-            json.insert(k.clone(), Value::String(v.clone()));
+    done.insert("JAVA_TOOL_OPTIONS");
+    // Spring-Properties aus `SPRING_APPLICATION_JSON` und den Argumenten, Wert für Wert.
+    let existing = vars.iter().find(|v| v.name == "SPRING_APPLICATION_JSON").map(|v| v.value.clone());
+    let parsed = existing.as_deref().map(serde_json::from_str::<Map<String, Value>>);
+    if !spring.is_empty() || matches!(parsed, Some(Ok(_))) {
+        let mut json = Map::new();
+        let entries = match parsed {
+            Some(Ok(map)) => map.into_iter().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        let args = spring.iter().map(|(k, v)| (k.clone(), Value::String(v.clone())));
+        for (k, v) in entries.into_iter().chain(args) {
+            match v {
+                Value::String(text) => {
+                    let (text, missing) = paths.rewrite(&text, &mut referenced);
+                    match missing.first() {
+                        Some(path) => {
+                            json.remove(&k);
+                            plan.notes.push(missing_file(&k, path));
+                        }
+                        None => {
+                            json.insert(k, Value::String(text));
+                        }
+                    }
+                }
+                other => {
+                    json.insert(k, other);
+                }
+            }
         }
         let value = Value::Object(json).to_string();
-        set_var(&mut vars, "SPRING_APPLICATION_JSON", value, "Programm-Argumente des Pods");
+        if existing.as_deref() != Some(value.as_str()) {
+            set_var(&mut vars, "SPRING_APPLICATION_JSON", value, "Programm-Argumente des Pods");
+        }
+        done.insert("SPRING_APPLICATION_JSON");
     }
-
-    // Dateien aus ConfigMaps und Secrets.
-    let (files, mounts) = mounted_files(inputs, &mut plan.notes);
-    plan.files = files;
+    // Pfade in den übrigen Variablen. Zeigt eine auf eine Datei, die ocdeck nicht hat (etwa aus einem
+    // Secret, das der Nutzer nicht lesen darf), fällt sie weg: Dann gilt die Konfiguration der App.
+    let mut dropped: Vec<String> = Vec::new();
+    for v in vars.iter_mut().filter(|v| !done.contains(v.name.as_str())) {
+        let (out, missing) = paths.rewrite(&v.value, &mut referenced);
+        if let Some(path) = missing.first() {
+            plan.notes.push(missing_file(&v.name, path));
+            dropped.push(v.name.clone());
+        } else if out != v.value {
+            v.value = out;
+            v.changed = true;
+        }
+    }
+    vars.retain(|v| !dropped.contains(&v.name));
 
     // Adressen anderer Dienste: auf localhost mit Forward.
     let mut links: BTreeSet<Link> = BTreeSet::new();
@@ -273,21 +335,14 @@ pub fn plan(
         }
     }
 
-    // Pfade zu den Dateien: auf die Kopien.
-    let files_dir = files_dir.trim_end_matches('/');
-    let mut referenced: BTreeSet<String> = BTreeSet::new();
-    let local_of = |pod: &str| format!("{files_dir}{pod}");
-    for v in vars.iter_mut() {
-        let out = rewrite_paths(&v.value, &mounts, &local_of, &mut referenced);
-        if out != v.value {
-            v.value = out;
-            v.changed = true;
-        }
-    }
+    // Pfade in den Dateien selbst; was fehlt, bleibt dort stehen.
     let mut contents: Vec<(usize, String)> = Vec::new();
     for (i, f) in plan.files.iter().enumerate() {
         if let Some(text) = rewritable(&f.pod_path, &f.content) {
-            let out = rewrite_paths(&text, &mounts, &local_of, &mut referenced);
+            let (out, missing) = paths.rewrite(&text, &mut referenced);
+            for path in missing {
+                plan.notes.push(format!("{}: {path} gibt es auf dem Rechner nicht; unverändert.", f.pod_path));
+            }
             if out != text {
                 contents.push((i, out));
             }
@@ -861,36 +916,66 @@ fn paired_port(name: &str, all: &[Var], index: &ServiceIndex, local_port: &mut d
     })
 }
 
-/// Ersetzt Pfade unter den Mounts durch die lokalen Kopien und merkt sich, welche Mounts vorkamen.
-fn rewrite_paths(s: &str, mounts: &[(String, bool)], local_of: &dyn Fn(&str) -> String, referenced: &mut BTreeSet<String>) -> String {
-    // Ein Durchgang: Was schon ersetzt ist, wird nicht noch einmal ersetzt (etwa bei einem Mount
-    // `/home`, unter dem auch der Datei-Ordner liegt). Längere Mounts stehen vorn.
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        let before_ok = s[..i].chars().next_back().is_none_or(|p| !(p.is_ascii_alphanumeric() || "._/-~".contains(p)));
-        let hit = before_ok
-            .then(|| {
-                mounts.iter().find(|(mount, _)| {
-                    s[i..].starts_with(mount.as_str())
-                        && s[i + mount.len()..].chars().next().is_none_or(|n| n == '/' || !(n.is_ascii_alphanumeric() || "._-".contains(n)))
+/// Pfade im Pod und ihre Kopien auf dem Rechner.
+struct Paths<'a> {
+    /// Mount-Pfade als (Pfad, ist Ordner), längere zuerst.
+    mounts: &'a [(String, bool)],
+    local_of: &'a dyn Fn(&str) -> String,
+    /// Gibt es den Pfad (Datei oder Ordner mit Dateien) auf dem Rechner?
+    available: &'a dyn Fn(&str) -> bool,
+}
+
+/// Zeichen, an denen ein Pfad in einem Wert endet.
+fn ends_path(c: char) -> bool {
+    c.is_whitespace() || "\"',;:)]}<>|?&".contains(c)
+}
+
+impl Paths<'_> {
+    /// Ersetzt Pfade unter den Mounts durch die lokalen Kopien und merkt sich, welche Mounts vorkamen.
+    /// Pfade, deren Datei es auf dem Rechner nicht gibt, bleiben stehen und kommen als zweiter Wert zurück.
+    /// Ein Durchgang: Was schon ersetzt ist, wird nicht noch einmal ersetzt (etwa bei einem Mount
+    /// `/home`, unter dem auch der Datei-Ordner liegt). Relative Pfade fasst ocdeck nicht an.
+    fn rewrite(&self, s: &str, referenced: &mut BTreeSet<String>) -> (String, Vec<String>) {
+        let mut out = String::with_capacity(s.len());
+        let mut missing = Vec::new();
+        let mut i = 0;
+        while i < s.len() {
+            let before_ok = s[..i].chars().next_back().is_none_or(|p| !(p.is_ascii_alphanumeric() || "._/-~".contains(p)));
+            let hit = before_ok
+                .then(|| {
+                    self.mounts.iter().find(|(mount, _)| {
+                        s[i..].starts_with(mount.as_str())
+                            && s[i + mount.len()..].chars().next().is_none_or(|n| n == '/' || !(n.is_ascii_alphanumeric() || "._-".contains(n)))
+                    })
                 })
-            })
-            .flatten();
-        match hit {
-            Some((mount, _)) => {
-                out.push_str(&local_of(mount));
-                referenced.insert(mount.clone());
-                i += mount.len();
-            }
-            None => {
+                .flatten();
+            let Some((mount, _)) = hit else {
                 let c = s[i..].chars().next().unwrap_or(' ');
                 out.push(c);
                 i += c.len_utf8();
+                continue;
+            };
+            let end = s[i..].find(ends_path).map_or(s.len(), |n| i + n);
+            let path = &s[i..end];
+            if (self.available)(path) {
+                out.push_str(&(self.local_of)(mount));
+                referenced.insert(mount.clone());
+                i += mount.len();
+            } else {
+                missing.push(path.to_string());
+                out.push_str(path);
+                i = end;
             }
         }
+        (out, missing)
     }
-    out
+}
+
+/// Hinweis zu einer Angabe, deren Datei ocdeck nicht hat.
+fn missing_file(name: &str, path: &str) -> String {
+    format!(
+        "{name} zeigt auf {path} im Pod. Die Datei hat ocdeck nicht (etwa aus einem Secret, das du nicht lesen darfst); {name} bleibt weg, damit die Konfiguration deiner App gilt."
+    )
 }
 
 /// Die Env-Datei für IntelliJ. Ihr Leser kennt keine Escapes: Jeder Wert steht in doppelten
@@ -1176,9 +1261,67 @@ mod tests {
         let mounts = vec![("/config".to_string(), true)];
         let local = |m: &str| format!("/l{m}");
         let mut seen = BTreeSet::new();
-        assert_eq!(rewrite_paths("file:/config/a.yml,/config", &mounts, &local, &mut seen), "file:/l/config/a.yml,/l/config");
-        assert_eq!(rewrite_paths("http://host/config/x /deployments/config /configs", &mounts, &local, &mut BTreeSet::new()), "http://host/config/x /deployments/config /configs");
+        assert_eq!(rewrite("file:/config/a.yml,/config", &mounts, &local, &mut seen), "file:/l/config/a.yml,/l/config");
+        assert_eq!(rewrite("http://host/config/x /deployments/config /configs", &mounts, &local, &mut BTreeSet::new()), "http://host/config/x /deployments/config /configs");
         assert!(seen.contains("/config"));
+    }
+
+    /// Umschreiben, als gäbe es jede Datei auf dem Rechner.
+    fn rewrite(s: &str, mounts: &[(String, bool)], local: &dyn Fn(&str) -> String, seen: &mut BTreeSet<String>) -> String {
+        let all = |_: &str| true;
+        Paths { mounts, local_of: local, available: &all }.rewrite(s, seen).0
+    }
+
+    #[test]
+    fn paths_to_files_ocdeck_does_not_have_are_left_out() {
+        // Ein Secret, das der Nutzer nicht lesen darf, eine Datei, die im Secret fehlt, ein relativer Pfad.
+        let workload = json!({
+            "metadata": {"name": "shop"},
+            "spec": {"template": {"spec": {
+                "containers": [{
+                    "name": "app",
+                    "command": ["java", "-Duser.dir=/deployments", "-Dkeystore=/etc/tls/keystore.p12", "-Dtrust=/etc/certs/trust.jks", "-jar", "app.jar"],
+                    "args": ["--server.ssl.key-store=file:/etc/tls/keystore.p12", "--server.ssl.trust-store=file:/etc/certs/trust.jks"],
+                    "env": [
+                        {"name": "SERVER_SSL_KEY_STORE", "value": "file:/etc/tls/keystore.p12"},
+                        {"name": "TRUST_MISSING", "value": "/etc/certs/fehlt.jks"},
+                        {"name": "TRUST", "value": "/etc/certs/trust.jks"},
+                        {"name": "CERT_DIR", "value": "/etc/certs/"},
+                        {"name": "SSL_RELATIVE", "value": "file:ssl/zertifikat.p12"},
+                        {"name": "SPRING_APPLICATION_JSON", "value": "{\"a.store\":\"/etc/tls/keystore.p12\",\"b.store\":\"/etc/certs/trust.jks\",\"n\":3}"}
+                    ],
+                    "volumeMounts": [{"name": "tls", "mountPath": "/etc/tls"}, {"name": "certs", "mountPath": "/etc/certs"}]
+                }],
+                "volumes": [
+                    {"name": "tls", "secret": {"secretName": "tls-unlesbar"}},
+                    {"name": "certs", "secret": {"secretName": "certs"}}
+                ]
+            }}}
+        });
+        let secrets = HashMap::from([("certs".to_string(), json!({"data": {"trust.jks": b64("TRUST")}}))]);
+        let (configmaps, services) = (HashMap::new(), HashMap::new());
+        let inputs = Inputs {
+            namespace: "shop",
+            workload: &workload,
+            container: &workload["spec"]["template"]["spec"]["containers"][0],
+            configmaps: &configmaps,
+            secrets: &secrets,
+            services: &services,
+        };
+        let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
+        let names: Vec<&str> = p.vars.iter().map(|v| v.name.as_str()).collect();
+        assert!(!names.contains(&"SERVER_SSL_KEY_STORE") && !names.contains(&"TRUST_MISSING"), "{names:?}");
+        assert!(p.notes.iter().any(|n| n.starts_with("SERVER_SSL_KEY_STORE zeigt auf /etc/tls/keystore.p12 im Pod.")), "{:?}", p.notes);
+        assert_eq!(value(&p, "TRUST"), "/l/files/etc/certs/trust.jks");
+        assert_eq!(value(&p, "CERT_DIR"), "/l/files/etc/certs/");
+        assert_eq!(value(&p, "SSL_RELATIVE"), "file:ssl/zertifikat.p12", "relative Pfade bleiben, wie sie sind");
+        assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dtrust=/l/files/etc/certs/trust.jks");
+        assert!(p.notes.iter().any(|n| n.starts_with("-Duser.dir=/deployments gilt nur im Pod")));
+        let json: Value = serde_json::from_str(value(&p, "SPRING_APPLICATION_JSON")).unwrap();
+        assert_eq!(
+            json,
+            json!({"b.store": "/l/files/etc/certs/trust.jks", "n": 3, "server.ssl.trust-store": "file:/l/files/etc/certs/trust.jks"})
+        );
     }
 
     #[test]
@@ -1186,7 +1329,7 @@ mod tests {
         let mounts = vec![("/config".to_string(), true), ("/home".to_string(), true)];
         let local = |m: &str| format!("/home/me/files{m}");
         let mut seen = BTreeSet::new();
-        assert_eq!(rewrite_paths("/config/a /home/x", &mounts, &local, &mut seen), "/home/me/files/config/a /home/me/files/home/x");
+        assert_eq!(rewrite("/config/a /home/x", &mounts, &local, &mut seen), "/home/me/files/config/a /home/me/files/home/x");
     }
 
     #[test]

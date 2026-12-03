@@ -118,6 +118,9 @@ struct Spec {
     host: Option<String>,
     /// Statt des jüngsten bereiten Pods: der jüngste, für den das gilt, bereit oder nicht.
     choose: Option<fn(&Value) -> bool>,
+    /// Bis zuletzt beim Pod bleiben, auch wenn er schon beendet wird: Solange ihn noch Anfragen
+    /// erreichen, braucht er den Forward (der Tunnel zum Weiterleiter).
+    drain: bool,
 }
 
 /// Wohin der nächste `oc port-forward` zeigt.
@@ -201,6 +204,7 @@ impl ForwardManager {
             local_port: forward.local_port,
             host: (!forward.host.is_empty()).then(|| forward.host.clone()),
             choose: None,
+            drain: false,
         });
     }
 
@@ -227,6 +231,22 @@ impl ForwardManager {
             local_port,
             host: None,
             choose,
+            drain: false,
+        });
+    }
+
+    /// Wie `start_extra` mit `choose`, bleibt aber bis zuletzt bei einem Pod, der beendet wird (siehe `Spec::drain`).
+    pub fn start_draining(&self, key: Key, context: &str, namespace: &str, target: &str, remote_port: u16, local_port: u16, choose: fn(&Value) -> bool) {
+        self.launch(Spec {
+            key,
+            context: context.to_string(),
+            namespace: namespace.to_string(),
+            target: target.to_string(),
+            remote_port,
+            local_port,
+            host: None,
+            choose: Some(choose),
+            drain: true,
         });
     }
 
@@ -363,17 +383,18 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, OcError> {
     Ok(Plan::Pod { pod: pod.name, port })
 }
 
-/// Eine Zeile des Beobachters: "TYP|Löschzeitpunkt|Phase".
-fn pod_is_gone(line: &str) -> bool {
+/// Eine Zeile des Beobachters: "TYP|Löschzeitpunkt|Phase". Mit `drain` zählt erst das Ende, nicht
+/// schon der Beginn des Beendens.
+fn pod_is_gone(line: &str, drain: bool) -> bool {
     let mut parts = line.trim().split('|');
     let kind = parts.next().unwrap_or_default();
     let deletion = parts.next().unwrap_or_default();
     let phase = parts.next().unwrap_or_default();
-    kind == "DELETED" || !deletion.is_empty() || phase == "Failed" || phase == "Succeeded"
+    kind == "DELETED" || (!drain && !deletion.is_empty()) || phase == "Failed" || phase == "Succeeded"
 }
 
-/// Beobachtet einen Pod und meldet über `gone`, sobald er beendet wird.
-async fn watch_pod(shared: Shared, context: String, namespace: String, pod: String, gone: Arc<Notify>) {
+/// Beobachtet einen Pod und meldet über `gone`, sobald er beendet wird (mit `drain`: sobald er weg ist).
+async fn watch_pod(shared: Shared, context: String, namespace: String, pod: String, drain: bool, gone: Arc<Notify>) {
     let ns = format!("--namespace={namespace}");
     let template = r#"jsonpath={.type}|{.object.metadata.deletionTimestamp}|{.object.status.phase}{"\n"}"#;
     let args = Oc::full_args(Some(&context), &["get", "pod", &pod, &ns, "--watch", "--output-watch-events", "-o", template]);
@@ -391,7 +412,7 @@ async fn watch_pod(shared: Shared, context: String, namespace: String, pod: Stri
         let mut saw_output = false;
         while let Ok(Some(line)) = lines.next_line().await {
             saw_output = true;
-            if pod_is_gone(&line) {
+            if pod_is_gone(&line, drain) {
                 let _ = child.kill().await;
                 shared.oc.log_finish(log_id, None, started.elapsed(), None);
                 gone.notify_one();
@@ -478,7 +499,7 @@ async fn supervise(shared: Shared, spec: Spec, mut stop: watch::Receiver<bool>) 
 
         let gone = Arc::new(Notify::new());
         let watcher = pod.clone().map(|p| {
-            tokio::spawn(watch_pod(shared.clone(), spec.context.clone(), spec.namespace.clone(), p, gone.clone()))
+            tokio::spawn(watch_pod(shared.clone(), spec.context.clone(), spec.namespace.clone(), p, spec.drain, gone.clone()))
         });
         let mut run =
             Run { shared: &shared, spec: &spec, pod: pod.as_deref(), restarts, attempt: &mut attempt, stop: &mut stop, gone: &gone };
@@ -933,11 +954,14 @@ mod tests {
 
     #[test]
     fn the_watcher_recognises_a_pod_that_is_going_away() {
-        assert!(!pod_is_gone("ADDED||Running"));
-        assert!(!pod_is_gone("MODIFIED||Running\n"));
-        assert!(pod_is_gone("MODIFIED|2026-11-13T11:41:29Z|Running"));
-        assert!(pod_is_gone("DELETED|2026-11-13T11:41:29Z|Failed"));
-        assert!(pod_is_gone("MODIFIED||Failed"));
-        assert!(pod_is_gone("MODIFIED||Succeeded"));
+        assert!(!pod_is_gone("ADDED||Running", false));
+        assert!(!pod_is_gone("MODIFIED||Running\n", false));
+        assert!(pod_is_gone("MODIFIED|2026-11-13T11:41:29Z|Running", false));
+        assert!(pod_is_gone("DELETED|2026-11-13T11:41:29Z|Failed", false));
+        assert!(pod_is_gone("MODIFIED||Failed", false));
+        assert!(pod_is_gone("MODIFIED||Succeeded", false));
+        // Bis zuletzt: Ein Pod, der beendet wird, bekommt noch Anfragen.
+        assert!(!pod_is_gone("MODIFIED|2026-11-13T11:41:29Z|Running", true));
+        assert!(pod_is_gone("DELETED|2026-11-13T11:41:29Z|Running", true));
     }
 }
