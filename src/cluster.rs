@@ -695,14 +695,14 @@ pub(crate) fn is_ready(p: &Value) -> bool {
 
 /// Wählt aus einer Pod-Liste den jüngsten, der bereit ist und nicht gerade beendet wird.
 pub fn pick_pod(json: &str) -> Option<PodCandidate> {
-    pick_pod_where(json, |_| true)
+    pick_pod_choosing(json, is_ready)
 }
 
-/// Wie `pick_pod`, aber nur unter den Pods, für die `wanted` gilt.
-pub fn pick_pod_where(json: &str, wanted: fn(&Value) -> bool) -> Option<PodCandidate> {
+/// Der jüngste Pod, für den `choose` gilt, bereit oder nicht.
+pub fn pick_pod_choosing(json: &str, choose: fn(&Value) -> bool) -> Option<PodCandidate> {
     let v: Value = serde_json::from_str(json).ok()?;
     items(&v)
-        .filter(|p| is_ready(p) && wanted(p))
+        .filter(|p| choose(p))
         .max_by_key(|p| text(p, "/metadata/creationTimestamp"))
         .and_then(|p| {
             Some(PodCandidate {

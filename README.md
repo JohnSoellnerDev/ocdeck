@@ -43,9 +43,9 @@ zeigt jeden Befehl, den es ausführt. Es läuft nur auf deinem Rechner.
 - **Log-Level zur Laufzeit ändern**, in allen Pods eines Dienstes auf einmal, ohne Neustart.
   DEBUG für ein Paket an, Fehler finden, wieder aus. Gibt der Dienst `/actuator/loggers` nicht
   frei, holt ocdeck das mit einem Klick nach.
-- **Im Pod debuggen**: Ein Klick startet den Dienst mit Debug-Agent, ocdeck verbindet IntelliJ
-  von selbst damit, auch nach jedem Neustart des Pods. Breakpoints halten im Code, der im
-  Cluster läuft.
+- **Im Pod debuggen, ab dem Start**: Ein Klick startet den Dienst mit Debug-Agent neu, die JVM
+  wartet auf IntelliJ, und ocdeck verbindet beide von selbst, auch nach jedem Neustart des Pods.
+  Breakpoints halten im Code, der im Cluster läuft, auch im Startcode. Die Logs laufen daneben mit.
 
 **Drumherum**
 
@@ -290,29 +290,35 @@ IntelliJ wartet, ocdeck verbindet. Einmal je Projekt in IntelliJ einrichten:
 3. Mit dem Käfer starten. IntelliJ wartet jetzt auf die JVM.
 
 Dann in ocdeck über den Java-Dienst fahren, auf den Käfer klicken und „Mit Debugger neu
-starten?“ bestätigen. ocdeck trägt den Debug-Agenten der JVM in `JAVA_TOOL_OPTIONS` ein; die
-Pods starten damit neu. Unter dem Dienst steht „Warte auf IntelliJ auf Port 5005“, bis ocdeck
-IntelliJ mit der JVM im Pod verbunden hat; dann „Debugger verbunden“. Startet der Pod neu,
-verbindet ocdeck wieder von selbst.
+starten?“ bestätigen. Debuggt wird ab dem Start, wie lokal:
+
+- Der Pod startet neu, die JVM hält vor der ersten Zeile an und wartet auf IntelliJ.
+- ocdeck zeigt die Logs des Dienstes, darüber „Warte auf IntelliJ auf Port 5005“.
+- Sobald ocdeck IntelliJ mit der JVM verbunden hat, läuft die App los: „Debugger verbunden“,
+  und in den Logs erscheint der Start. Breakpoints im Startcode halten auch.
+- Startet der Pod neu, verbindet ocdeck wieder von selbst.
 
 ![Debugger an einem Dienst](docs/screenshots/debugger.png)
 
-Breakpoints setzt du wie sonst auch: links neben die Zeilennummer klicken. Dann die Stelle
-auslösen, etwa mit einer Anfrage an den Dienst über einen Forward. Der Code in IntelliJ muss
-dem Stand im Pod entsprechen, sonst halten die Breakpoints an der falschen Zeile.
+Breakpoints setzt du wie sonst auch: links neben die Zeilennummer klicken. Code, der nicht beim
+Start läuft, löst du aus, etwa mit einer Anfrage an den Dienst über einen Forward. Der Code in
+IntelliJ muss dem Stand im Pod entsprechen, sonst halten die Breakpoints an der falschen Zeile.
 
-Stell die Breakpoints auf Suspend „Thread“: Rechtsklick auf den roten Punkt, „Thread“, „Make
-Default“. Mit „All“ hält die ganze JVM an, die Liveness-Probe bekommt keine Antwort mehr, und
-OpenShift startet den Pod neu. Hat der Dienst mehrere Pods, hängt der Debugger an einem davon;
-zum Debuggen hilft es, auf einen Pod herunterzuskalieren.
+Dafür ändert ocdeck während der Sitzung am Deployment, in einem Schritt:
+
+- `JAVA_TOOL_OPTIONS` bekommt den Debug-Agenten der JVM, mit `suspend=y`.
+- Liveness- und Startup-Probe kommen heraus. Sonst startete OpenShift den Pod neu, während die
+  JVM wartet oder an einem Breakpoint steht. Die Readiness-Probe bleibt: Bis der neue Pod
+  läuft, bedient der alte die Anfragen.
+- Es läuft ein Pod. Jeder weitere würde auf einen eigenen Debugger warten.
+
+Den Stand von vorher merkt sich ocdeck in der Annotation `ocdeck/debug-before`. „Beenden“
+stellt ihn wieder her; die Pods starten dabei noch einmal neu. Bis dahin bleibt alles so, auch
+wenn ocdeck beendet wird. Im Schreibschutz trennt „Trennen“ nur die Verbindung.
 
 Jeder Dienst behält seinen Port: der erste 5005, der nächste 5006 und so weiter. Die Zeile
 unter dem Dienst nennt ihn; in IntelliJ gehört dazu je eine Konfiguration. Lauscht auf dem Port
 ein anderes Programm als ein Debugger, sagt die Zeile das.
-
-„Beenden“ nimmt den Agenten wieder heraus; die Pods starten dabei noch einmal neu. Bis dahin
-bleibt er an, auch wenn ocdeck beendet wird. Im Schreibschutz trennt „Trennen“ nur die
-Verbindung.
 
 Der Agent lauscht im Pod nur auf 127.0.0.1. Andere Pods kommen nicht an ihn heran, nur
 `oc port-forward` (wer das Recht `pods/portforward` hat) und Container im selben Pod. Wer sich
@@ -445,7 +451,8 @@ sich `Cargo.lock` ändert). Danach geht es mit `cargo build --release --offline`
   von `/loggers` greift nicht, wenn der Dienst die Freigabe über die Kommandozeile oder einen
   Config-Server setzt; das sagt der Dialog dann. Sie braucht die Übersicht unter `/actuator`.
 - Debuggen: Die IDE muss auf ocdeck warten („Listen to remote JVM“). IntelliJ und Eclipse
-  können das; eine IDE, die sich nur selbst verbindet, nicht.
+  können das; eine IDE, die sich nur selbst verbindet, nicht. Setzt ein HorizontalPodAutoscaler
+  die Anzahl der Pods wieder hoch, wartet jeder weitere Pod auf einen Debugger.
 
 ## Fenster mit Icon in der Menüleiste
 

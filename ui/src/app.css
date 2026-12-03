@@ -1052,6 +1052,10 @@ td:last-child {
 .gnote .faint {
   font-size: 12px;
 }
+/* Über den Logs eines Dienstes, der gerade debuggt wird */
+.logbar ~ .gnote.dbg {
+  margin: 0 0 10px;
+}
 .prow {
   width: 100%;
   min-height: 34px;

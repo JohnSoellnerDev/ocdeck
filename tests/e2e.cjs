@@ -650,20 +650,33 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     await group('orders-api').hover();
     await group('orders-api').getByRole('button', { name: 'Debuggen', exact: true }).click();
     await group('orders-api').getByRole('button', { name: 'Mit Debugger neu starten?' }).click();
+    // Danach zeigt ocdeck die Logs des Dienstes, darüber die Debug-Zeile: Der Start ist von der ersten Zeile an zu sehen.
     const debugBar = page.locator('[data-debug="orders-api"]');
+    const logView = page.locator('.logview');
+    await logView.waitFor({ timeout: 10000 });
+    check('Mit Debugger starten öffnet die Logs des Dienstes', (await page.getByLabel('Pods auswählen').inputValue()) === 'orders-api');
     const idePort = await until(async () => {
       const m = (await debugBar.innerText().catch(() => '')).match(/Warte auf IntelliJ auf Port (\d+)/);
       return m ? Number(m[1]) : null;
     }, 240000, 1500);
-    check('Die Debug-Zeile wartet auf IntelliJ', !!idePort);
+    check('Die Debug-Zeile über den Logs wartet auf IntelliJ', !!idePort);
     check('… und sagt, wie IntelliJ wartet', (await debugBar.innerText()).includes('„Listen to remote JVM“') && (await debugBar.innerText()).includes('„Auto restart“'));
+    check('Die JVM wartet, die Logs zeigen es', !!(await until(async () => (await logView.innerText()).includes('Listening for transport dt_socket'), 60000, 1000)));
     await shot('23-debugger');
     const ide = fakeIde(idePort);
     await ide.ready;
     try {
       const linked = await until(async () => ide.answered >= 1 && (await debugBar.innerText()).includes('Debugger verbunden'), 40000, 500);
       check('Debugger über die Oberfläche: ocdeck verbindet die IDE mit dem Agenten', !!linked);
-      check('Verbunden sagt die Zeile, wie Breakpoints halten', (await debugBar.innerText()).includes('Suspend „Thread“') && !(await debugBar.innerText()).includes('Listen to remote JVM'));
+      check('Verbunden braucht die Zeile keinen Hinweis mehr', !(await debugBar.innerText()).includes('Listen to remote JVM'));
+      // Die Logs zeigen nur den Pod mit dem Debugger: erst das Warten der JVM, dann den Start der App.
+      const startedAfterWaiting = async () => {
+        const text = await logView.innerText();
+        const waiting = text.indexOf('Listening for transport dt_socket');
+        return waiting >= 0 && text.indexOf('orders-api läuft auf Port 8080', waiting) > waiting;
+      };
+      check('Nach dem Verbinden zeigen die Logs den Start der App', !!(await until(startedAfterWaiting, 60000, 1000)), (await logView.innerText()).slice(0, 400));
+      check('… und nur den Pod mit dem Debugger', (await logView.locator('.lp').count()) === 0);
       await shot('24-debugger-verbunden');
       await debugBar.getByRole('button', { name: 'Beenden' }).click();
       check('Beenden trennt die IDE', !!(await until(() => ide.open === 0, 10000, 200)));
@@ -672,6 +685,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     }
     const agentGone = await until(async () => (await debugBar.count()) === 0 && !oc('get', 'deploy/orders-api', '-n', 'orders-dev', '-o', 'jsonpath={.spec.template.spec.containers[0].env}').includes('jdwp'), 30000, 500);
     check('Debugger beenden nimmt den Agenten heraus', !!agentGone);
+    await page.getByRole('tab', { name: /Pods/ }).click();
     oc('rollout', 'status', 'deploy/orders-api', '-n', 'orders-dev', '--timeout=300s');
     await button('payments-dev').click();
     await group('ledger-service').waitFor({ timeout: 15000 });

@@ -10,7 +10,13 @@
 //! sind; nach einem Neustart des Pods von selbst wieder. ocdeck spricht dafür nur localhost an.
 //!
 //! Eingeschaltet wird am Deployment (StatefulSet, DeploymentConfig); das startet seine Pods neu.
-//! Der Agent bleibt an, bis „Beenden“ ihn wieder herausnimmt, auch über das Ende von ocdeck hinaus.
+//! Debuggt wird ab dem Start wie lokal: Die JVM wartet vor der ersten Zeile auf den Debugger
+//! (`suspend=y`), damit auch Breakpoints im Startcode halten. Damit OpenShift den Pod dabei und an
+//! Breakpoints nicht neu startet, nimmt ocdeck Liveness- und Startup-Probe heraus. Es geht auf einen
+//! Pod herunter, sonst wartete jeder weitere auf einen eigenen Debugger. Der alte Stand steht in
+//! der Annotation `ocdeck/debug-before`; „Beenden“ stellt ihn wieder her, auch über das Ende von
+//! ocdeck hinaus. Alles geht in einem Patch, also mit einem Neustart.
+//!
 //! Steht `JAVA_TOOL_OPTIONS` schon anderswo (ConfigMap, `envFrom`, Image), lässt ocdeck es in Ruhe:
 //! Ein eigener Wert am Container würde den vorhandenen verdecken.
 
@@ -21,8 +27,8 @@ use std::{
     time::Duration,
 };
 
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -42,9 +48,14 @@ use crate::{
 
 /// Port des Agenten im Pod.
 pub const REMOTE_PORT: u16 = 5005;
-/// So steht der Agent in `JAVA_TOOL_OPTIONS`. Nur 127.0.0.1: von außen nur über `oc port-forward`.
-pub const AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005";
+/// So steht der Agent in `JAVA_TOOL_OPTIONS`. `suspend=y`: Die JVM wartet beim Start auf den
+/// Debugger. Nur 127.0.0.1: von außen nur über `oc port-forward`.
+pub const AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:5005";
+/// Die Form bis 0.6.0, ohne Warten. ocdeck erkennt sie, nimmt sie heraus und ersetzt sie.
+const OLD_AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005";
 const VAR: &str = "JAVA_TOOL_OPTIONS";
+/// Annotation am Workload mit dem Stand vor dem Debuggen, als JSON (`Before`).
+pub const MARK: &str = "ocdeck/debug-before";
 /// Port der IDE für den ersten Dienst, jeder weitere bekommt den nächsten; 5005 ist der übliche in IntelliJ.
 const FIRST_IDE_PORT: u16 = 5005;
 const IDE_PORTS: u16 = 100;
@@ -80,39 +91,139 @@ pub fn tool_options(container: &Value) -> ToolOptions {
     }
 }
 
-/// Hat der Container den Agenten von ocdeck?
-pub fn has_agent(container: &Value) -> bool {
-    matches!(tool_options(container), ToolOptions::Value(v) if v.contains(AGENT))
+fn is_ours(option: &str) -> bool {
+    option == AGENT || option == OLD_AGENT
 }
 
-/// Läuft in einem Pod ein Container mit dem Agenten? Nur auf solche Pods zeigt der Forward.
+/// Hat der Container den Agenten von ocdeck?
+pub fn has_agent(container: &Value) -> bool {
+    matches!(tool_options(container), ToolOptions::Value(v) if v.split_whitespace().any(is_ours))
+}
+
+/// Läuft in einem Pod ein Container mit dem Agenten?
 pub fn pod_has_agent(pod: &Value) -> bool {
     list(pod, "/spec/containers").any(has_agent)
 }
 
-/// Der Wert mit dem Agenten. `Ok(None)`: Er ist schon drin.
+/// Kommt der Pod als Ziel des Forwards in Frage? Er muss den Agenten haben und sein Container mit
+/// dem Agenten laufen; bereit muss er nicht sein: Mit `suspend=y` wird er das erst, wenn der
+/// Debugger verbunden ist.
+pub fn is_target(pod: &Value) -> bool {
+    let with_agent: Vec<String> = list(pod, "/spec/containers").filter(|c| has_agent(c)).filter_map(|c| text(c, "/name")).collect();
+    pod.pointer("/metadata/deletionTimestamp").is_none()
+        && text(pod, "/status/phase").as_deref() == Some("Running")
+        && !with_agent.is_empty()
+        && list(pod, "/status/containerStatuses").any(|c| {
+            text(c, "/name").is_some_and(|n| with_agent.contains(&n)) && c.pointer("/state/running").is_some()
+        })
+}
+
+/// Der Wert mit dem Agenten. `Ok(None)`: Er steht schon so drin.
 pub fn with_agent(current: &ToolOptions) -> Result<Option<String>, String> {
-    match current {
-        ToolOptions::FromSource => Err(format!(
-            "{VAR} kommt in diesem Container aus einer ConfigMap oder einem Secret. ocdeck ändert es dort nicht."
-        )),
-        ToolOptions::Value(v) if v.contains(AGENT) => Ok(None),
-        ToolOptions::Value(v) if v.contains("jdwp") => {
-            Err(format!("In {VAR} steht schon ein anderer Debug-Agent. Den bitte zuerst entfernen."))
+    let value = match current {
+        ToolOptions::FromSource => {
+            return Err(format!("{VAR} kommt in diesem Container aus einer ConfigMap oder einem Secret. ocdeck ändert es dort nicht."))
         }
-        ToolOptions::Value(v) if !v.trim().is_empty() => Ok(Some(format!("{} {AGENT}", v.trim_end()))),
-        _ => Ok(Some(AGENT.to_string())),
+        ToolOptions::Value(v) => v.as_str(),
+        ToolOptions::Unset => "",
+    };
+    if value.split_whitespace().any(|o| o.contains("jdwp") && !is_ours(o)) {
+        return Err(format!("In {VAR} steht schon ein anderer Debug-Agent. Den bitte zuerst entfernen."));
     }
+    let mut options: Vec<&str> = value.split_whitespace().filter(|o| !is_ours(o)).collect();
+    options.push(AGENT);
+    let next = options.join(" ");
+    Ok((next != value.trim()).then_some(next))
 }
 
 /// Der Wert ohne den Agenten. `None`: nichts zu tun; `Some(None)`: die Variable entfernen.
 pub fn without_agent(current: &ToolOptions) -> Option<Option<String>> {
     let ToolOptions::Value(v) = current else { return None };
-    if !v.contains(AGENT) {
+    if !v.split_whitespace().any(is_ours) {
         return None;
     }
-    let rest = v.replace(AGENT, " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    let rest = v.split_whitespace().filter(|o| !is_ours(o)).collect::<Vec<_>>().join(" ");
     Some((!rest.is_empty()).then_some(rest))
+}
+
+/// Der Stand vor dem Debuggen, soweit ocdeck ihn ändert.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Before {
+    /// Der Container mit dem Agenten.
+    pub container: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicas: Option<u64>,
+    #[serde(default, rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
+    pub liveness: Option<Value>,
+    #[serde(default, rename = "startupProbe", skip_serializing_if = "Option::is_none")]
+    pub startup: Option<Value>,
+}
+
+/// Was in der Annotation steht, falls ocdeck gerade debuggt.
+pub fn before(workload: &Value) -> Option<Before> {
+    let raw = workload.pointer("/metadata/annotations").and_then(|a| a.get(MARK)).and_then(Value::as_str)?;
+    serde_json::from_str(raw).ok()
+}
+
+/// Der Patch (Strategic Merge) zum Einschalten: Agent in `JAVA_TOOL_OPTIONS` (`options`, falls
+/// er noch fehlt), ohne Liveness- und Startup-Probe, ein Pod, und der alte Stand in der Annotation.
+/// Steht die Annotation schon da, bleibt sie: Sie hält den Stand von vor dem ersten Einschalten.
+pub fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Value {
+    let name = text(container, "/name").unwrap_or_default();
+    let replicas = workload.pointer("/spec/replicas").and_then(Value::as_u64);
+    let mut c = json!({"name": name, "livenessProbe": null, "startupProbe": null});
+    if let Some(v) = options {
+        c["env"] = json!([{"name": VAR, "value": v}]);
+    }
+    let mut patch = json!({"spec": {"template": {"spec": {"containers": [c]}}}});
+    if replicas.is_some_and(|r| r != 1) {
+        patch["spec"]["replicas"] = json!(1);
+    }
+    if before(workload).is_none() {
+        let old = Before {
+            container: name,
+            replicas: replicas.filter(|r| *r != 1),
+            liveness: container.get("livenessProbe").cloned(),
+            startup: container.get("startupProbe").cloned(),
+        };
+        patch["metadata"] = json!({"annotations": {MARK: serde_json::to_string(&old).unwrap_or_default()}});
+    }
+    patch
+}
+
+/// Der Patch zum Beenden: Agent heraus, Probes und Anzahl der Pods wie vorher, Annotation weg.
+/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. `None`: nichts zu tun.
+pub fn stop_patch(workload: &Value) -> Option<Value> {
+    let old = before(workload);
+    let containers: Vec<&Value> = list(workload, "/spec/template/spec/containers").collect();
+    let container = match &old {
+        Some(b) => containers.iter().find(|c| text(c, "/name").as_deref() == Some(b.container.as_str())).copied(),
+        None => containers.iter().find(|c| has_agent(c)).copied(),
+    }?;
+    let mut c = json!({"name": text(container, "/name").unwrap_or_default()});
+    match without_agent(&tool_options(container)) {
+        Some(Some(rest)) => c["env"] = json!([{"name": VAR, "value": rest}]),
+        Some(None) => c["env"] = json!([{"name": VAR, "$patch": "delete"}]),
+        None => {}
+    }
+    let mut patch = json!({});
+    if let Some(b) = &old {
+        if let Some(probe) = &b.liveness {
+            c["livenessProbe"] = probe.clone();
+        }
+        if let Some(probe) = &b.startup {
+            c["startupProbe"] = probe.clone();
+        }
+        if let Some(r) = b.replicas {
+            patch["spec"] = json!({"replicas": r});
+        }
+        patch["metadata"] = json!({"annotations": {MARK: null}});
+    }
+    if c.as_object().is_some_and(|o| o.len() == 1) && old.is_none() {
+        return None;
+    }
+    patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
+    Some(patch)
 }
 
 /// Kommt `JAVA_TOOL_OPTIONS` im Container von woanders als aus `env`: aus einer ConfigMap oder einem
@@ -154,22 +265,11 @@ pub async fn set_elsewhere(oc: &Oc, context: &str, namespace: &str, container: &
     false
 }
 
-/// Setzt oder entfernt `JAVA_TOOL_OPTIONS` am Workload. Das startet seine Pods neu.
-pub async fn set_tool_options(
-    oc: &Oc,
-    context: &str,
-    namespace: &str,
-    target: &str,
-    container: &str,
-    value: Option<&str>,
-) -> Result<(), OcError> {
+/// Wendet einen Patch aus `start_patch` oder `stop_patch` am Workload an. Das startet seine Pods neu.
+pub async fn apply(oc: &Oc, context: &str, namespace: &str, target: &str, patch: &Value) -> Result<(), OcError> {
     let ns = format!("--namespace={namespace}");
-    let container = format!("--containers={container}");
-    let assignment = match value {
-        Some(v) => format!("{VAR}={v}"),
-        None => format!("{VAR}-"),
-    };
-    oc.run(Some(context), &["set", "env", target, &ns, &container, &assignment]).await.map(|_| ())
+    let body = patch.to_string();
+    oc.run(Some(context), &["patch", target, &ns, "--type=strategic", "-p", &body]).await.map(|_| ())
 }
 
 /// Wie weit die IDE ist.
@@ -243,7 +343,7 @@ impl Sessions {
         let mut open = self.open.lock().unwrap();
         if let Some(entry) = open.get_mut(&id) {
             // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
-            forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, entry.session.tunnel, pod_has_agent);
+            forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, entry.session.tunnel, is_target);
             if entry.bridge.is_finished() {
                 entry.bridge = self.spawn_bridge(key, &entry.session, forwards.states());
             }
@@ -269,7 +369,7 @@ impl Sessions {
             ide: Ide::Waiting,
             tunnel,
         };
-        forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, tunnel, pod_has_agent);
+        forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, tunnel, is_target);
         let bridge = self.spawn_bridge(key, &session, forwards.states());
         open.insert(id, Entry { session: session.clone(), bridge });
         Ok(session)
@@ -430,6 +530,65 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_of_0_6_0_is_recognized_and_replaced() {
+        let old = ToolOptions::Value(format!("-Xmx512m {OLD_AGENT}"));
+        assert!(has_agent(&container(json!([{"name": "JAVA_TOOL_OPTIONS", "value": OLD_AGENT}]))));
+        assert_eq!(with_agent(&old).unwrap(), Some(format!("-Xmx512m {AGENT}")));
+        assert_eq!(without_agent(&old), Some(Some("-Xmx512m".into())));
+    }
+
+    fn workload(replicas: u64, container: Value, annotations: Value) -> Value {
+        json!({"metadata": {"annotations": annotations}, "spec": {"replicas": replicas, "template": {"spec": {"containers": [container]}}}})
+    }
+
+    #[test]
+    fn starting_takes_out_the_probes_goes_to_one_pod_and_remembers_the_rest() {
+        let liveness = json!({"httpGet": {"path": "/actuator/health", "port": 8081}, "periodSeconds": 10});
+        let app = json!({"name": "app", "livenessProbe": liveness, "readinessProbe": {"tcpSocket": {"port": 8080}}});
+        let w = workload(3, app.clone(), json!({}));
+        let patch = start_patch(&w, &app, Some(AGENT));
+        let c = &patch["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(c["name"], "app");
+        assert_eq!(c["env"], json!([{"name": VAR, "value": AGENT}]));
+        // null löscht beim Strategic Merge; die Readiness-Probe bleibt.
+        assert!(c["livenessProbe"].is_null() && c.get("livenessProbe").is_some() && c.get("readinessProbe").is_none());
+        assert_eq!(patch["spec"]["replicas"], 1);
+        let marked = workload(1, app.clone(), patch["metadata"]["annotations"].clone());
+        let old = before(&marked).unwrap();
+        assert_eq!(old, Before { container: "app".into(), replicas: Some(3), liveness: Some(liveness), startup: None });
+
+        // Noch einmal eingeschaltet: Die Annotation mit dem ersten Stand bleibt.
+        let again = start_patch(&marked, &app, None);
+        assert!(again.get("metadata").is_none() && again["spec"].get("replicas").is_none());
+        assert!(again["spec"]["template"]["spec"]["containers"][0].get("env").is_none());
+    }
+
+    #[test]
+    fn stopping_restores_what_was_there() {
+        let liveness = json!({"tcpSocket": {"port": 8080}});
+        let app = json!({"name": "app", "livenessProbe": liveness});
+        let start = start_patch(&workload(2, app.clone(), json!({})), &app, Some(&format!("-Xmx1g {AGENT}")));
+        let debugging = json!({"name": "app", "env": [{"name": VAR, "value": format!("-Xmx1g {AGENT}")}]});
+        let w = workload(1, debugging, start["metadata"]["annotations"].clone());
+        let patch = stop_patch(&w).unwrap();
+        let c = &patch["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(c["env"], json!([{"name": VAR, "value": "-Xmx1g"}]));
+        assert_eq!(c["livenessProbe"], liveness);
+        assert_eq!(patch["spec"]["replicas"], 2);
+        assert!(patch["metadata"]["annotations"][MARK].is_null());
+
+        // Nur der Agent stand in der Variablen: Sie kommt ganz weg.
+        let alone = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": AGENT}]}), start["metadata"]["annotations"].clone());
+        assert_eq!(stop_patch(&alone).unwrap()["spec"]["template"]["spec"]["containers"][0]["env"], json!([{"name": VAR, "$patch": "delete"}]));
+        // Eingeschaltet von 0.6.0, ohne Annotation: nur den Agenten heraus.
+        let legacy = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": OLD_AGENT}]}), json!({}));
+        let p = stop_patch(&legacy).unwrap();
+        assert!(p.get("metadata").is_none() && p["spec"].get("replicas").is_none());
+        // Nichts von ocdeck da: nichts zu tun.
+        assert_eq!(stop_patch(&workload(1, json!({"name": "app"}), json!({}))), None);
+    }
+
+    #[test]
     fn foreign_settings_are_left_alone() {
         let from_map = tool_options(&container(json!([{"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"configMapKeyRef": {"name": "jvm", "key": "opts"}}}])));
         assert_eq!(from_map, ToolOptions::FromSource);
@@ -548,5 +707,20 @@ mod tests {
         ]}});
         assert!(pod_has_agent(&pod(AGENT)));
         assert!(!pod_has_agent(&pod("-Xmx1g")));
+
+        // Ziel ist ein Pod mit laufendem Container samt Agent, auch wenn er nicht bereit ist.
+        let mut waiting = pod(AGENT);
+        waiting["status"] = json!({"phase": "Running", "conditions": [{"type": "Ready", "status": "False"}],
+            "containerStatuses": [{"name": "proxy", "state": {"running": {}}}, {"name": "app", "state": {"running": {}}}]});
+        assert!(is_target(&waiting));
+        let mut creating = waiting.clone();
+        creating["status"]["containerStatuses"][1]["state"] = json!({"waiting": {"reason": "ContainerCreating"}});
+        assert!(!is_target(&creating));
+        let mut leaving = waiting.clone();
+        leaving["metadata"] = json!({"deletionTimestamp": "2026-12-03T08:00:00Z"});
+        assert!(!is_target(&leaving));
+        let mut without = pod("-Xmx1g");
+        without["status"] = waiting["status"].clone();
+        assert!(!is_target(&without));
     }
 }
