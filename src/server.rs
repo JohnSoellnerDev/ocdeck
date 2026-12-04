@@ -574,6 +574,7 @@ async fn local_preview(State(app): State<AppState>, Json(input): Json<LocalInput
         "vars": vars,
         "files": computed.plan.files,
         "links": computed.plan.links,
+        "hosts": computed.plan.hosts,
         "skipped": computed.plan.skipped,
         "notes": computed.plan.notes,
         "ports": app_ports,

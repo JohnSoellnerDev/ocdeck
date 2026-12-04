@@ -8,7 +8,7 @@
   import Info from './Info.svelte';
   import LocalVars, { type VarFilter } from './LocalVars.svelte';
   import { copyText, describe, loadLocalRuns, notify, ui } from './state.svelte';
-  import type { LocalPreview, LocalProject, LocalSetupResult } from './types';
+  import type { LocalLink, LocalPreview, LocalProject, LocalSetupResult } from './types';
 
   let { target }: { target: WorkloadRef } = $props();
 
@@ -52,10 +52,18 @@
   }
   const toggle = (which: 'links' | 'files' | 'notes') => (tab = tab === which ? null : which);
 
-  /** Variablen, die einen Dienst über seinen Forward erreichen. */
-  function usedBy(localPort: number): string[] {
+  /** Namen, die die App für einen Dienst behält (Kafka). */
+  const keptNames = (l: LocalLink) => (preview?.hosts ?? []).filter((h) => h.link.local_port === l.local_port).map((h) => h.host);
+
+  /** Variablen, die einen Dienst erreichen: über seinen Forward oder mit seinem Namen (Kafka). */
+  function usedBy(l: LocalLink): string[] {
+    const names = keptNames(l);
     return (preview?.vars ?? [])
-      .filter((v) => !v.secret && (v.value.includes(`localhost:${localPort}`) || v.value.trim() === String(localPort)))
+      .filter(
+        (v) =>
+          !v.secret &&
+          (v.value.includes(`localhost:${l.local_port}`) || v.value.trim() === String(l.local_port) || names.some((n) => v.value.toLowerCase().includes(n))),
+      )
       .map((v) => v.name);
   }
 
@@ -274,12 +282,19 @@
           />
         {:else if tab === 'links'}
           <div class="lspanel lslinks" data-local-links>
-            {#each preview.links as l (`${l.namespace}/${l.service}:${l.port}`)}
-              <code class="lssvc">{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port}</code>
+            {#each preview.links as l (`${l.namespace}/${l.pod ?? ''}/${l.service}:${l.port}`)}
+              {@const kept = keptNames(l)}
+              {@const users = usedBy(l)}
+              <code class="lssvc">{l.pod ? `${l.pod}.` : ''}{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port}</code>
               <span class="lsline" aria-label="über einen Forward nach"></span>
-              <code class="lslocal">localhost:{l.local_port}</code>
+              {#if kept.length > 0}
+                <code class="lslocal" title={kept.join('\n')} data-kept>Name bleibt</code>
+              {:else}
+                <code class="lslocal">localhost:{l.local_port}</code>
+              {/if}
               <span class="lsused">
-                {#each usedBy(l.local_port) as name (name)}<span class="lsbadge">{name}</span>{/each}
+                {#each users as name (name)}<span class="lsbadge">{name}</span>{/each}
+                {#if l.pod && users.length === 0}<span class="lsbadge">Broker</span>{/if}
               </span>
             {/each}
           </div>

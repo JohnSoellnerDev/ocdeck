@@ -351,6 +351,7 @@ klicken. Der Dialog zeigt, was ocdeck übernimmt:
   `redis.payments.svc.cluster.local:6379` werden zu `localhost:<Port>`, mit einem Forward
   dorthin. Ein Paar wie `DB_HOST=postgres` und `DB_PORT=5432` auch. Jeder Dienst behält seinen
   lokalen Port.
+- **Kafka** behält seine Namen, auch mit TLS und Client-Zertifikat (mTLS). Siehe unten.
 - **Ports deiner App**: Sind 8080 oder 8081 auf deinem Rechner belegt, legst du sie im Dialog
   woanders hin; `SERVER_PORT` und `MANAGEMENT_SERVER_PORT` folgen.
 
@@ -380,6 +381,37 @@ Die Env-Datei liegt im Ordner von ocdeck (unter `local/`), nur für dich lesbar,
 aus Secrets enthält. Die Run-Konfigurationen enthalten keine Werte, aber Pfade deines Rechners;
 ocdeck trägt sie deshalb in `.git/info/exclude` ein. IntelliJ liest Env-Dateien ab Version
 2023.3. Zeigt IntelliJ die neue Konfiguration nicht gleich: File › Reload All from Disk.
+
+#### Kafka
+
+Kafka nennt dem Client nach dem ersten Kontakt seine Broker mit ihrem Namen im Cluster
+(`kafka-0.kafka-brokers.ns.svc:9093`), und der Client verbindet sich direkt dorthin. Ein
+Umschreiben auf `localhost` hilft deshalb nicht, und mit TLS scheitert es schon vorher an der
+Prüfung des Zertifikats (`No subject alternative DNS name matching localhost`). Diese Prüfung
+abzuschalten (`ssl.endpoint.identification.algorithm=`) bringt den ersten Kontakt durch, danach
+hängt der Client an den Namen der Broker.
+
+ocdeck lässt die Namen deshalb stehen:
+
+```
+App: kafka-bootstrap.ns.svc:9093 → (Agent: Name → 127.x.y.z) → ocdeck → Forward → Service
+App: kafka-0.kafka-brokers.ns.svc:9093 → (Agent) → ocdeck → Forward → Pod kafka-0
+```
+
+- Eine Adresse gehört zu Kafka, wenn ihre Variable oder Property danach heißt (`…KAFKA…`,
+  `bootstrap-servers`, `brokers`) oder der Service. Die Broker sind die Pods hinter dem Service
+  mit eigenem Namen (StatefulSet mit Headless-Service, so wie bei Strimzi und AMQ Streams).
+- Ein kleiner Java-Agent (`agent/`, über `JAVA_TOOL_OPTIONS`) lässt die JVM deiner App genau
+  diese Namen auf ocdeck zeigen; alle anderen löst sie wie immer auf. Er läuft mit Java 8 bis 21
+  und neuer, ab Java 18 über die offizielle Schnittstelle dafür.
+- ocdeck nimmt am Port der Broker an und reicht jede Verbindung unverändert an den Forward weiter.
+  TLS bleibt Ende zu Ende, das Zertifikat wird wie im Cluster geprüft, und Keystore und Truststore
+  kommen aus dem Secret.
+- Unter Linux und Windows hat jedes Ziel eine eigene Adresse unter `127.0.0.0/8`. macOS kennt ohne
+  Einrichtung nur `127.0.0.1`; dort erkennt ocdeck das Ziel am Namen im TLS-Handshake (SNI). Kafka
+  ohne TLS mit mehreren Brokern geht deshalb unter macOS nicht.
+- Der Port der Broker (etwa 9093) muss auf deinem Rechner frei sein. Läuft dort schon ein lokales
+  Kafka, sagt ocdeck es vor dem Start.
 
 #### Anfragen aus dem Cluster umleiten
 
@@ -600,6 +632,9 @@ Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
 - `src/takeover.rs` leitet die Anfragen aus dem Cluster um; `relay/OcdeckRelay.java` ist der
   Weiterleiter im Pod. Nach einer Änderung neu übersetzen:
   `javac --release 8 -d relay relay/OcdeckRelay.java` (die Prüfung in GitHub Actions vergleicht).
+- `src/hosts.rs` macht Kafka aus dem Cluster erreichbar; `agent/` ist der Java-Agent dafür. Nach
+  einer Änderung neu übersetzen: `javac --release 8 -d agent agent/OcdeckHosts.java` und
+  `javac --release 18 -cp agent -d agent agent/OcdeckResolver.java`.
 - `src/watch.rs` und `src/notify.rs` melden Probleme.
 - `src/server.rs` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token).
 - `src/runtime.rs` und `src/main.rs` sind die Befehlszeile.
@@ -627,6 +662,7 @@ dev/cluster-up.sh        # Übungs-Cluster anlegen oder wieder starten
 cargo test               # Tests des Kerns
 node tests/api.cjs       # Schnittstelle und Befehlszeile gegen den Übungs-Cluster
 node tests/local.cjs     # Lokal starten und Umleiten, mit einer echten JVM auf dem Rechner
+node tests/kafka.cjs     # Kafka mit mTLS im Cluster, ein echter Kafka-Client auf dem Rechner
 node tests/e2e.cjs       # bedient die echte Oberfläche gegen den Übungs-Cluster
 dev/cluster-stop.sh      # Übungs-Cluster anhalten
 dev/cluster-down.sh      # Übungs-Cluster ganz entfernen
@@ -634,6 +670,8 @@ dev/cluster-down.sh      # Übungs-Cluster ganz entfernen
 
 Der Oberflächen-Test braucht `playwright-core` (Pfad in `PLAYWRIGHT_CORE`) und einen
 Chromium (Pfad in `CHROMIUM_BIN`). Er legt Bildschirmfotos ab (Ordner in `SHOTS`).
+Der Kafka-Test erzeugt seine Zertifikate selbst (`openssl`, `keytool`) und prüft mit Docker
+zusätzlich Java 11 und 17.
 `dev/make-icons.py` erzeugt die Icons der Fenster-Hülle.
 
 ### Eine Version veröffentlichen

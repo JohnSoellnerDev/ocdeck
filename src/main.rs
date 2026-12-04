@@ -321,7 +321,16 @@ async fn local(cli: &Cli, dir: &Path, id: &str, stop: bool, timeout: Duration) -
         let (name, detail) = state.map(|s| (s.1.as_str(), s.2.as_str())).unwrap_or(("stopped", ""));
         let note = if detail.is_empty() || name == "active" { String::new() } else { format!(" ({detail})") };
         let number = |k: &str| l.get(k).and_then(Value::as_u64).unwrap_or(0);
-        println!("  {}:{} -> localhost:{}  {}{note}", text(l, "service"), number("port"), number("local_port"), label(name));
+        // Ein Broker von Kafka: der Pod mit seinem Headless-Service.
+        let service = match l.get("pod").and_then(Value::as_str) {
+            Some(pod) => format!("{pod}.{}", text(l, "service")),
+            None => text(l, "service").to_string(),
+        };
+        println!("  {service}:{} -> localhost:{}  {}{note}", number("port"), number("local_port"), label(name));
+    }
+    let hosts = run.get("hosts").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    if hosts > 0 {
+        println!("  Kafka behält seine Namen ({hosts}); der Agent in JAVA_TOOL_OPTIONS lässt sie auf ocdeck zeigen.");
     }
     if let Some(r) = run.get("redirect").filter(|r| !r.is_null()) {
         if r.get("stopped_only").and_then(Value::as_bool).unwrap_or(false) {

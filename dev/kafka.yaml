@@ -1,0 +1,122 @@
+# Kafka mit mTLS für „Lokal starten“, aufgebaut wie bei Strimzi/AMQ Streams: ein Bootstrap-Service,
+# Broker unter eigenen Namen (kafka-0.kafka-brokers…), Client-Zertifikat Pflicht. Die Zertifikate
+# nennen nur Namen im Cluster, nicht localhost. Die Secrets `kafka-broker-tls` und `kafka-client-tls`
+# legt tests/kafka.cjs mit frisch erzeugten Zertifikaten an; im Repo liegt kein Schlüssel.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: kafka-config, namespace: orders-dev}
+data:
+  server.properties: |
+    process.roles=broker,controller
+    node.id=1
+    controller.quorum.voters=1@localhost:9094
+    controller.listener.names=CONTROLLER
+    listeners=SSL://:9093,INTERNAL://localhost:9092,CONTROLLER://localhost:9094
+    advertised.listeners=SSL://kafka-0.kafka-brokers.orders-dev.svc:9093,INTERNAL://localhost:9092
+    listener.security.protocol.map=SSL:SSL,INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+    inter.broker.listener.name=INTERNAL
+    ssl.client.auth=required
+    ssl.keystore.type=PKCS12
+    ssl.keystore.location=/etc/kafka-tls/keystore.p12
+    ssl.keystore.password=changeit
+    ssl.key.password=changeit
+    ssl.truststore.type=PKCS12
+    ssl.truststore.location=/etc/kafka-tls/truststore.p12
+    ssl.truststore.password=changeit
+    log.dirs=/tmp/kraft-logs
+    num.partitions=1
+    auto.create.topics.enable=true
+    offsets.topic.replication.factor=1
+    transaction.state.log.replication.factor=1
+    transaction.state.log.min.isr=1
+    group.initial.rebalance.delay.ms=0
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kafka-brokers, namespace: orders-dev}
+spec:
+  clusterIP: None
+  selector: {app: kafka}
+  ports: [{name: tls, port: 9093}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kafka-bootstrap, namespace: orders-dev}
+spec:
+  selector: {app: kafka}
+  ports: [{name: tls, port: 9093}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: kafka, namespace: orders-dev}
+spec:
+  serviceName: kafka-brokers
+  replicas: 1
+  selector: {matchLabels: {app: kafka}}
+  template:
+    metadata: {labels: {app: kafka}}
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: kafka
+          image: apache/kafka:3.9.0
+          command:
+            - sh
+            - -c
+            - |
+              cp /cfg/server.properties /tmp/server.properties
+              /opt/kafka/bin/kafka-storage.sh format -t q1Sh-9_ISia_zwGINzRvyQ -c /tmp/server.properties --ignore-formatted
+              exec /opt/kafka/bin/kafka-server-start.sh /tmp/server.properties
+          env:
+            - {name: KAFKA_HEAP_OPTS, value: "-Xmx256m -Xms256m"}
+          ports: [{name: tls, containerPort: 9093}]
+          readinessProbe:
+            tcpSocket: {port: 9093}
+            periodSeconds: 3
+          resources: {requests: {cpu: 50m, memory: 400Mi}, limits: {memory: 700Mi}}
+          volumeMounts:
+            - {name: config, mountPath: /cfg}
+            - {name: tls, mountPath: /etc/kafka-tls, readOnly: true}
+            # Für die Prüfung im Cluster: dieselben Dateien wie beim Dienst.
+            - {name: client, mountPath: /etc/kafka-client, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: kafka-config}
+        - name: tls
+          secret: {secretName: kafka-broker-tls}
+        - name: client
+          secret: {secretName: kafka-client-tls}
+---
+# Ein Spring-Boot-Dienst, der Kafka über mTLS nutzt, mit Keystore und Truststore aus einem Secret.
+# Wie checkout-api mit `replicas: 0`: ocdeck liest nur seine Konfiguration.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: billing-worker, namespace: orders-dev}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: billing-worker}}
+  template:
+    metadata: {labels: {app: billing-worker}}
+    spec:
+      containers:
+        - name: app
+          image: apache/kafka:3.9.0
+          command: ["sleep", "infinity"]
+          env:
+            - {name: SPRING_KAFKA_BOOTSTRAP_SERVERS, value: "kafka-bootstrap.orders-dev.svc:9093"}
+            - {name: SPRING_KAFKA_SECURITY_PROTOCOL, value: SSL}
+            - {name: SPRING_KAFKA_SSL_KEY_STORE_TYPE, value: PKCS12}
+            - {name: SPRING_KAFKA_SSL_KEY_STORE_LOCATION, value: "file:/etc/kafka-client/keystore.p12"}
+            - name: SPRING_KAFKA_SSL_KEY_STORE_PASSWORD
+              valueFrom: {secretKeyRef: {name: kafka-client-tls, key: password}}
+            - name: SPRING_KAFKA_SSL_KEY_PASSWORD
+              valueFrom: {secretKeyRef: {name: kafka-client-tls, key: password}}
+            - {name: SPRING_KAFKA_SSL_TRUST_STORE_TYPE, value: PKCS12}
+            - {name: SPRING_KAFKA_SSL_TRUST_STORE_LOCATION, value: "file:/etc/kafka-client/truststore.p12"}
+            - name: SPRING_KAFKA_SSL_TRUST_STORE_PASSWORD
+              valueFrom: {secretKeyRef: {name: kafka-client-tls, key: password}}
+          volumeMounts:
+            - {name: client, mountPath: /etc/kafka-client, readOnly: true}
+      volumes:
+        - name: client
+          secret: {secretName: kafka-client-tls}

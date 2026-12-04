@@ -11,8 +11,8 @@
 //! im Namespace unerreichbar.
 
 use std::{
-    collections::{BTreeMap, HashMap},
-    net::TcpListener,
+    collections::{BTreeMap, HashMap, HashSet},
+    net::{SocketAddrV4, TcpListener},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -25,8 +25,9 @@ use tokio::{net::TcpStream, task::JoinHandle};
 use crate::{
     cluster::{self, text},
     events::Event,
+    hosts::{self, Target},
     intellij,
-    local::{self, Link},
+    local::{self, HostRoute, Link},
     oc::{now_ms, OcError, OcErrorKind},
     server::App,
     settings::LocalSetup,
@@ -105,6 +106,8 @@ pub struct Run {
     pub target: String,
     pub env_file: String,
     pub links: Vec<LinkState>,
+    /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel.
+    pub hosts: Vec<HostRoute>,
     pub redirect: Option<Redirect>,
     pub prepared_ms: u64,
 }
@@ -141,6 +144,8 @@ pub struct Runs {
     busy: tokio::sync::Mutex<()>,
     /// ocdeck wird beendet: keine neuen Umleitungen mehr.
     closing: std::sync::atomic::AtomicBool,
+    /// Die Adressen, an denen ocdeck für die Namen von Kafka annimmt.
+    routers: hosts::Routers,
 }
 
 impl Runs {
@@ -173,7 +178,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 fn link_forward_id(context: &str, link: &Link) -> String {
-    format!("{context}|{}|service/{}:{}", link.namespace, link.service, link.port)
+    format!("{context}|{}|{}:{}", link.namespace, link.target(), link.port)
 }
 
 fn free_port() -> Result<u16, String> {
@@ -245,12 +250,31 @@ pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target
         added.insert(key, p);
         p
     };
-    let inputs =
-        local::Inputs { namespace, workload: &workload, container: &container, configmaps: &configmaps, secrets: &secrets, services: &services };
-    let mut plan = local::plan(&inputs, &files_text, ports, &mut alloc);
-    if !plan.unknown_services.is_empty() {
-        // Dienste in anderen Namespaces: einzeln nachfragen und neu rechnen.
-        for (svc_ns, name) in plan.unknown_services.clone() {
+    // Bis zu drei Durchgänge: Was der Plan noch braucht (Dienste in anderen Namespaces, die Pods
+    // hinter Kafka), holt ocdeck nach und rechnet neu.
+    let mut pods: HashMap<(String, String), Vec<Value>> = HashMap::new();
+    let mut tried: HashSet<(String, String)> = HashSet::new();
+    let mut plan;
+    let mut round = 0;
+    loop {
+        let inputs = local::Inputs {
+            namespace,
+            workload: &workload,
+            container: &container,
+            configmaps: &configmaps,
+            secrets: &secrets,
+            services: &services,
+            pods: &pods,
+        };
+        plan = local::plan(&inputs, &files_text, ports, &mut alloc);
+        round += 1;
+        let missing: Vec<(String, String)> = plan.unknown_services.iter().filter(|k| !tried.contains(*k)).cloned().collect();
+        let want_pods: Vec<(String, String)> = plan.wants_pods.iter().filter(|k| !pods.contains_key(*k)).cloned().collect();
+        if round >= 3 || (missing.is_empty() && want_pods.is_empty()) {
+            break;
+        }
+        for (svc_ns, name) in missing {
+            tried.insert((svc_ns.clone(), name.clone()));
             let other = format!("--namespace={svc_ns}");
             if let Ok(json) = oc.run(Some(context), &["get", "service", &name, &other, "-o", "json"]).await {
                 if let Ok(v) = serde_json::from_str::<Value>(&json) {
@@ -258,9 +282,24 @@ pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target
                 }
             }
         }
-        let inputs =
-            local::Inputs { namespace, workload: &workload, container: &container, configmaps: &configmaps, secrets: &secrets, services: &services };
-        plan = local::plan(&inputs, &files_text, ports, &mut alloc);
+        for key in want_pods {
+            let found = match services.get(&key) {
+                Some(svc) => {
+                    let selector = cluster::parse_service_selector(&svc.to_string());
+                    match selector.is_empty() {
+                        true => Vec::new(),
+                        false => cluster::selected_pods(oc, context, &key.0, &selector)
+                            .await
+                            .ok()
+                            .and_then(|json| serde_json::from_str::<Value>(&json).ok())
+                            .map(|v| cluster::items(&v).cloned().collect())
+                            .unwrap_or_default(),
+                    }
+                }
+                None => Vec::new(),
+            };
+            pods.insert(key, found);
+        }
     }
     if !added.is_empty() {
         let _ = app.settings.update(|s| s.local_ports.extend(added));
@@ -275,7 +314,26 @@ pub fn write(computed: &Computed, context: &str, namespace: &str, target: &str) 
     );
     let err = |e: std::io::Error| format!("Die Dateien für den lokalen Start lassen sich nicht schreiben: {e}");
     local::write_private(&computed.env_file, local::env_file(&header, &computed.plan.vars).as_bytes()).map_err(err)?;
+    if !computed.plan.hosts.is_empty() {
+        let (jar, list) = local::agent_paths(&local::slash_path(&computed.files_dir));
+        local::write_private(Path::new(&jar), &hosts::agent_jar()).map_err(err)?;
+        local::write_private(Path::new(&list), hosts::hosts_file(&computed.plan.hosts, hosts::distinct_loopback()).as_bytes()).map_err(err)?;
+    }
     local::write_files(&computed.files_dir, &computed.plan.files).map_err(err)
+}
+
+/// Öffnet und schließt die Adressen für die Namen von Kafka, wie es die lokalen Starts brauchen.
+/// Gibt zurück, welche sich nicht öffnen ließen.
+fn sync_routers(app: &App) -> Vec<String> {
+    let distinct = hosts::distinct_loopback();
+    let mut wanted: HashMap<SocketAddrV4, Vec<Target>> = HashMap::new();
+    for run in app.local.list() {
+        for r in &run.hosts {
+            let addr = SocketAddrV4::new(hosts::ip_for(r.link.local_port, distinct), r.port);
+            wanted.entry(addr).or_default().push(Target { pod: r.link.pod.is_some(), host: r.host.clone(), forward_port: r.link.local_port });
+        }
+    }
+    app.local.routers.sync(wanted)
 }
 
 /// Der Befehl, den IntelliJ vor dem Start ausführt.
@@ -337,8 +395,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, String> {
         .collect();
     for l in &links {
         let key = (FORWARD_PROFILE.to_string(), l.forward_id.clone());
-        let target = format!("service/{}", l.link.service);
-        app.forwards.start_extra(key, context, &l.link.namespace, &target, l.link.port, l.link.local_port, None);
+        app.forwards.start_extra(key, context, &l.link.namespace, &l.link.target(), l.link.port, l.link.local_port, None);
     }
     let run = {
         let mut open = app.local.open.lock().unwrap();
@@ -350,6 +407,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, String> {
                 target: target.into(),
                 env_file: local::slash_path(&computed.env_file),
                 links: Vec::new(),
+                hosts: Vec::new(),
                 redirect: None,
                 prepared_ms: 0,
             },
@@ -357,10 +415,15 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, String> {
             watch: None,
         });
         entry.run.links = links;
+        entry.run.hosts = computed.plan.hosts.clone();
         entry.run.prepared_ms = now_ms();
         entry.run.clone()
     };
+    let problems = sync_routers(app);
     stop_unused_links(app).await;
+    if !problems.is_empty() {
+        return Err(format!("Kafka aus dem Cluster ist so nicht erreichbar: {}", problems.join(" ")));
+    }
     let run = match (setup.intercept, run.redirect.is_some()) {
         (true, false) => start_redirect(app, id, &setup, &computed.workload).await?,
         // Umleiten ist inzwischen abgewählt.
@@ -660,6 +723,7 @@ pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), String> {
 
 /// Schließt Forwards zu Diensten, die kein lokaler Start mehr braucht.
 async fn stop_unused_links(app: &Arc<App>) {
+    let _ = sync_routers(app);
     let needed: Vec<String> = app.local.list().iter().flat_map(|r| r.links.iter().map(|l| l.forward_id.clone())).collect();
     let tunnels: Vec<String> = app.local.list().iter().filter_map(|r| r.redirect.as_ref().map(|x| x.forward_id.clone())).collect();
     for (profile, forward) in app.forwards.switched_on() {

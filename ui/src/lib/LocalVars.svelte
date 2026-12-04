@@ -156,12 +156,26 @@
     return [now.slice(0, a), now.slice(a, end), now.slice(end)];
   }
 
-  type Seg = { text: string; mark: boolean; copy?: boolean };
+  type Seg = { text: string; mark: boolean; copy?: boolean; title?: string };
 
-  /** Teile eines Werts zum Anzeigen: Der Ordner der Kopien steht kurz da, Geändertes ist markiert. */
+  /** Ordner von ocdeck, die in Werten kurz dastehen: die Kopien aus dem Pod und daneben etwa der Agent für Kafka. */
+  const places = $derived.by(() => {
+    if (!filesDir) return [];
+    const label = filesLabel || filesDir;
+    return [
+      { path: filesDir, label, copy: true, title: `Kopie der Datei aus dem Pod, unter ${filesDir}` },
+      { path: filesDir.replace(/\/files$/, ''), label: label.replace(/\/files$/, ''), copy: false, title: 'Ordner von ocdeck für diesen lokalen Start' },
+    ].filter((p, i) => i === 0 || p.path !== filesDir);
+  });
+
+  /** Teile eines Werts zum Anzeigen: Ordner von ocdeck stehen kurz da, Geändertes ist markiert. */
   function parts(text: string, before?: string): Seg[] {
-    if (filesDir && text.includes(filesDir)) {
-      return text.split(filesDir).flatMap((t, i) => [...(i > 0 ? [{ text: filesLabel || filesDir, mark: true, copy: true }] : []), { text: t, mark: false }]);
+    for (const p of places) {
+      if (!text.includes(p.path)) continue;
+      return text
+        .split(p.path)
+        .flatMap((t, i) => [...(i > 0 ? [{ text: p.label, mark: true, copy: p.copy, title: p.title }] : []), ...parts(t)])
+        .filter((s) => s.text !== '');
     }
     if (before === undefined || before === text) return [{ text, mark: false }];
     const [head, mid, tail] = changedPart(text, before);
@@ -182,7 +196,7 @@
 </script>
 
 {#snippet value(text: string, before?: string)}
-  {#each parts(text, before) as p, i (i)}{#if p.copy}<ins class="lsins lscopy" title="Kopie der Datei aus dem Pod, unter {filesDir}">{p.text}</ins>{:else if p.mark}<ins class="lsins">{p.text}</ins>{:else}{p.text}{/if}{/each}
+  {#each parts(text, before) as p, i (i)}{#if p.copy}<ins class="lsins lscopy" title={p.title}>{p.text}</ins>{:else if p.mark}<ins class="lsins" title={p.title}>{p.text}</ins>{:else}{p.text}{/if}{/each}
 {/snippet}
 
 {#snippet chip(it: Item, was?: string)}
