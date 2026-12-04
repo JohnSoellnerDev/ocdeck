@@ -90,3 +90,17 @@ jobs:
             echo "::error::relay/OcdeckRelay.class passt nicht zu relay/OcdeckRelay.java. Bitte 'javac --release 8 -d relay relay/OcdeckRelay.java' ausführen und die Klasse committen."
             exit 1
           fi
+      # Ebenso der Agent, der Kafka aus dem Cluster erreichbar macht (Java 8 und, ab 18, die offizielle Schnittstelle).
+      - name: agent/*.class passt zum Quelltext
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent"
+          javac --release 8 -Xlint:-options -d "$RUNNER_TEMP/agent" agent/OcdeckHosts.java
+          javac --release 18 -cp "$RUNNER_TEMP/agent" -d "$RUNNER_TEMP/agent" agent/OcdeckResolver.java
+          for f in "$RUNNER_TEMP"/agent/*.class; do
+            name=$(basename "$f")
+            if ! cmp -s "$f" "agent/$name"; then
+              echo "::error::agent/$name passt nicht zum Quelltext. Bitte 'javac --release 8 -d agent agent/OcdeckHosts.java' und 'javac --release 18 -cp agent -d agent agent/OcdeckResolver.java' ausführen und die Klassen committen."
+              exit 1
+            fi
+          done
+          test "$(ls "$RUNNER_TEMP"/agent/*.class | wc -l)" = "$(ls agent/*.class | wc -l)"

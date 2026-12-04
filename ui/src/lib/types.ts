@@ -80,7 +80,11 @@ export type WorkloadInfo = {
 export type LocalMark = { user: string; since: number; stopped_only: boolean };
 
 /** Ein Dienst im Cluster, den die lokale App über einen Forward erreicht. */
-export type LocalLink = { namespace: string; service: string; port: number; local_port: number };
+/** `pod`: ein einzelner Pod (Broker von Kafka); `service` ist dann sein Headless-Service. */
+export type LocalLink = { namespace: string; service: string; port: number; local_port: number; pod?: string };
+
+/** Ein Name aus dem Cluster, den die App behält (Kafka); ocdeck leitet ihn an `link` weiter. */
+export type LocalHost = { host: string; port: number; link: LocalLink };
 
 /** `pod_value`: der Wert im Pod, wenn ocdeck ihn für den Rechner angepasst hat. */
 export type LocalVar = { name: string; value: string; source: string; secret: boolean; changed: boolean; pod_value?: string };
@@ -110,6 +114,7 @@ export type LocalPreview = {
   vars: LocalVar[];
   files: { pod_path: string; secret: boolean }[];
   links: LocalLink[];
+  hosts: LocalHost[];
   skipped: LocalSkipped[];
   notes: LocalNote[];
   /** Ports der App; `local` ist der Port auf dem Rechner. */

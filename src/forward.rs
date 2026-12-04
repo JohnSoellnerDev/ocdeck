@@ -941,7 +941,17 @@ mod tests {
         let detail = port_in_use(port).await.expect("Port ist belegt");
         assert!(detail.contains(&port.to_string()), "{detail}");
         drop(listener);
-        assert_eq!(port_in_use(port).await, None);
+        // Ein freier Port gilt als frei. Andere Tests öffnen nebenher Ports und können den eben
+        // freigegebenen erwischen; deshalb ein paar Versuche mit neuen Ports.
+        let mut free = port_in_use(port).await.is_none();
+        for _ in 0..5 {
+            if free {
+                break;
+            }
+            let other = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+            free = port_in_use(other).await.is_none();
+        }
+        assert!(free);
     }
 
     #[test]
