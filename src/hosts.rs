@@ -457,6 +457,11 @@ mod tests {
                         let mut first = vec![0u8; 1];
                         let _ = s.read_exact(&mut first).await;
                         let _ = s.write_all(tag.as_bytes()).await;
+                        let _ = s.shutdown().await;
+                        // Erst alles lesen, dann schließen: Mit ungelesenen Daten schickte das System
+                        // einen Reset, und Windows verwirft dann auch die Antwort davor.
+                        let mut rest = Vec::new();
+                        let _ = s.read_to_end(&mut rest).await;
                     });
                 }
             });
@@ -464,23 +469,31 @@ mod tests {
         }
         let bootstrap = echo_server("bootstrap").await;
         let broker = echo_server("broker").await;
-        // Wo es geht, an einer eigenen Adresse: So kommt der Test anderen nicht in die Quere.
+        // Wo es geht, an einer eigenen Adresse: So kommt der Test anderen nicht in die Quere. Einen
+        // eben freigegebenen Port kann ein anderer Test trotzdem erwischen; dann ein neuer Versuch.
         let ip = if distinct_loopback() { Ipv4Addr::new(127, 0, 0, 3) } else { Ipv4Addr::LOCALHOST };
-        let free = std::net::TcpListener::bind((ip, 0)).unwrap();
-        let addr = match free.local_addr().unwrap() {
-            std::net::SocketAddr::V4(a) => a,
-            _ => unreachable!(),
-        };
-        drop(free);
         let routers = Routers::default();
-        let problems = routers.sync(HashMap::from([(
-            addr,
-            vec![
-                Target { pod: true, host: "kafka-0.kafka-brokers.ns.svc".into(), forward_port: broker },
-                Target { pod: false, host: "kafka-bootstrap.ns.svc".into(), forward_port: bootstrap },
-            ],
-        )]));
-        assert!(problems.is_empty(), "{problems:?}");
+        let mut opened = None;
+        for _ in 0..5 {
+            let free = std::net::TcpListener::bind((ip, 0)).unwrap();
+            let addr = match free.local_addr().unwrap() {
+                std::net::SocketAddr::V4(a) => a,
+                _ => unreachable!(),
+            };
+            drop(free);
+            let problems = routers.sync(HashMap::from([(
+                addr,
+                vec![
+                    Target { pod: true, host: "kafka-0.kafka-brokers.ns.svc".into(), forward_port: broker },
+                    Target { pod: false, host: "kafka-bootstrap.ns.svc".into(), forward_port: bootstrap },
+                ],
+            )]));
+            if problems.is_empty() {
+                opened = Some(addr);
+                break;
+            }
+        }
+        let addr = opened.expect("keine freie Adresse für den Test");
         let ask = |bytes: Vec<u8>| async move {
             let mut s = TcpStream::connect(addr).await.unwrap();
             s.write_all(&bytes).await.unwrap();
