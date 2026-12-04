@@ -356,6 +356,15 @@ klicken. Der Dialog zeigt, was ocdeck übernimmt:
 
 ![Lokal starten](docs/screenshots/lokal-starten.png)
 
+Oben stehen nur die Zahlen; ein Klick klappt die Einzelheiten auf. Die Variablen stehen nach
+Herkunft (Deployment, ConfigMap, Secret, Pod), lassen sich filtern und kopieren. Bei einem
+angepassten Wert ist der geänderte Teil markiert, etwa die Adresse auf `localhost` oder der Ordner
+mit den Kopien der Dateien aus dem Pod; darunter steht der Wert im Pod. JVM-Optionen und
+Spring-Properties stehen einzeln. Was ocdeck nicht übernimmt, steht mit dem Grund am Ende. Wer
+mehr wissen will, findet die Erklärung hinter dem ⓘ an der jeweiligen Stelle.
+
+![Variablen nach Herkunft, angepasste mit dem Wert im Pod](docs/screenshots/lokal-variablen.png)
+
 Dann den Ordner des IntelliJ-Projekts wählen (der Dialog schlägt die zuletzt geöffneten vor) und
 „In IntelliJ einrichten“. ocdeck findet die Klasse mit `@SpringBootApplication` und das
 Maven-Modul und legt zwei Run-Konfigurationen in `.run/`:

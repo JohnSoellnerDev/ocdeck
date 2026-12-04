@@ -134,7 +134,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && pageErrors.push(m.text()));
-  const shot = (name) => page.screenshot({ path: path.join(SHOTS, name + '.png') });
+  const shot = (name) => page.screenshot({ path: path.join(SHOTS, name + '.png'), animations: 'disabled' });
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
   const blocker = net.createServer();
 
@@ -702,18 +702,49 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     await group('checkout-api').getByRole('button', { name: 'checkout-api lokal starten' }).click();
     const localwin = page.locator('.localwin');
     await localwin.getByText('Übernommen aus dem Cluster').waitFor({ timeout: 30000 });
-    check('Lokal starten: Der Dialog nennt die Dienste über Forwards', (await localwin.locator('[data-local-links]').innerText()).includes('shipping-api:80 → localhost:'));
-    await localwin.getByRole('button', { name: /Umgebungsvariablen/ }).click();
-    check('… und Werte aus Secrets nur verdeckt', (await localwin.locator('[data-var="DB_PASSWORD"]').innerText()).includes('••••••'));
-    check('… angepasste Werte sind markiert', (await localwin.locator('[data-var="SHIPPING_URL"]').innerText()).includes('angepasst'));
-    await localwin.getByRole('button', { name: /Umgebungsvariablen/ }).click();
+    check('Lokal starten: Der Dialog ist kurz, Einzelheiten stecken in Reitern', (await localwin.locator('[data-local-vars], [data-local-links], [data-local-files]').count()) === 0);
+    const tabButton = (name) => localwin.locator('.lstab').filter({ hasText: name });
+    await tabButton('Dienste').click();
+    const links = await localwin.locator('[data-local-links]').innerText();
+    check('… der Reiter Dienste zeigt die Forwards und wer sie nutzt', /shipping-api:80\s+localhost:\d+\s+SHIPPING_URL/.test(links), links);
+    await tabButton('Variablen').click();
+    check('… Werte aus Secrets nur verdeckt', (await localwin.locator('[data-var="DB_PASSWORD"]').innerText()).includes('••••••'));
+    const shippingVar = await localwin.locator('[data-var="SHIPPING_URL"]').innerText();
+    check('… angepasste Werte sind markiert, mit dem Wert im Pod', shippingVar.includes('angepasst') && shippingVar.includes('im Pod: http://shipping-api/'), shippingVar);
+    const shippingMark = await localwin.locator('[data-var="SHIPPING_URL"] .lsins').innerText();
+    check('… markiert ist nur, was sich geändert hat', /^localhost:\d+$/.test(shippingMark), shippingMark);
+    check('… JVM-Optionen einzeln, mit dem, was nur im Pod gilt', (await localwin.locator('[data-var="JAVA_TOOL_OPTIONS"] .lsopts .lsopt').count()) === 2 && (await localwin.locator('[data-var="JAVA_TOOL_OPTIONS"]').innerText()).includes('nur im Pod: -XX:+UseG1GC'));
+    const keystore = await localwin.locator('[data-var="KEYSTORE"]').innerText();
+    const copyMark = await localwin.locator('[data-var="KEYSTORE"] .lscopy').innerText();
+    check(
+      '… bei Kopien von Dateien aus dem Pod steht der Ordner der Kopie markiert da, oben anders als unten',
+      copyMark.endsWith('/local/checkout-api/files') && keystore.includes(`${copyMark}/etc/checkout/keys/store.p12`) && keystore.includes('im Pod: /etc/checkout/keys/store.p12'),
+      keystore,
+    );
+    await localwin.getByLabel('Variablen filtern').fill('url');
+    check('… der Filter grenzt ein', (await localwin.locator('[data-var]').count()) === 2, String(await localwin.locator('[data-var]').count()));
+    await localwin.getByLabel('Variablen filtern').fill('');
+    await tabButton('nicht übernommen').click();
+    check('… was nicht übernommen wird, steht mit Grund da', (await localwin.locator('[data-skipped="SERVER_SSL_TRUST_STORE"]').innerText()).includes('fehlt auf dem Rechner') && (await localwin.locator('[data-var]').count()) === 0);
+    await tabButton('nicht übernommen').click();
+    check('… ein zweiter Klick klappt zu', (await localwin.locator('[data-local-vars]').count()) === 0);
+    const infoButton = localwin.getByRole('button', { name: 'So funktioniert das Umleiten' });
+    await infoButton.hover();
+    await page.getByRole('tooltip').waitFor({ timeout: 5000 });
+    check('Erklärungen stehen hinter ⓘ', (await page.getByRole('tooltip').innerText()).includes('10 Minuten'));
+    await page.mouse.move(5, 5);
+    check('… und gehen wieder weg', !!(await until(async () => (await page.getByRole('tooltip').count()) === 0, 3000, 100)));
     await localwin.getByLabel('Lokaler Port für 8080').fill('18480');
     await localwin.getByLabel('Lokaler Port für 8080').press('Tab');
     await localwin.getByLabel('Lokaler Port für 8081').fill('18481');
     await localwin.getByLabel('Lokaler Port für 8081').press('Tab');
     await localwin.getByLabel('Ordner des IntelliJ-Projekts').fill(localProject);
     await localwin.locator('[data-project-found]').waitFor({ timeout: 15000 });
-    check('Der Dialog findet Hauptklasse und Modul', (await localwin.locator('[data-project-found]').innerText()).includes('com.example.checkout.CheckoutApplication'));
+    check(
+      'Der Dialog findet Hauptklasse und Modul',
+      (await localwin.locator('[data-project-found]').innerText()).includes('CheckoutApplication') &&
+        (await localwin.locator('[data-project-found]').getAttribute('title')) === 'com.example.checkout.CheckoutApplication',
+    );
     await localwin.locator('[data-intercept]').check();
     await shot('27-lokal-starten');
     await localwin.getByRole('button', { name: 'In IntelliJ einrichten' }).click();
@@ -739,7 +770,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     fs.writeFileSync(mainJava, oc('get', 'configmap', 'orders-api-code', '-n', 'orders-dev', '-o', 'jsonpath={.data.Main\\.java}'));
     const localApp = spawn('java', [mainJava], { env: { ...process.env, ...localEnv, APP_NAME: 'checkout-lokal' }, stdio: 'ignore' });
     try {
-      const routed = await until(async () => (await localBar.innerText().catch(() => '')).includes('Anfragen aus dem Cluster gehen an deine App'), 240000, 1500);
+      const routed = await until(async () => /Umgeleitet\s+→ localhost:18480, :18481/.test(await localBar.innerText().catch(() => '')), 240000, 1500);
       check('Läuft die App, gehen die Anfragen aus dem Cluster an sie', !!routed, await localBar.innerText().catch(() => ''));
       const fromCluster = () => {
         try {

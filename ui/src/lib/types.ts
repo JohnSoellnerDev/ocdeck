@@ -82,7 +82,14 @@ export type LocalMark = { user: string; since: number; stopped_only: boolean };
 /** Ein Dienst im Cluster, den die lokale App über einen Forward erreicht. */
 export type LocalLink = { namespace: string; service: string; port: number; local_port: number };
 
-export type LocalVar = { name: string; value: string; source: string; secret: boolean; changed: boolean };
+/** `pod_value`: der Wert im Pod, wenn ocdeck ihn für den Rechner angepasst hat. */
+export type LocalVar = { name: string; value: string; source: string; secret: boolean; changed: boolean; pod_value?: string };
+
+/** Was ocdeck aus dem Pod nicht übernimmt. */
+export type LocalSkipped = { name: string; reason: string };
+
+/** Ein Hinweis; `about` ist eine Variable, eine Datei im Pod oder eine Quelle wie `ConfigMap app-env`. */
+export type LocalNote = { about: string; text: string };
 
 /** Ein gemerkter lokaler Start. `ports`: Ports der App im Pod, die lokal anders liegen. */
 export type LocalSetup = {
@@ -103,7 +110,8 @@ export type LocalPreview = {
   vars: LocalVar[];
   files: { pod_path: string; secret: boolean }[];
   links: LocalLink[];
-  notes: string[];
+  skipped: LocalSkipped[];
+  notes: LocalNote[];
   /** Ports der App; `local` ist der Port auf dem Rechner. */
   ports: { port: number; name: string | null; local: number }[];
   redirected: LocalMark | null;
@@ -112,6 +120,10 @@ export type LocalPreview = {
   /** Zuletzt in IntelliJ geöffnete Projekte. */
   projects: string[];
   env_file: string;
+  /** Hier liegen die Kopien der Dateien aus dem Pod. */
+  files_dir: string;
+  /** Derselbe Ordner zum Anzeigen, der Benutzerordner als `~`. */
+  files_dir_short: string;
 };
 
 export type LocalProject = { main_class: string; module: string; candidates: [string, string][] };

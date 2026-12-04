@@ -535,7 +535,8 @@ async fn local_runs(State(app): State<AppState>) -> ApiResult {
 }
 
 /// Was ein lokaler Start übernähme: Variablen (Werte aus Secrets verdeckt), Dateien, Dienste
-/// mit ihren lokalen Ports, Hinweise, die Ports der App und zuletzt geöffnete IntelliJ-Projekte.
+/// mit ihren lokalen Ports, was nicht übernommen wird, Hinweise, die Ports der App und zuletzt
+/// geöffnete IntelliJ-Projekte.
 async fn local_preview(State(app): State<AppState>, Json(input): Json<LocalInput>) -> ApiResult {
     let (context, namespace, target) = input.target()?;
     let settings = app.settings.get();
@@ -559,6 +560,9 @@ async fn local_preview(State(app): State<AppState>, Json(input): Json<LocalInput
             let mut out = serde_json::to_value(v).unwrap_or(Value::Null);
             if v.secret {
                 out["value"] = json!("••••••");
+                if v.pod_value.is_some() {
+                    out["pod_value"] = json!("••••••");
+                }
             }
             out
         })
@@ -570,6 +574,7 @@ async fn local_preview(State(app): State<AppState>, Json(input): Json<LocalInput
         "vars": vars,
         "files": computed.plan.files,
         "links": computed.plan.links,
+        "skipped": computed.plan.skipped,
         "notes": computed.plan.notes,
         "ports": app_ports,
         "redirected": takeover::mark(&computed.workload),
@@ -577,6 +582,8 @@ async fn local_preview(State(app): State<AppState>, Json(input): Json<LocalInput
         "protected": app.settings.is_protected(context),
         "projects": intellij::recent_projects(),
         "env_file": local::slash_path(&computed.env_file),
+        "files_dir": local::slash_path(&computed.files_dir),
+        "files_dir_short": local::short_path(&computed.files_dir, dirs::home_dir().as_deref()),
     })))
 }
 
