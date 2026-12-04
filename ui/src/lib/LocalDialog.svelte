@@ -1,11 +1,13 @@
 <script lang="ts">
   // Einen Dienst auf dem eigenen Rechner starten, mit der Konfiguration aus dem Cluster. Zeigt, was
   // ocdeck übernimmt, und richtet die Run-Konfiguration in IntelliJ ein. Auf Wunsch gehen danach
-  // die Anfragen aus dem Cluster an die App auf dem Rechner.
+  // die Anfragen aus dem Cluster an die App auf dem Rechner. Erklärungen stehen hinter ⓘ.
   import { onMount } from 'svelte';
   import { api, type WorkloadRef } from './api';
   import Icon from './Icon.svelte';
-  import { describe, loadLocalRuns, notify, ui } from './state.svelte';
+  import Info from './Info.svelte';
+  import LocalVars, { type VarFilter } from './LocalVars.svelte';
+  import { copyText, describe, loadLocalRuns, notify, ui } from './state.svelte';
   import type { LocalPreview, LocalProject, LocalSetupResult } from './types';
 
   let { target }: { target: WorkloadRef } = $props();
@@ -20,7 +22,9 @@
   let ports = $state<Record<string, number>>({});
   let busy = $state(false);
   let result = $state<LocalSetupResult | null>(null);
-  let showVars = $state(false);
+  /** Der aufgeklappte Teil von „Übernommen aus dem Cluster“. */
+  let tab = $state<'vars' | 'links' | 'files' | 'notes' | null>(null);
+  let varFilter = $state<VarFilter>('all');
   /** Eingerichtet für IntelliJ (sonst gleich vorbereitet, ohne IDE). */
   let viaIde = $state(true);
   let projectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -34,6 +38,26 @@
   const canIntercept = $derived(!!preview && !preview.protected && !preview.debug && !otherUser);
   const appPorts = $derived(preview?.ports ?? []);
   const changedVars = $derived(preview?.vars.filter((v) => v.changed).length ?? 0);
+  /** Hinweise, die zu keiner Variablen und keiner Datei gehören. */
+  const looseNotes = $derived(
+    preview?.notes.filter((n) => !preview!.vars.some((v) => v.name === n.about) && !preview!.files.some((f) => f.pod_path === n.about)) ?? [],
+  );
+  const shortClass = (c: string) => c.split('.').pop() ?? c;
+
+  /** Variablen: alle, oder nur was nicht übernommen wird. Ein zweiter Klick klappt wieder zu. */
+  function toggleVars(skippedOnly: boolean) {
+    const showing = tab === 'vars' && (varFilter === 'skipped') === skippedOnly;
+    tab = showing ? null : 'vars';
+    if (!showing) varFilter = skippedOnly ? 'skipped' : 'all';
+  }
+  const toggle = (which: 'links' | 'files' | 'notes') => (tab = tab === which ? null : which);
+
+  /** Variablen, die einen Dienst über seinen Forward erreichen. */
+  function usedBy(localPort: number): string[] {
+    return (preview?.vars ?? [])
+      .filter((v) => !v.secret && (v.value.includes(`localhost:${localPort}`) || v.value.trim() === String(localPort)))
+      .map((v) => v.name);
+  }
 
   async function load(first = false) {
     try {
@@ -125,11 +149,19 @@
 
 <svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
 
+{#snippet envFile(path: string)}
+  <div class="lsenv">
+    <span class="faint">Env-Datei</span>
+    <code class="grow ell" title={path}>{path}</code>
+    <button class="icon" aria-label="Pfad der Env-Datei kopieren" onclick={() => copyText(path, 'Pfad kopiert')}><Icon name="copy" size={14} /></button>
+  </div>
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={(e) => e.target === e.currentTarget && close()}>
   <div class="localwin" role="dialog" aria-label="{target.name} lokal starten">
     <header class="row">
-      <h2 class="grow ell">Lokal starten · {target.name}</h2>
+      <h2 class="grow ell">{target.name} lokal starten</h2>
       <button class="icon" aria-label="Schließen" onclick={close}><Icon name="x" /></button>
     </header>
 
@@ -139,28 +171,37 @@
       <div class="mut">Lese die Konfiguration aus dem Cluster …</div>
     {:else if result}
       <div class="lsdone" data-local-done>
-        <b>Eingerichtet.</b>
+        <div class="lsdonehead">
+          <span class="lsok"><Icon name="check" size={17} /></span>
+          <b>{viaIde && result.written.length > 0 ? 'Eingerichtet' : 'Gestartet'}</b>
+          <Info label="Was ocdeck eingerichtet hat">
+            {#if viaIde && result.written.length > 0}
+              <p>Im Projekt liegen jetzt:</p>
+              <ul class="lslist">
+                {#each result.written as file (file)}<li><code>{file}</code></li>{/each}
+              </ul>
+              <p>Git sieht sie nicht (über <code>.git/info/exclude</code>). Braucht IntelliJ 2023.3 oder neuer; taucht die Konfiguration nicht auf: File › Reload All from Disk.</p>
+            {:else}
+              <p>Die Env-Datei enthält alle Variablen für deine App. Nur du kannst sie lesen; Werte aus Secrets stehen darin im Klartext.</p>
+            {/if}
+          </Info>
+        </div>
         {#if viaIde && result.written.length > 0}
-          <span>
-            In IntelliJ die Run-Konfiguration <code>{result.run_config}</code> wählen, dann Run oder Debug. Vor dem Start holt
-            ocdeck die Werte aus dem Cluster und öffnet die Forwards{result.setup.intercept
-              ? '; danach gehen die Anfragen aus dem Cluster an deine App'
-              : ''}.
-          </span>
-          <span class="faint">
-            Braucht IntelliJ 2023.3 oder neuer. Taucht die Konfiguration nicht gleich auf: File › Reload All from Disk.
-            Die Dateien hält ocdeck über .git/info/exclude aus Git heraus.
-          </span>
-          <ul class="lslist">
-            {#each result.written as file (file)}<li><code>{file}</code></li>{/each}
-          </ul>
+          <ol class="lssteps">
+            <li><span>1</span>In IntelliJ <code>{result.run_config}</code> wählen</li>
+            <li>
+              <span>2</span>Run oder Debug drücken. ocdeck holt vorher die Werte und öffnet die Forwards{result.setup.intercept
+                ? ', danach gehen die Anfragen aus dem Cluster an deine App'
+                : ''}.
+            </li>
+          </ol>
         {:else}
-          <span>
-            Die Forwards sind offen{result.setup.intercept ? ', und die Umleitung startet' : ''}. Die Werte für deine App stehen
-            in der Env-Datei.
-          </span>
+          <ol class="lssteps">
+            <li><span>1</span>Die Forwards sind offen{result.setup.intercept ? ', die Umleitung startet' : ''}.</li>
+            <li><span>2</span>Starte deine App mit den Werten aus der Env-Datei.</li>
+          </ol>
         {/if}
-        <span class="faint">Env-Datei (nur für dich lesbar): <code>{result.env_file}</code></span>
+        {@render envFile(result.env_file)}
       </div>
       <div class="row lgfoot">
         <span class="grow"></span>
@@ -172,89 +213,106 @@
       {/if}
 
       <section class="lssec">
-        <h3>Übernommen aus dem Cluster</h3>
-        <button class="lsfact" onclick={() => (showVars = !showVars)} aria-expanded={showVars}>
-          <Icon name="chevron" size={13} />
-          <span>{preview.vars.length} Umgebungsvariablen{changedVars ? `, ${changedVars} für den Rechner angepasst` : ''}</span>
-        </button>
-        {#if showVars}
-          <div class="lsvars" data-local-vars>
-            {#each preview.vars as v (v.name)}
-              <div class="lsvar" class:changed={v.changed} data-var={v.name}>
-                <code class="ell" title={v.name}>{v.name}</code>
-                <code class="ell val" title={v.secret ? '' : v.value}>{v.value}</code>
-                <span class="faint ell" title={v.source}>{v.changed ? 'angepasst · ' : ''}{v.source}</span>
+        <div class="lshead">
+          <h3>Übernommen aus dem Cluster</h3>
+          <Info label="Was ocdeck übernimmt">
+            Die Konfiguration des Pods: Variablen, ConfigMaps, Secrets und eingebundene Dateien. Adressen anderer Dienste zeigen
+            auf Forwards nach <code>localhost</code>, Pfade auf Kopien der Dateien. Werte aus Secrets sind hier verdeckt; in der
+            Env-Datei stehen sie im Klartext, nur für dich lesbar.
+          </Info>
+        </div>
+        <div class="lstabs">
+          <button
+            class="lstab"
+            class:on={tab === 'vars' && varFilter !== 'skipped'}
+            aria-expanded={tab === 'vars' && varFilter !== 'skipped'}
+            onclick={() => toggleVars(false)}
+          >
+            <Icon name="list" size={14} /><b>{preview.vars.length}</b> Variablen
+            {#if changedVars}<span class="lsbadge acc">{changedVars} angepasst</span>{/if}
+          </button>
+          {#if preview.links.length > 0}
+            <button class="lstab" class:on={tab === 'links'} aria-expanded={tab === 'links'} onclick={() => toggle('links')}>
+              <Icon name="link" size={14} /><b>{preview.links.length}</b>
+              {preview.links.length === 1 ? 'Dienst' : 'Dienste'}
+            </button>
+          {/if}
+          {#if preview.files.length > 0}
+            <button class="lstab" class:on={tab === 'files'} aria-expanded={tab === 'files'} onclick={() => toggle('files')}>
+              <Icon name="file" size={14} /><b>{preview.files.length}</b>
+              {preview.files.length === 1 ? 'Datei' : 'Dateien'}
+            </button>
+          {/if}
+          {#if preview.skipped.length > 0}
+            <button
+              class="lstab warn"
+              class:on={tab === 'vars' && varFilter === 'skipped'}
+              aria-expanded={tab === 'vars' && varFilter === 'skipped'}
+              data-local-skipped
+              onclick={() => toggleVars(true)}
+            >
+              <Icon name="warn" size={14} /><b>{preview.skipped.length}</b> nicht übernommen
+            </button>
+          {/if}
+          {#if looseNotes.length > 0}
+            <button class="lstab warn" class:on={tab === 'notes'} aria-expanded={tab === 'notes'} onclick={() => toggle('notes')}>
+              <Icon name="info" size={14} /><b>{looseNotes.length}</b>
+              {looseNotes.length === 1 ? 'Hinweis' : 'Hinweise'}
+            </button>
+          {/if}
+        </div>
+
+        {#if tab === 'vars'}
+          <LocalVars
+            vars={preview.vars}
+            skipped={preview.skipped}
+            notes={preview.notes}
+            filesDir={preview.files_dir}
+            filesLabel={preview.files_dir_short}
+            kind={target.kind}
+            bind:filter={varFilter}
+          />
+        {:else if tab === 'links'}
+          <div class="lspanel lslinks" data-local-links>
+            {#each preview.links as l (`${l.namespace}/${l.service}:${l.port}`)}
+              <code class="lssvc">{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port}</code>
+              <span class="lsline" aria-label="über einen Forward nach"></span>
+              <code class="lslocal">localhost:{l.local_port}</code>
+              <span class="lsused">
+                {#each usedBy(l.local_port) as name (name)}<span class="lsbadge">{name}</span>{/each}
+              </span>
+            {/each}
+          </div>
+        {:else if tab === 'files'}
+          <div class="lspanel" data-local-files>
+            {#each preview.files as f (f.pod_path)}
+              {@const fileNotes = preview.notes.filter((n) => n.about === f.pod_path)}
+              <div class="lsfile">
+                <Icon name={f.secret ? 'lock' : 'file'} size={13} />
+                <code class="grow">{f.pod_path}</code>
+                {#if f.secret}<span class="lsbadge">Secret</span>{/if}
+                {#each fileNotes as n (n.text)}<span class="lsfnote"><Icon name="warn" size={12} />{n.text}</span>{/each}
               </div>
             {/each}
+            <div class="lsfoot faint">Kopien unter <code title={preview.files_dir}>{preview.files_dir_short}</code></div>
           </div>
-        {/if}
-        {#if preview.links.length > 0}
-          <div class="lsfact" data-local-links>
-            <span>Dienste im Cluster über Forwards:</span>
-            {#each preview.links as l (`${l.namespace}/${l.service}:${l.port}`)}
-              <code>{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port} → localhost:{l.local_port}</code>
+        {:else if tab === 'notes'}
+          <div class="lspanel" data-local-notes>
+            {#each looseNotes as n (`${n.about} ${n.text}`)}
+              <div class="lsfile"><Icon name="warn" size={13} /><code>{n.about}</code><span>{n.text}</span></div>
             {/each}
           </div>
         {/if}
-        {#if preview.files.length > 0}
-          <div class="lsfact">
-            <span>{preview.files.length} Dateien aus dem Pod:</span>
-            {#each preview.files.slice(0, 6) as f (f.pod_path)}<code>{f.pod_path}</code>{/each}
-            {#if preview.files.length > 6}<span class="faint">und {preview.files.length - 6} weitere</span>{/if}
-          </div>
-        {/if}
-        {#if preview.notes.length > 0}
-          <ul class="lsnotes faint">
-            {#each preview.notes as n (n)}<li>{n}</li>{/each}
-          </ul>
-        {/if}
-      </section>
-
-      {#if appPorts.length > 0}
-        <section class="lssec">
-          <h3>Ports deiner App</h3>
-          {#each appPorts as p (p.port)}
-            <label class="lsport">
-              <span class="ell">{p.name ?? 'Port'} {p.port} im Pod →</span>
-              <span class="mut">localhost:</span>
-              <input
-                class="in"
-                type="number"
-                min="1"
-                max="65535"
-                value={ports[String(p.port)] ?? p.port}
-                aria-label="Lokaler Port für {p.port}"
-                onchange={(e) => setPort(p.port, e.currentTarget.value)}
-              />
-            </label>
-          {/each}
-        </section>
-      {/if}
-
-      <section class="lssec">
-        <label class="lscheck">
-          <input type="checkbox" bind:checked={intercept} disabled={!canIntercept} data-intercept />
-          <span>
-            <b>Anfragen aus dem Cluster zu mir umleiten</b>
-            <span class="faint">
-              {#if preview.protected}
-                Geht nicht: Der Cluster ist schreibgeschützt.
-              {:else if preview.debug}
-                Geht nicht, solange der Debugger im Dienst läuft.
-              {:else if appPorts.length === 0}
-                Der Dienst hat keine Ports: Seine Pods werden gestoppt, damit nur deine App arbeitet (etwa an einer Queue).
-              {:else}
-                Statt der Pods läuft ein Weiterleiter von ocdeck. Alle Anfragen an {target.name} im Namespace gehen dann an deine
-                App, auch die anderer Entwickler. Bis deine App antwortet, bedient der alte Pod sie weiter. Antwortet sie 10
-                Minuten nicht oder endet ocdeck, läuft der Dienst wieder im Cluster.
-              {/if}
-            </span>
-          </span>
-        </label>
       </section>
 
       <section class="lssec">
-        <h3>IntelliJ-Projekt</h3>
+        <div class="lshead">
+          <h3>IntelliJ-Projekt</h3>
+          <Info label="Was im Projekt landet">
+            ocdeck legt im Projekt unter <code>.run/</code> eine Run-Konfiguration an. Vor jedem Start holt sie die Werte aus dem
+            Cluster. Git sieht die Dateien nicht. Braucht IntelliJ 2023.3 oder neuer.
+          </Info>
+        </div>
         <input
           class="in"
           list="local-projects"
@@ -267,12 +325,86 @@
           {#each preview.projects as dir (dir)}<option value={dir}></option>{/each}
         </datalist>
         {#if found}
-          <span class="faint" data-project-found>
-            Hauptklasse <code>{found.main_class}</code> · Modul <code>{found.module}</code>
+          <span class="lsfound" data-project-found title={found.main_class}>
+            <span class="lsok"><Icon name="check" size={13} /></span>
+            <code>{shortClass(found.main_class)}</code>
+            <span class="faint">· Modul</span>
+            <code>{found.module}</code>
           </span>
         {:else if projectProblem}
           <span class="err">{projectProblem}</span>
         {/if}
+      </section>
+
+      {#if appPorts.length > 0}
+        <section class="lssec">
+          <div class="lshead">
+            <h3>Ports deiner App</h3>
+            <Info label="Wozu die Ports">
+              Auf diesen Ports lauscht deine App auf dem Rechner; ocdeck setzt <code>SERVER_PORT</code> und passende Variablen.
+              Ist ein Port bei dir schon belegt, nimm einen anderen.
+            </Info>
+          </div>
+          <div class="lsports">
+            {#each appPorts as p (p.port)}
+              <span class="ell">{p.name ?? 'Port'}</span>
+              <code class="faint">Pod {p.port}</code>
+              <span class="faint">→</span>
+              <label class="lsport">
+                <code class="faint">localhost:</code>
+                <input
+                  class="in"
+                  type="number"
+                  min="1"
+                  max="65535"
+                  value={ports[String(p.port)] ?? p.port}
+                  aria-label="Lokaler Port für {p.port}"
+                  onchange={(e) => setPort(p.port, e.currentTarget.value)}
+                />
+              </label>
+            {/each}
+          </div>
+        </section>
+      {/if}
+
+      <section class="lssec">
+        <div class="lsintercept">
+          <input
+            id="local-intercept"
+            class="lsswitch"
+            type="checkbox"
+            bind:checked={intercept}
+            disabled={!canIntercept}
+            data-intercept
+          />
+          <div class="grow">
+            <div class="row lstitle">
+              <label for="local-intercept"><b>{appPorts.length === 0 ? 'Pods stoppen, solange meine App läuft' : 'Anfragen aus dem Cluster zu mir umleiten'}</b></label>
+              <Info label="So funktioniert das Umleiten">
+                {#if appPorts.length === 0}
+                  <p>Der Dienst hat keine Ports. ocdeck stoppt seine Pods, damit nur deine App arbeitet, etwa an einer Queue.</p>
+                {:else}
+                  <p>
+                    Statt der Pods läuft ein kleiner Weiterleiter von ocdeck, der jede Anfrage an deine App schickt. Bis deine App
+                    antwortet, bedient der alte Pod die Anfragen weiter.
+                  </p>
+                {/if}
+                <p>Antwortet deine App 10 Minuten nicht oder endet ocdeck, läuft der Dienst von selbst wieder im Cluster.</p>
+              </Info>
+            </div>
+            <span class="faint lshint">
+              {#if preview.protected}
+                Geht nicht: Der Cluster ist schreibgeschützt.
+              {:else if preview.debug}
+                Geht nicht, solange der Debugger läuft.
+              {:else if otherUser}
+                Geht nicht, {otherUser} hat ihn schon umgeleitet.
+              {:else}
+                Betrifft alle im Namespace, auch andere Entwickler.
+              {/if}
+            </span>
+          </div>
+        </div>
       </section>
 
       <div class="row lgfoot">
@@ -280,7 +412,12 @@
           <button class="btn sm" disabled={busy} onclick={remove}>Einrichtung entfernen</button>
         {/if}
         <span class="grow"></span>
-        <button class="btn sm" disabled={busy || !!otherUser} onclick={() => setup(false)}>Ohne IntelliJ starten</button>
+        <button
+          class="btn sm"
+          disabled={busy || !!otherUser}
+          title="Forwards öffnen und die Env-Datei schreiben, ohne Run-Konfiguration"
+          onclick={() => setup(false)}>Ohne IntelliJ starten</button
+        >
         <button class="btn sm pri" disabled={busy || !found} onclick={() => setup(true)}>In IntelliJ einrichten</button>
       </div>
     {/if}

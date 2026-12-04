@@ -70,8 +70,11 @@ pub struct Var {
     /// Woher der Wert kommt, z. B. `Secret db/password`.
     pub source: String,
     pub secret: bool,
-    /// ocdeck hat Adressen oder Pfade darin für den Rechner umgeschrieben.
+    /// ocdeck hat den Wert für den Rechner angepasst (Adressen, Pfade, Ports, Optionen).
     pub changed: bool,
+    /// Der Wert im Pod, wenn ocdeck ihn angepasst hat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pod_value: Option<String>,
 }
 
 /// Eine Datei, die im Pod aus einer ConfigMap oder einem Secret kommt.
@@ -93,6 +96,29 @@ pub struct Link {
     pub local_port: u16,
 }
 
+/// Eine Variable, eine `-D`-Option oder eine Spring-Property aus dem Pod, die ocdeck nicht übernimmt.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Skipped {
+    pub name: String,
+    pub reason: String,
+}
+
+/// Ein Hinweis. `about` nennt, worum es geht: eine Variable, eine Datei im Pod oder eine Quelle
+/// wie `ConfigMap app-env`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Note {
+    pub about: String,
+    pub text: String,
+}
+
+fn skip(list: &mut Vec<Skipped>, name: impl Into<String>, reason: impl Into<String>) {
+    list.push(Skipped { name: name.into(), reason: reason.into() });
+}
+
+fn note(list: &mut Vec<Note>, about: impl Into<String>, text: impl Into<String>) {
+    list.push(Note { about: about.into(), text: text.into() });
+}
+
 /// Was ocdeck aus dem Cluster braucht, um den lokalen Start zu berechnen.
 pub struct Inputs<'a> {
     pub namespace: &'a str,
@@ -111,8 +137,10 @@ pub struct Plan {
     pub vars: Vec<Var>,
     pub files: Vec<LocalFile>,
     pub links: Vec<Link>,
-    /// Was ocdeck nicht übernehmen konnte oder bewusst anders macht.
-    pub notes: Vec<String>,
+    /// Was ocdeck aus dem Pod nicht übernimmt, mit dem Grund.
+    pub skipped: Vec<Skipped>,
+    /// Hinweise zu einer Variablen, einer Datei oder einer Quelle.
+    pub notes: Vec<Note>,
     /// Services in anderen Namespaces, auf die etwas zeigt und die `services` noch fehlen.
     pub unknown_services: BTreeSet<(String, String)>,
 }
@@ -178,7 +206,9 @@ pub fn plan(
     local_port: &mut dyn FnMut(&str, &str, u16) -> u16,
 ) -> Plan {
     let mut plan = Plan::default();
-    let mut vars = env_vars(inputs, &mut plan.notes);
+    let mut vars = env_vars(inputs, &mut plan.skipped, &mut plan.notes);
+    // Die Werte wie im Pod, um Angepasstes daneben zu zeigen.
+    let in_pod: HashMap<String, String> = vars.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
 
     // Dateien aus ConfigMaps und Secrets, zuerst: Ein Pfad wird nur umgeschrieben, wenn es die Datei
     // auf dem Rechner auch gibt.
@@ -216,13 +246,15 @@ pub fn plan(
     let system: Vec<String> = words.iter().filter(|w| w.starts_with("-D") && w.len() > 2).cloned().collect();
     let spring: Vec<(String, String)> = words.iter().filter_map(|w| spring_arg(w)).collect();
 
+    // Optionen der JVM aus dem Pod: Ihre -D-Optionen landen in JAVA_TOOL_OPTIONS (siehe unten).
+    let mut options_from: Vec<(String, bool)> = Vec::new();
     for name in MACHINE_VARS {
         if let Some(pos) = vars.iter().position(|v| v.name == *name) {
             let v = vars.remove(pos);
             if OPTION_VARS.contains(name) {
-                plan.notes.push(format!("{name}: nur die -D-Optionen übernommen, der Rest gilt für den Pod."));
+                options_from.push((v.name, split_words(&v.value).iter().any(|w| w.starts_with("-D") && w.len() > 2)));
             } else {
-                plan.notes.push(format!("{} gilt nur im Pod und wird nicht übernommen.", v.name));
+                skip(&mut plan.skipped, v.name, "gilt nur im Pod");
             }
         }
     }
@@ -232,22 +264,30 @@ pub fn plan(
     for w in &system {
         let key = w[2..].split('=').next().unwrap_or_default();
         if POD_ONLY_PROPS.contains(&key) {
-            plan.notes.push(format!("{w} gilt nur im Pod und wird nicht übernommen."));
+            skip(&mut plan.skipped, format!("-D{key}"), "gilt nur im Pod");
             continue;
         }
         let (w, missing) = paths.rewrite(w, &mut referenced);
         if let Some(path) = missing.first() {
-            plan.notes.push(missing_file(&format!("-D{key}"), path));
+            skip(&mut plan.skipped, format!("-D{key}"), missing_file(path));
             continue;
         }
         match quote_word(&w) {
             Some(q) => quoted.push(q),
-            None => plan.notes.push(format!("{w}: einfache und doppelte Anführungszeichen zugleich, nicht übernommen.")),
+            None => skip(&mut plan.skipped, format!("-D{key}"), "einfache und doppelte Anführungszeichen zugleich"),
         }
     }
     if !quoted.is_empty() {
         let value = quoted.join(" ");
-        vars.push(Var { name: "JAVA_TOOL_OPTIONS".into(), value, source: "-D-Optionen aus dem Pod".into(), secret: false, changed: false });
+        vars.push(Var { name: "JAVA_TOOL_OPTIONS".into(), value, source: "-D-Optionen aus dem Pod".into(), secret: false, changed: false, pod_value: None });
+    }
+    // JAVA_TOOL_OPTIONS selbst zeigt den Wert im Pod daneben; die anderen sagen, wo ihr Rest bleibt.
+    for (name, with_d) in options_from {
+        if name == "JAVA_TOOL_OPTIONS" && !quoted.is_empty() {
+            continue;
+        }
+        let reason = if with_d && !quoted.is_empty() { "die -D-Optionen stehen in JAVA_TOOL_OPTIONS, der Rest gilt nur im Pod" } else { "JVM-Optionen gelten nur im Pod" };
+        skip(&mut plan.skipped, name, reason);
     }
     done.insert("JAVA_TOOL_OPTIONS");
     // Spring-Properties aus `SPRING_APPLICATION_JSON` und den Argumenten, Wert für Wert.
@@ -267,7 +307,7 @@ pub fn plan(
                     match missing.first() {
                         Some(path) => {
                             json.remove(&k);
-                            plan.notes.push(missing_file(&k, path));
+                            skip(&mut plan.skipped, k, missing_file(path));
                         }
                         None => {
                             json.insert(k, Value::String(text));
@@ -279,9 +319,12 @@ pub fn plan(
                 }
             }
         }
-        let value = Value::Object(json).to_string();
-        if existing.as_deref() != Some(value.as_str()) {
-            set_var(&mut vars, "SPRING_APPLICATION_JSON", value, "Programm-Argumente des Pods");
+        // Nur neu schreiben, wenn sich der Inhalt ändert: Leerzeichen oder die Reihenfolge der Schlüssel
+        // im Pod sind keine Anpassung.
+        let json = Value::Object(json);
+        let same = existing.as_deref().and_then(|e| serde_json::from_str::<Value>(e).ok()).is_some_and(|e| e == json);
+        if !same {
+            set_var(&mut vars, "SPRING_APPLICATION_JSON", json.to_string(), "Programm-Argumente des Pods");
         }
         done.insert("SPRING_APPLICATION_JSON");
     }
@@ -291,7 +334,7 @@ pub fn plan(
     for v in vars.iter_mut().filter(|v| !done.contains(v.name.as_str())) {
         let (out, missing) = paths.rewrite(&v.value, &mut referenced);
         if let Some(path) = missing.first() {
-            plan.notes.push(missing_file(&v.name, path));
+            skip(&mut plan.skipped, v.name.clone(), missing_file(path));
             dropped.push(v.name.clone());
         } else if out != v.value {
             v.value = out;
@@ -345,14 +388,11 @@ pub fn plan(
                 if matches!(extension(&f.pod_path), "properties" | "yml" | "yaml") {
                     out = comment_out(&out, &missing);
                     for path in &missing {
-                        plan.notes.push(format!(
-                            "{}: Die Zeile mit {path} ist auskommentiert, die Datei hat ocdeck nicht; es gilt die Konfiguration deiner App.",
-                            f.pod_path
-                        ));
+                        note(&mut plan.notes, f.pod_path.clone(), format!("Zeile mit {path} auskommentiert, die Datei fehlt auf dem Rechner"));
                     }
                 } else {
                     for path in &missing {
-                        plan.notes.push(format!("{}: {path} gibt es auf dem Rechner nicht; unverändert.", f.pod_path));
+                        note(&mut plan.notes, f.pod_path.clone(), format!("verweist auf {path}, das auf dem Rechner fehlt"));
                     }
                 }
             }
@@ -376,7 +416,7 @@ pub fn plan(
             continue;
         }
         locations.push(if *is_dir { format!("optional:file:{}/", local_of(mount)) } else { format!("optional:file:{}", local_of(mount)) });
-        plan.notes.push(format!("Die Spring-Konfiguration aus {mount} lädt die App über SPRING_CONFIG_ADDITIONAL_LOCATION."));
+        note(&mut plan.notes, "SPRING_CONFIG_ADDITIONAL_LOCATION", format!("lädt die Spring-Konfiguration aus {mount}"));
     }
     if !locations.is_empty() {
         let mut value = vars.iter().find(|v| v.name == "SPRING_CONFIG_ADDITIONAL_LOCATION").map(|v| v.value.clone()).unwrap_or_default();
@@ -398,7 +438,7 @@ pub fn plan(
             hit = true;
         }
         if !hit && pod == 8080 && !vars.iter().any(|v| v.name == "SERVER_PORT") {
-            vars.push(Var { name: "SERVER_PORT".into(), value: here.to_string(), source: "Port auf dem Rechner".into(), secret: false, changed: true });
+            vars.push(Var { name: "SERVER_PORT".into(), value: here.to_string(), source: "Port auf dem Rechner".into(), secret: false, changed: true, pod_value: None });
         }
     }
 
@@ -406,10 +446,22 @@ pub fn plan(
     vars.retain(|v| {
         let single = !v.value.contains(['\n', '\r']);
         if !single {
-            plan.notes.push(format!("{} ist mehrzeilig und lässt sich nicht über die Env-Datei setzen.", v.name));
+            skip(&mut plan.skipped, v.name.clone(), "mehrzeilig, passt nicht in die Env-Datei");
         }
         single
     });
+    // Angepasste Werte: der Wert im Pod daneben. Steht am Ende derselbe Wert da wie im Pod, ist
+    // nichts angepasst, auch wenn ein Schritt den Wert neu geschrieben hat.
+    for v in vars.iter_mut() {
+        match in_pod.get(&v.name) {
+            Some(before) if *before != v.value => {
+                v.changed = true;
+                v.pod_value = Some(before.clone());
+            }
+            Some(_) => v.changed = false,
+            None => {}
+        }
+    }
     vars.sort_by(|a, b| a.name.cmp(&b.name));
     plan.vars = vars;
     plan.links = links.into_iter().collect();
@@ -423,12 +475,12 @@ fn set_var(vars: &mut Vec<Var>, name: &str, value: String, source: &str) {
             v.value = value;
             v.changed = true;
         }
-        None => vars.push(Var { name: name.into(), value, source: source.into(), secret: false, changed: false }),
+        None => vars.push(Var { name: name.into(), value, source: source.into(), secret: false, changed: false, pod_value: None }),
     }
 }
 
 /// Die Variablen des Containers wie im Pod: erst `envFrom`, dann `env`, das sie überschreibt.
-fn env_vars(inputs: &Inputs, notes: &mut Vec<String>) -> Vec<Var> {
+fn env_vars(inputs: &Inputs, skipped: &mut Vec<Skipped>, notes: &mut Vec<Note>) -> Vec<Var> {
     let mut vars: Vec<Var> = Vec::new();
     let put = |vars: &mut Vec<Var>, var: Var| match vars.iter_mut().find(|v| v.name == var.name) {
         Some(old) => *old = var,
@@ -441,11 +493,11 @@ fn env_vars(inputs: &Inputs, notes: &mut Vec<String>) -> Vec<Var> {
             match inputs.configmaps.get(&name) {
                 Some(cm) => {
                     for (k, v) in configmap_entries(cm) {
-                        put(&mut vars, Var { name: format!("{prefix}{k}"), value: v, source: format!("ConfigMap {name}"), secret: false, changed: false });
+                        put(&mut vars, Var { name: format!("{prefix}{k}"), value: v, source: format!("ConfigMap {name}"), secret: false, changed: false, pod_value: None });
                     }
                 }
                 None if optional("configMapRef") => {}
-                None => notes.push(format!("ConfigMap {name} fehlt oder ist nicht lesbar.")),
+                None => note(notes, format!("ConfigMap {name}"), "fehlt oder ist nicht lesbar"),
             }
         }
         if let Some(name) = text(source, "/secretRef/name") {
@@ -453,13 +505,13 @@ fn env_vars(inputs: &Inputs, notes: &mut Vec<String>) -> Vec<Var> {
                 Some(secret) => {
                     for (k, v) in secret_entries(secret) {
                         match v {
-                            Some(v) => put(&mut vars, Var { name: format!("{prefix}{k}"), value: v, source: format!("Secret {name}"), secret: true, changed: false }),
-                            None => notes.push(format!("{prefix}{k} aus Secret {name} ist binär und wird nicht übernommen.")),
+                            Some(v) => put(&mut vars, Var { name: format!("{prefix}{k}"), value: v, source: format!("Secret {name}"), secret: true, changed: false, pod_value: None }),
+                            None => skip(skipped, format!("{prefix}{k}"), format!("binär, aus Secret {name}")),
                         }
                     }
                 }
                 None if optional("secretRef") => {}
-                None => notes.push(format!("Secret {name} fehlt oder ist nicht lesbar.")),
+                None => note(notes, format!("Secret {name}"), "fehlt oder ist nicht lesbar"),
             }
         }
     }
@@ -467,17 +519,17 @@ fn env_vars(inputs: &Inputs, notes: &mut Vec<String>) -> Vec<Var> {
         let Some(name) = text(e, "/name") else { continue };
         if let Some(raw) = e.get("value").and_then(Value::as_str) {
             let defined: HashMap<String, String> = vars.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
-            put(&mut vars, Var { name, value: expand(raw, &defined), source: "Wert im Deployment".into(), secret: false, changed: false });
+            put(&mut vars, Var { name, value: expand(raw, &defined), source: "Wert im Deployment".into(), secret: false, changed: false, pod_value: None });
             continue;
         }
         if e.get("valueFrom").is_none() {
-            put(&mut vars, Var { name, value: String::new(), source: "Wert im Deployment".into(), secret: false, changed: false });
+            put(&mut vars, Var { name, value: String::new(), source: "Wert im Deployment".into(), secret: false, changed: false, pod_value: None });
             continue;
         }
         match value_from(inputs, e) {
             Ok(Some(var)) => put(&mut vars, Var { name, ..var }),
             Ok(None) => {}
-            Err(why) => notes.push(format!("{name}: {why}")),
+            Err(why) => skip(skipped, name, why),
         }
     }
     vars
@@ -487,22 +539,22 @@ fn env_vars(inputs: &Inputs, notes: &mut Vec<String>) -> Vec<Var> {
 fn value_from(inputs: &Inputs, e: &Value) -> Result<Option<Var>, String> {
     let from = &e["valueFrom"];
     let optional = |kind: &str| from.pointer(&format!("/{kind}/optional")).and_then(Value::as_bool).unwrap_or(false);
-    let var = |value: String, source: String, secret: bool| Var { name: String::new(), value, source, secret, changed: false };
+    let var = |value: String, source: String, secret: bool| Var { name: String::new(), value, source, secret, changed: false, pod_value: None };
     if let (Some(name), Some(key)) = (text(from, "/configMapKeyRef/name"), text(from, "/configMapKeyRef/key")) {
         let found = inputs.configmaps.get(&name).and_then(|cm| configmap_entries(cm).into_iter().find(|(k, _)| *k == key));
         return match found {
             Some((_, v)) => Ok(Some(var(v, format!("ConfigMap {name}/{key}"), false))),
             None if optional("configMapKeyRef") => Ok(None),
-            None => Err(format!("ConfigMap {name}/{key} fehlt oder ist nicht lesbar.")),
+            None => Err(format!("ConfigMap {name}/{key} fehlt oder ist nicht lesbar")),
         };
     }
     if let (Some(name), Some(key)) = (text(from, "/secretKeyRef/name"), text(from, "/secretKeyRef/key")) {
         let found = inputs.secrets.get(&name).and_then(|s| secret_entries(s).into_iter().find(|(k, _)| *k == key));
         return match found {
             Some((_, Some(v))) => Ok(Some(var(v, format!("Secret {name}/{key}"), true))),
-            Some((_, None)) => Err(format!("Secret {name}/{key} ist binär und wird nicht übernommen.")),
+            Some((_, None)) => Err(format!("binär, aus Secret {name}/{key}")),
             None if optional("secretKeyRef") => Ok(None),
-            None => Err(format!("Secret {name}/{key} fehlt oder ist nicht lesbar.")),
+            None => Err(format!("Secret {name}/{key} fehlt oder ist nicht lesbar")),
         };
     }
     if let Some(path) = text(from, "/fieldRef/fieldPath") {
@@ -511,7 +563,7 @@ fn value_from(inputs: &Inputs, e: &Value) -> Result<Option<Var>, String> {
     if let Some(resource) = text(from, "/resourceFieldRef/resource") {
         return resource_value(inputs, from).map(|v| Some(var(v, format!("Ressourcen: {resource}"), false)));
     }
-    Err("Diese Art von valueFrom kennt ocdeck nicht.".into())
+    Err("diese Art von valueFrom kennt ocdeck nicht".into())
 }
 
 /// Angaben über den Pod, wie sie auf dem Rechner sinnvoll sind.
@@ -532,7 +584,7 @@ fn field_value(inputs: &Inputs, path: &str) -> Result<String, String> {
         "spec.nodeName" => "lokal".into(),
         "spec.serviceAccountName" => template["spec"]["serviceAccountName"].as_str().unwrap_or("default").to_string(),
         "status.podIP" | "status.podIPs" | "status.hostIP" | "status.hostIPs" => "127.0.0.1".into(),
-        other => return Err(format!("fieldRef {other} kennt ocdeck nicht.")),
+        other => return Err(format!("fieldRef {other} kennt ocdeck nicht")),
     })
 }
 
@@ -704,7 +756,7 @@ fn spring_arg(word: &str) -> Option<(String, String)> {
 }
 
 /// Die Dateien aus ConfigMap- und Secret-Volumes, dazu die Mount-Pfade als (Pfad, ist Ordner).
-fn mounted_files(inputs: &Inputs, notes: &mut Vec<String>) -> (Vec<LocalFile>, Vec<(String, bool)>) {
+fn mounted_files(inputs: &Inputs, notes: &mut Vec<Note>) -> (Vec<LocalFile>, Vec<(String, bool)>) {
     let mut files = Vec::new();
     let mut mounts = Vec::new();
     for (mount, volume) in mounted_volumes(inputs.workload, inputs.container) {
@@ -728,14 +780,14 @@ fn mounted_files(inputs: &Inputs, notes: &mut Vec<String>) -> (Vec<LocalFile>, V
             known = true;
             match inputs.configmaps.get(&name) {
                 Some(cm) => add(volume.pointer("/configMap/items"), configmap_bytes(cm), false),
-                None => notes.push(format!("ConfigMap {name} für {mount_path} fehlt oder ist nicht lesbar.")),
+                None => note(notes, mount_path.clone(), format!("ConfigMap {name} fehlt oder ist nicht lesbar")),
             }
         }
         if let Some(name) = text(volume, "/secret/secretName") {
             known = true;
             match inputs.secrets.get(&name) {
                 Some(s) => add(volume.pointer("/secret/items"), secret_bytes(s), true),
-                None => notes.push(format!("Secret {name} für {mount_path} fehlt oder ist nicht lesbar.")),
+                None => note(notes, mount_path.clone(), format!("Secret {name} fehlt oder ist nicht lesbar")),
             }
         }
         for source in list(volume, "/projected/sources") {
@@ -899,7 +951,7 @@ fn host_var(
     index: &ServiceIndex,
     local_port: &mut dyn FnMut(&str, &str, u16) -> u16,
     links: &mut BTreeSet<Link>,
-    notes: &mut Vec<String>,
+    notes: &mut Vec<Note>,
 ) -> Option<String> {
     let prefix = ["_HOST", "_HOSTNAME", "_SERVER", "_ADDR", "_ADDRESS"].iter().find_map(|s| v.name.strip_suffix(s))?;
     let (ns, name, _) = index.resolve(v.value.trim(), true)?;
@@ -912,7 +964,7 @@ fn host_var(
             Some("localhost".into())
         }
         None => {
-            notes.push(format!("{} zeigt auf den Dienst {name}, der Port dazu ist unklar; nicht umgeschrieben.", v.name));
+            note(notes, v.name.clone(), format!("zeigt auf den Dienst {name}, der Port dazu ist unklar; nicht umgeschrieben"));
             None
         }
     }
@@ -1015,10 +1067,10 @@ fn comment_out(text: &str, paths: &[String]) -> String {
 }
 
 /// Hinweis zu einer Angabe, deren Datei ocdeck nicht hat.
-fn missing_file(name: &str, path: &str) -> String {
-    format!(
-        "{name} zeigt auf {path} im Pod. Die Datei hat ocdeck nicht (etwa aus einem Secret, das du nicht lesen darfst); {name} bleibt weg, damit die Konfiguration deiner App gilt."
-    )
+/// Warum ocdeck etwas weglässt, das auf eine Datei zeigt, die es nicht hat (etwa aus einem Secret,
+/// das der Nutzer nicht lesen darf): Dann gilt die Konfiguration der App.
+fn missing_file(path: &str) -> String {
+    format!("Datei {path} fehlt auf dem Rechner")
 }
 
 /// Die Env-Datei für IntelliJ. Ihr Leser kennt keine Escapes: Jeder Wert steht in doppelten
@@ -1095,6 +1147,15 @@ pub fn dir_of(config_dir: &Path, id: &str) -> PathBuf {
 /// Pfad als Text mit `/`, auch auf Windows: Java nimmt beides.
 pub fn slash_path(p: &Path) -> String {
     p.display().to_string().replace('\\', "/")
+}
+
+/// Pfad zum Anzeigen: der Benutzerordner als `~`.
+pub fn short_path(p: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| p.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", slash_path(rest)),
+        None => slash_path(p),
+    }
 }
 
 #[cfg(test)]
@@ -1239,16 +1300,89 @@ mod tests {
         assert_eq!(value(&p, "CPUS"), "2");
         assert!(var(&p, "PATH").is_none());
         assert!(var(&p, "BLOB").is_none());
-        assert!(p.notes.iter().any(|n| n.contains("BLOB") && n.contains("binär")), "{:?}", p.notes);
-        assert!(!p.notes.iter().any(|n| n.contains("missing-optional")));
+        assert!(p.skipped.iter().any(|s| s.name == "BLOB" && s.reason.contains("binär")), "{:?}", p.skipped);
+        assert!(p.skipped.iter().any(|s| s.name == "PATH" && s.reason == "gilt nur im Pod"), "{:?}", p.skipped);
+        assert!(!p.notes.iter().any(|n| n.about.contains("missing-optional") || n.text.contains("missing-optional")));
+        assert!(!p.skipped.iter().any(|s| s.reason.contains("missing-optional")));
     }
 
     #[test]
     fn java_options_keep_only_system_properties_and_arguments_go_to_spring() {
         let p = run(&fixture(), &BTreeMap::new());
         assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "\"-Dfrom.tool=a b\" -Dfrom.command=1");
+        // Der Wert im Pod steht daneben, mit allem, was nur dort gilt.
+        let tool = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
+        assert!(tool.changed);
+        assert_eq!(tool.pod_value.as_deref(), Some("-Xmx400m -Dfrom.tool=\"a b\" -javaagent:/agent.jar"));
+        assert!(!p.skipped.iter().any(|s| s.name == "JAVA_TOOL_OPTIONS"), "{:?}", p.skipped);
         let json: Value = serde_json::from_str(value(&p, "SPRING_APPLICATION_JSON")).unwrap();
         assert_eq!(json, json!({"spring.profiles.active": "dev"}));
+    }
+
+    #[test]
+    fn adapted_values_show_the_value_in_the_pod() {
+        let p = run(&fixture(), &BTreeMap::from([(8080, 18080)]));
+        let changed: Vec<&Var> = p.vars.iter().filter(|v| v.changed).collect();
+        assert!(!changed.is_empty());
+        for v in &changed {
+            // Neu hinzugekommene Variablen (etwa SERVER_PORT) haben keinen Wert im Pod.
+            if let Some(before) = &v.pod_value {
+                assert_ne!(before, &v.value, "{}", v.name);
+            }
+        }
+        assert!(p.vars.iter().filter(|v| !v.changed).all(|v| v.pod_value.is_none()));
+        assert_eq!(serde_json::to_value(var(&p, "CFG_NAME").unwrap()).unwrap().get("pod_value"), None);
+    }
+
+    #[test]
+    fn other_java_option_variables_say_where_their_options_went() {
+        let workload = json!({
+            "metadata": {"name": "app"},
+            "spec": {"template": {"spec": {"containers": [{
+                "name": "app",
+                "env": [
+                    {"name": "_JAVA_OPTIONS", "value": "-Xmx1g -Dfrom.opts=1"},
+                    {"name": "JDK_JAVA_OPTIONS", "value": "-Xss1m"}
+                ]
+            }]}}}
+        });
+        let empty = HashMap::new();
+        let services = HashMap::new();
+        let inputs = Inputs { namespace: "shop", workload: &workload, container: &workload["spec"]["template"]["spec"]["containers"][0], configmaps: &empty, secrets: &empty, services: &services };
+        let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
+        assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dfrom.opts=1");
+        assert!(var(&p, "JAVA_TOOL_OPTIONS").unwrap().pod_value.is_none(), "im Pod gab es JAVA_TOOL_OPTIONS nicht");
+        let reason = |name: &str| p.skipped.iter().find(|s| s.name == name).map(|s| s.reason.as_str()).unwrap_or("<fehlt>");
+        assert_eq!(reason("_JAVA_OPTIONS"), "die -D-Optionen stehen in JAVA_TOOL_OPTIONS, der Rest gilt nur im Pod");
+        assert_eq!(reason("JDK_JAVA_OPTIONS"), "JVM-Optionen gelten nur im Pod");
+    }
+
+    #[test]
+    fn values_like_in_the_pod_are_not_adapted() {
+        // Anders geschrieben, gleicher Inhalt: Leerzeichen und Reihenfolge im JSON zählen nicht.
+        let workload = json!({
+            "metadata": {"name": "app"},
+            "spec": {"template": {"spec": {"containers": [{
+                "name": "app",
+                "env": [{"name": "SPRING_APPLICATION_JSON", "value": "{ \"b\": \"2\", \"a\": 1 }"}]
+            }]}}}
+        });
+        let empty = HashMap::new();
+        let services = HashMap::new();
+        let inputs = Inputs { namespace: "shop", workload: &workload, container: &workload["spec"]["template"]["spec"]["containers"][0], configmaps: &empty, secrets: &empty, services: &services };
+        let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
+        let json = var(&p, "SPRING_APPLICATION_JSON").unwrap();
+        assert_eq!(json.value, "{ \"b\": \"2\", \"a\": 1 }");
+        assert!(!json.changed && json.pod_value.is_none(), "{json:?}");
+    }
+
+    #[test]
+    fn short_paths_start_at_home() {
+        let home = Path::new("/home/du");
+        assert_eq!(short_path(Path::new("/home/du/.config/ocdeck/local/app/files"), Some(home)), "~/.config/ocdeck/local/app/files");
+        assert_eq!(short_path(Path::new("/home/du"), Some(home)), "~");
+        assert_eq!(short_path(Path::new("/home/dux/files"), Some(home)), "/home/dux/files");
+        assert_eq!(short_path(Path::new("/srv/files"), None), "/srv/files");
     }
 
     #[test]
@@ -1354,12 +1488,17 @@ mod tests {
         let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
         let names: Vec<&str> = p.vars.iter().map(|v| v.name.as_str()).collect();
         assert!(!names.contains(&"SERVER_SSL_KEY_STORE") && !names.contains(&"TRUST_MISSING"), "{names:?}");
-        assert!(p.notes.iter().any(|n| n.starts_with("SERVER_SSL_KEY_STORE zeigt auf /etc/tls/keystore.p12 im Pod.")), "{:?}", p.notes);
+        let skipped = |name: &str| p.skipped.iter().find(|s| s.name == name).map(|s| s.reason.clone()).unwrap_or_default();
+        assert_eq!(skipped("SERVER_SSL_KEY_STORE"), "Datei /etc/tls/keystore.p12 fehlt auf dem Rechner", "{:?}", p.skipped);
+        assert_eq!(skipped("-Dkeystore"), "Datei /etc/tls/keystore.p12 fehlt auf dem Rechner");
+        assert_eq!(skipped("server.ssl.key-store"), "Datei /etc/tls/keystore.p12 fehlt auf dem Rechner");
+        assert_eq!(skipped("a.store"), "Datei /etc/tls/keystore.p12 fehlt auf dem Rechner");
+        assert!(p.notes.iter().any(|n| n.about == "/etc/tls" && n.text == "Secret tls-unlesbar fehlt oder ist nicht lesbar"), "{:?}", p.notes);
         assert_eq!(value(&p, "TRUST"), "/l/files/etc/certs/trust.jks");
         assert_eq!(value(&p, "CERT_DIR"), "/l/files/etc/certs/");
         assert_eq!(value(&p, "SSL_RELATIVE"), "file:ssl/zertifikat.p12", "relative Pfade bleiben, wie sie sind");
         assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dtrust=/l/files/etc/certs/trust.jks");
-        assert!(p.notes.iter().any(|n| n.starts_with("-Duser.dir=/deployments gilt nur im Pod")));
+        assert_eq!(skipped("-Duser.dir"), "gilt nur im Pod");
         let json: Value = serde_json::from_str(value(&p, "SPRING_APPLICATION_JSON")).unwrap();
         assert_eq!(
             json,
@@ -1445,10 +1584,10 @@ mod tests {
     #[test]
     fn the_env_file_reads_back_like_intellij_reads_it() {
         let vars = vec![
-            Var { name: "A".into(), value: "x # y".into(), source: String::new(), secret: false, changed: false },
-            Var { name: "B".into(), value: "\"quoted\"".into(), source: String::new(), secret: false, changed: false },
-            Var { name: "C".into(), value: String::new(), source: String::new(), secret: false, changed: false },
-            Var { name: "D".into(), value: "zwei\nzeilen".into(), source: String::new(), secret: false, changed: false },
+            Var { name: "A".into(), value: "x # y".into(), source: String::new(), secret: false, changed: false, pod_value: None },
+            Var { name: "B".into(), value: "\"quoted\"".into(), source: String::new(), secret: false, changed: false, pod_value: None },
+            Var { name: "C".into(), value: String::new(), source: String::new(), secret: false, changed: false, pod_value: None },
+            Var { name: "D".into(), value: "zwei\nzeilen".into(), source: String::new(), secret: false, changed: false, pod_value: None },
         ];
         let text = env_file("ocdeck: a=b\nzweite Zeile", &vars);
         assert!(text.starts_with("# ocdeck: a:b\n# zweite Zeile\n"));

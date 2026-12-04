@@ -184,9 +184,32 @@ async function stopServer(child) {
       v('CONFIG_FILE')?.value,
     );
     check(
-      'Ein Pfad auf eine Datei, die ocdeck nicht hat, fällt weg',
-      !v('SERVER_SSL_TRUST_STORE') && pv.body.notes.some((n) => n.startsWith('SERVER_SSL_TRUST_STORE zeigt auf /etc/checkout/keys/truststore.p12 im Pod.')),
+      'Ein Pfad auf eine Datei, die ocdeck nicht hat, fällt weg, mit Grund',
+      !v('SERVER_SSL_TRUST_STORE') &&
+        pv.body.skipped.some((s) => s.name === 'SERVER_SSL_TRUST_STORE' && s.reason === 'Datei /etc/checkout/keys/truststore.p12 fehlt auf dem Rechner'),
+      JSON.stringify(pv.body.skipped),
+    );
+    check(
+      '… in einer Spring-Konfiguration ist die Zeile auskommentiert, der Hinweis hängt an der Datei',
+      pv.body.notes.some((n) => n.about === '/config/application.properties' && n.text.includes('/etc/checkout/keys/truststore.p12')),
       JSON.stringify(pv.body.notes),
+    );
+    check(
+      'Angepasste Werte zeigen den Wert im Pod',
+      v('SHIPPING_URL')?.pod_value === 'http://shipping-api/' &&
+        v('ORDERS_URL')?.pod_value === 'http://orders-api.orders-dev.svc.cluster.local:8080/' &&
+        v('JAVA_TOOL_OPTIONS')?.pod_value === '-Dcheckout.tool=an -XX:+UseG1GC' &&
+        v('MANAGEMENT_SERVER_PORT')?.pod_value === '8081' &&
+        v('SERVER_PORT')?.changed && v('SERVER_PORT').pod_value === undefined &&
+        v('CURRENCY')?.pod_value === undefined,
+      JSON.stringify([v('SHIPPING_URL'), v('ORDERS_URL'), v('JAVA_TOOL_OPTIONS'), v('SERVER_PORT'), v('MANAGEMENT_SERVER_PORT')]),
+    );
+    check('Die Vorschau nennt den Ordner der Kopien', pv.body.files_dir.endsWith('/local/checkout-api/files') && v('KEYSTORE')?.value.startsWith(pv.body.files_dir));
+    check(
+      '… auch kurz zum Anzeigen, mit ~ für den Benutzerordner',
+      pv.body.files_dir_short.endsWith('/local/checkout-api/files') &&
+        (pv.body.files_dir_short === pv.body.files_dir || (pv.body.files_dir_short.startsWith('~/') && pv.body.files_dir.startsWith(os.homedir()))),
+      pv.body.files_dir_short,
     );
     check('Relative Pfade bleiben, wie sie sind', v('SSL_RELATIVE')?.value === 'file:ssl/zertifikat.p12' && !v('SSL_RELATIVE').changed);
     check('classpath: ist kein Pfad und bleibt, wie es ist', v('SSL_CLASSPATH')?.value === 'classpath:/etc/checkout/keys/store.p12' && !v('SSL_CLASSPATH').changed, JSON.stringify(v('SSL_CLASSPATH')));
