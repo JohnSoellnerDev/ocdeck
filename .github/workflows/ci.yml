@@ -4,14 +4,14 @@ on:
   push:
     branches: ['**']
   pull_request:
+  # Das Release ruft diese Prüfungen vor dem Bauen auf (release.yml).
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   test:
-    # Nur auf GitHub: Das selbst betriebene Gitea liest .github/workflows/ auch, hat aber nur einen Linux-Runner.
-    if: github.server_url == 'https://github.com'
     name: Tests (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -33,8 +33,6 @@ jobs:
       - run: cargo test --locked -p ocdeck
 
   ui:
-    # Nur auf GitHub (siehe oben).
-    if: github.server_url == 'https://github.com'
     name: Oberfläche
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -65,8 +63,6 @@ jobs:
           fi
 
   relay:
-    # Nur auf GitHub (siehe oben).
-    if: github.server_url == 'https://github.com'
     name: Weiterleiter
     runs-on: ubuntu-latest
     timeout-minutes: 10
