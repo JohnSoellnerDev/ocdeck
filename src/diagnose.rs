@@ -134,7 +134,7 @@ fn unschedulable(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
     Some(Diagnosis::new(cause))
 }
 
-/// Ein Container mit Spezifikation und Zustand.
+/// Ein Eintrag aus dem Zustand des Pods, mit der Spezifikation des gleichnamigen Containers.
 struct Container<'a> {
     name: String,
     init: bool,

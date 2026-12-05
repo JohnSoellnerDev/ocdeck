@@ -99,7 +99,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
 }
 
-/// Das laufende ocdeck, falls es eines gibt.
+/// Das laufende ocdeck laut `runtime.json`, sofern es noch antwortet.
 async fn running(dir: &Path) -> Option<Runtime> {
     let rt = runtime::read(dir)?;
     runtime::alive(&rt).await.then_some(rt)
