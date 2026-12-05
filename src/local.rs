@@ -21,7 +21,10 @@ use base64::Engine;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::cluster::{list, text};
+use crate::{
+    cluster::{list, text},
+    disk,
+};
 
 /// Variablen, die auf dem Rechner etwas anderes bedeuten als im Pod; ocdeck übernimmt sie nicht.
 const MACHINE_VARS: &[&str] = &[
@@ -1244,27 +1247,6 @@ pub fn env_file(header: &str, vars: &[Var]) -> String {
     out
 }
 
-/// Schreibt eine Datei, die nur der eigene Nutzer lesen darf, über eine Zwischendatei.
-pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    {
-        use std::io::Write;
-        let mut f = options.open(&tmp)?;
-        f.write_all(content)?;
-    }
-    fs::rename(&tmp, path)
-}
-
 /// Schreibt die Dateien aus dem Pod unter `dir`; was dort vorher lag, verschwindet.
 pub fn write_files(dir: &Path, files: &[LocalFile]) -> io::Result<()> {
     if dir.exists() {
@@ -1272,7 +1254,7 @@ pub fn write_files(dir: &Path, files: &[LocalFile]) -> io::Result<()> {
     }
     fs::create_dir_all(dir)?;
     for f in files.iter().filter(|f| safe_path(&f.pod_path)) {
-        write_private(&dir.join(f.pod_path.trim_start_matches('/')), &f.content)?;
+        disk::write_private(&dir.join(f.pod_path.trim_start_matches('/')), &f.content)?;
     }
     Ok(())
 }

@@ -4,6 +4,7 @@ mod actuator;
 mod cluster;
 mod debug;
 mod diagnose;
+mod disk;
 mod events;
 mod files;
 mod forward;

@@ -24,7 +24,7 @@ use tokio::{net::TcpStream, task::JoinHandle};
 
 use crate::{
     cluster::{self, text},
-    debug,
+    debug, disk,
     events::Event,
     hosts::{self, Target},
     intellij,
@@ -307,11 +307,11 @@ pub fn write(computed: &Computed, context: &str, namespace: &str, target: &str) 
         "ocdeck: {target} in {namespace} ({context})\nVon ocdeck geschrieben und bei jedem Start neu erzeugt. Änderungen gehen verloren.\nNur für dich lesbar: Sie enthält Werte aus Secrets."
     );
     let err = |e: std::io::Error| format!("Die Dateien für den lokalen Start lassen sich nicht schreiben: {e}");
-    local::write_private(&computed.env_file, local::env_file(&header, &computed.plan.vars).as_bytes()).map_err(err)?;
+    disk::write_private(&computed.env_file, local::env_file(&header, &computed.plan.vars).as_bytes()).map_err(err)?;
     if !computed.plan.hosts.is_empty() {
         let (jar, list) = local::agent_paths(&local::slash_path(&computed.files_dir));
-        local::write_private(Path::new(&jar), &hosts::agent_jar()).map_err(err)?;
-        local::write_private(Path::new(&list), hosts::hosts_file(&computed.plan.hosts, hosts::distinct_loopback()).as_bytes()).map_err(err)?;
+        disk::write_private(Path::new(&jar), &hosts::agent_jar()).map_err(err)?;
+        disk::write_private(Path::new(&list), hosts::hosts_file(&computed.plan.hosts, hosts::distinct_loopback()).as_bytes()).map_err(err)?;
     }
     local::write_files(&computed.files_dir, &computed.plan.files).map_err(err)
 }

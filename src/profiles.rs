@@ -13,6 +13,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::disk;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Forward {
     pub id: String,
@@ -266,17 +268,9 @@ impl Store {
         Ok(true)
     }
 
-    /// Schreibt erst in eine Nachbardatei und benennt dann um, damit nie eine halbe Datei liegen bleibt.
     fn write(&self, profiles: &[Profile]) -> Result<(), String> {
-        let err = |e: io::Error| format!("Profile konnten nicht gespeichert werden ({}): {e}", self.path.display());
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir).map_err(err)?;
-        }
-        let text = serde_json::to_string_pretty(&FileFormat { version: 1, profiles: profiles.to_vec() })
-            .map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, text + "\n").map_err(err)?;
-        fs::rename(&tmp, &self.path).map_err(err)
+        disk::write_json(&self.path, &FileFormat { version: 1, profiles: profiles.to_vec() })
+            .map_err(|e| format!("Profile konnten nicht gespeichert werden ({}): {e}", self.path.display()))
     }
 }
 
