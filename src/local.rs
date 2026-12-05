@@ -282,13 +282,12 @@ pub fn plan(
     spring_locations(&paths, &referenced, &plan.files, &mut vars, &mut plan.notes);
     app_ports(ports, &mut vars);
 
-    // Mehrzeilige Werte kann die Env-Datei nicht tragen.
-    vars.retain(|v| {
-        let single = !v.value.contains(['\n', '\r']);
-        if !single {
-            skip(&mut plan.skipped, v.name.clone(), "mehrzeilig, passt nicht in die Env-Datei");
+    vars.retain(|v| match env_file_problem(v) {
+        Some(reason) => {
+            skip(&mut plan.skipped, v.name.clone(), reason);
+            false
         }
-        single
+        None => true,
     });
     if !plan.hosts.is_empty() {
         kafka_agent(files_dir, &mut vars);
@@ -1259,13 +1258,23 @@ pub fn env_file(header: &str, vars: &[Var]) -> String {
         out.push_str(&line.replace('=', ":"));
         out.push('\n');
     }
-    for v in vars {
-        if v.name.is_empty() || v.name.contains(['=', '\n', '\r', ' ', '#']) || v.value.contains(['\n', '\r']) {
-            continue;
-        }
+    // `plan` hat solche Variablen schon als übersprungen gemeldet; hier nur, damit die Datei nie bricht.
+    for v in vars.iter().filter(|v| env_file_problem(v).is_none()) {
         out.push_str(&format!("{}=\"{}\"\n", v.name, v.value));
     }
     out
+}
+
+/// Warum eine Variable nicht in die Env-Datei passt: Ein Wert darf nicht über mehrere Zeilen gehen,
+/// und ein Name nicht enthalten, woran der Leser Name, Wert und Kommentar erkennt.
+fn env_file_problem(v: &Var) -> Option<&'static str> {
+    if v.name.is_empty() || v.name.contains(['=', '\n', '\r', ' ', '#']) {
+        Some("der Name passt nicht in die Env-Datei")
+    } else if v.value.contains(['\n', '\r']) {
+        Some("mehrzeilig, passt nicht in die Env-Datei")
+    } else {
+        None
+    }
 }
 
 /// Schreibt die Dateien aus dem Pod unter `dir`; was dort vorher lag, verschwindet.
@@ -1503,6 +1512,29 @@ mod tests {
         let reason = |name: &str| p.skipped.iter().find(|s| s.name == name).map(|s| s.reason.as_str()).unwrap_or("<fehlt>");
         assert_eq!(reason("_JAVA_OPTIONS"), "die -D-Optionen stehen in JAVA_TOOL_OPTIONS, der Rest gilt nur im Pod");
         assert_eq!(reason("JDK_JAVA_OPTIONS"), "JVM-Optionen gelten nur im Pod");
+    }
+
+    #[test]
+    fn what_the_env_file_cannot_carry_is_listed_as_skipped() {
+        let workload = json!({
+            "metadata": {"name": "app"},
+            "spec": {"template": {"spec": {"containers": [{
+                "name": "app",
+                "env": [
+                    {"name": "MIT LEERZEICHEN", "value": "1"},
+                    {"name": "ZEILEN", "value": "a\nb"},
+                    {"name": "GUT", "value": "1"}
+                ]
+            }]}}}
+        });
+        let empty = HashMap::new();
+        let services = HashMap::new();
+        let inputs = Inputs { namespace: "shop", workload: &workload, container: &workload["spec"]["template"]["spec"]["containers"][0], configmaps: &empty, secrets: &empty, services: &services, pods: &HashMap::new() };
+        let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
+        assert_eq!(p.vars.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), vec!["GUT"]);
+        let reason = |name: &str| p.skipped.iter().find(|s| s.name == name).map(|s| s.reason.as_str());
+        assert_eq!(reason("MIT LEERZEICHEN"), Some("der Name passt nicht in die Env-Datei"));
+        assert_eq!(reason("ZEILEN"), Some("mehrzeilig, passt nicht in die Env-Datei"));
     }
 
     #[test]
