@@ -30,7 +30,7 @@ use crate::{
     events::Event,
     oc::{classify, now_ms, tidy_line, tidy_stderr, with_stdin, LogEntry, Oc, OcError, OcErrorKind},
     profiles::{valid_host, Forward, Profile},
-    relay::{self, Tool},
+    relay::{self, Pipe, Tool},
 };
 
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
@@ -706,7 +706,7 @@ async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
             listener.stop().await;
             ended
         }
-        tool => stream(run, pod, &pod_ref, tool, host).await,
+        Tool::Pipe(pipe) => stream(run, pod, &pod_ref, pipe, host).await,
     }
 }
 
@@ -756,7 +756,7 @@ async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str)
 }
 
 /// Ohne socat: ocdeck lauscht selbst und reicht jede Verbindung über ein eigenes `oc exec` in den Pod.
-async fn stream(run: &mut Run<'_>, pod: &str, pod_ref: &str, tool: Tool, host: &str) -> Ended {
+async fn stream(run: &mut Run<'_>, pod: &str, pod_ref: &str, pipe: Pipe, host: &str) -> Ended {
     let (shared, spec) = (run.shared, run.spec);
     let mut listeners = match tokio::net::TcpListener::bind(("127.0.0.1", spec.local_port)).await {
         Ok(l) => vec![l],
@@ -770,7 +770,7 @@ async fn stream(run: &mut Run<'_>, pod: &str, pod_ref: &str, tool: Tool, host: &
     }
     let ns = format!("--namespace={}", spec.namespace);
     let mut args = Oc::full_args(Some(&spec.context), &["exec", "-i", &ns, pod_ref, "--"]);
-    args.extend(relay::stream_command(tool, host, spec.remote_port));
+    args.extend(relay::stream_command(pipe, host, spec.remote_port));
     let (problems_tx, mut problems) = mpsc::unbounded_channel();
     let serving = relay::serve(listeners, shared.oc.clone(), args, problems_tx);
     tokio::pin!(serving);
