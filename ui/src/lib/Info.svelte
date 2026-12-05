@@ -1,6 +1,7 @@
 <script lang="ts">
   // Ein kleines ⓘ mit einer Erklärung, die beim Überfahren, beim Fokus oder per Klick erscheint.
   import type { Snippet } from 'svelte';
+  import { dismiss } from './dismiss';
   import Icon from './Icon.svelte';
 
   let { label = 'Mehr dazu', children }: { label?: string; children: Snippet } = $props();
@@ -28,25 +29,18 @@
   $effect(() => {
     if (!open || !tip) return;
     place();
-    const close = (e: Event) => {
-      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return;
-      if (e.type === 'pointerdown' && (button?.contains(e.target as Node) || tip?.contains(e.target as Node))) return;
-      // Escape schließt erst die Erklärung, nicht gleich den Dialog dahinter.
-      if (e.type === 'keydown') e.stopPropagation();
-      pinned = false;
-      hover = false;
-    };
-    window.addEventListener('pointerdown', close, true);
-    window.addEventListener('keydown', close, true);
     window.addEventListener('scroll', place, true);
     window.addEventListener('resize', place);
     return () => {
-      window.removeEventListener('pointerdown', close, true);
-      window.removeEventListener('keydown', close, true);
       window.removeEventListener('scroll', place, true);
       window.removeEventListener('resize', place);
     };
   });
+
+  function close() {
+    pinned = false;
+    hover = false;
+  }
 
   function enter() {
     clearTimeout(timer);
@@ -60,6 +54,7 @@
 
 <button
   bind:this={button}
+  {@attach open && dismiss(close, () => [tip])}
   type="button"
   class="info"
   class:open
