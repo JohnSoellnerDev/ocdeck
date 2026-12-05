@@ -8,8 +8,8 @@
   // JVM-Optionen und Spring-Properties stehen einzeln. Was ocdeck nicht übernimmt, steht am Ende mit Grund.
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
-  import { copyText } from './state.svelte';
-  import type { LocalNote, LocalSkipped, LocalVar } from './types';
+  import { copyText, KIND_LABEL } from './state.svelte';
+  import type { LocalNote, LocalSkipped, LocalVar, WorkloadInfo } from './types';
 
   let {
     vars,
@@ -25,19 +25,17 @@
     notes: LocalNote[];
     filesDir: string;
     filesLabel?: string;
-    kind: string;
+    kind: WorkloadInfo['kind'];
     filter?: VarFilter;
   } = $props();
 
   let query = $state('');
 
-  const KINDS: Record<string, string> = { deploy: 'Deployment', sts: 'StatefulSet', dc: 'DeploymentConfig' };
-
   type Group = { key: string; label: string; name: string | null; order: number; vars: LocalVar[] };
 
   /** Woher eine Variable kommt, als Gruppe: der Workload, eine ConfigMap, ein Secret, der Pod, ocdeck. */
   function groupOf(source: string): Omit<Group, 'vars'> {
-    if (source === 'Wert im Deployment') return { key: 'own', label: KINDS[kind] ?? kind, name: null, order: 0 };
+    if (source === 'Wert im Deployment') return { key: 'own', label: KIND_LABEL[kind], name: null, order: 0 };
     const ref = /^(ConfigMap|Secret) ([^/]+)/.exec(source);
     if (ref) return { key: source.split('/')[0], label: ref[1], name: ref[2], order: ref[1] === 'ConfigMap' ? 1 : 2 };
     if (source.startsWith('Pod: ') || source.startsWith('Ressourcen: ')) return { key: 'pod', label: 'Angaben zum Pod', name: null, order: 3 };

@@ -75,14 +75,9 @@
     };
   });
 
-  function openFiles() {
+  function open(view: 'files' | 'shell') {
     if (!detail) return;
-    ui.files = { context, namespace, pod: name, containers: detail.containers.filter((c) => !c.init).map((c) => c.name) };
-  }
-
-  function openShell() {
-    if (!detail) return;
-    ui.shell = { context, namespace, pod: name, containers: detail.containers.filter((c) => !c.init).map((c) => c.name) };
+    ui[view] = { context, namespace, pod: name, containers: detail.containers.filter((c) => !c.init).map((c) => c.name) };
   }
 
   async function remove() {
@@ -123,9 +118,9 @@
       {#if detail.restarts > 0}
         <button class="btn sm" onclick={() => showLogs(name, name)}>Vorheriger Lauf</button>
       {/if}
-      <button class="btn sm" onclick={openFiles}>Dateien</button>
+      <button class="btn sm" onclick={() => open('files')}>Dateien</button>
       {#if !locked}
-        <button class="btn sm" onclick={openShell}>Shell</button>
+        <button class="btn sm" onclick={() => open('shell')}>Shell</button>
         <span class="sp"></span>
         {#if confirmDelete}
           <button class="btn sm danger" onclick={remove}>Wirklich löschen?</button>

@@ -45,7 +45,7 @@
   let fileGeneration = 0;
 
   const dirty = $derived(file?.text != null && draft !== file.text);
-  const editable = $derived(!locked && !!file?.writable && file?.text != null);
+  const editable = $derived(!locked && !!file?.writable && file.text != null);
   const folder = $derived(currentIsDir ? current : parent(current));
   const listing = $derived(dirs[folder]);
 
@@ -122,6 +122,7 @@
       const chain = ancestors(work.path);
       const missing = chain.filter((p) => !dirs[p]);
       if (missing.length > 0) await load(missing);
+      if (mine !== generation) return;
       for (const p of chain) open[p] = true;
       current = work.path;
     } catch (e) {
@@ -170,8 +171,7 @@
     currentIsDir = false;
     const dir = parent(path);
     for (const p of ancestors(dir)) open[p] = true;
-    const missing = ancestors(dir).filter((p) => !dirs[p]);
-    if (missing.length > 0) void load(missing);
+    void load(ancestors(dir).filter((p) => !dirs[p]));
     const mine = ++fileGeneration;
     fileLoading = true;
     try {
@@ -498,7 +498,7 @@
               dragging = true;
             }}
             ondragleave={(e) => {
-              if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) dragging = false;
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) dragging = false;
             }}
             ondrop={drop}
           >

@@ -71,31 +71,12 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: BodyInit, contentType?: string): Promise<T> {
   let res: Response;
   try {
     res = await fetch('/api' + path, {
       method,
-      headers: { 'x-ocdeck-token': token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
-    throw new ApiError('offline', 'ocdeck antwortet nicht. Läuft das Programm noch?');
-  }
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new ApiError(data?.error?.kind ?? 'other', data?.error?.message ?? `Unerwartete Antwort (${res.status})`);
-  }
-  return data as T;
-}
-
-/** Wie `call`, aber mit rohem Körper statt JSON, etwa für Dateien. */
-async function send<T>(method: string, path: string, body: BodyInit): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch('/api' + path, {
-      method,
-      headers: { 'x-ocdeck-token': token, 'content-type': 'application/octet-stream' },
+      headers: { 'x-ocdeck-token': token, ...(contentType === undefined ? {} : { 'content-type': contentType }) },
       body,
     });
   } catch {
@@ -107,6 +88,12 @@ async function send<T>(method: string, path: string, body: BodyInit): Promise<T>
   }
   return data as T;
 }
+
+const call = <T>(method: string, path: string, body?: unknown) =>
+  body === undefined ? request<T>(method, path) : request<T>(method, path, JSON.stringify(body), 'application/json');
+
+/** Wie `call`, aber mit rohem Körper statt JSON, etwa für Dateien. */
+const send = <T>(method: string, path: string, body: BodyInit) => request<T>(method, path, body, 'application/octet-stream');
 
 const query = (params: Record<string, string>) => '?' + new URLSearchParams(params).toString();
 const scope = (context: string, namespace?: string) => query(namespace === undefined ? { context } : { context, namespace });

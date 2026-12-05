@@ -71,20 +71,22 @@
   };
 
   const versions = $derived.by(() => {
-    if (!left || !right) return [];
-    const names = [...new Set([...left.workloads, ...right.workloads].map((w) => w.name))].sort();
+    const [l, r] = [left, right];
+    if (!l || !r) return [];
+    const names = [...new Set([...l.workloads, ...r.workloads].map((w) => w.name))].sort();
     return names.map((name) => {
-      const [a, b] = [version(left!, name), version(right!, name)];
+      const [a, b] = [version(l, name), version(r, name)];
       return { name, a, b, same: a === b };
     });
   });
 
   const configs = $derived.by(() => {
-    if (!left || !right) return [];
-    const names = [...new Set([...left.configmaps, ...right.configmaps].map((c) => c.name))].sort();
+    const [l, r] = [left, right];
+    if (!l || !r) return [];
+    const names = [...new Set([...l.configmaps, ...r.configmaps].map((c) => c.name))].sort();
     return names.map((name) => {
-      const a = left!.configmaps.find((c) => c.name === name)?.data;
-      const b = right!.configmaps.find((c) => c.name === name)?.data;
+      const a = l.configmaps.find((c) => c.name === name)?.data;
+      const b = r.configmaps.find((c) => c.name === name)?.data;
       const keys = [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].sort();
       const diffs = keys.filter((k) => a?.[k] !== b?.[k]).map((key) => ({ key, a: a?.[key] ?? null, b: b?.[key] ?? null }));
       const summary = !a ? `fehlt in ${namespace}` : !b ? `fehlt in ${otherNamespace}` : diffs.length === 0 ? 'gleich' : `${diffs.length} anders`;

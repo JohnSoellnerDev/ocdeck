@@ -2,7 +2,7 @@
   // Formular zum Anlegen und Bearbeiten eines Profils.
   // Namespaces und Services des gewählten Clusters werden als Vorschläge geladen.
   // Eine Zeile kann statt auf einen Service auf eine Adresse außerhalb zeigen; sie nennt dann den Pod, über den es läuft.
-  import { onMount, untrack } from 'svelte';
+  import { onMount } from 'svelte';
   import { api } from './api';
   import Icon from './Icon.svelte';
   import {
@@ -95,11 +95,12 @@
     };
   });
 
+  const otherLocalPorts = (f: DraftForward) => draft.forwards.filter((o) => o !== f).flatMap((o) => (o.local_port ? [o.local_port] : []));
+
   /** Bei einer externen Adresse den lokalen Port vorschlagen, sobald der Port feststeht. */
   function portChosen(f: DraftForward) {
     if (!f.external || f.remote_port == null || f.local_port != null) return;
-    const others = untrack(() => draft.forwards.filter((o) => o !== f).flatMap((o) => (o.local_port ? [o.local_port] : [])));
-    f.local_port = suggestLocalPort(f.remote_port, others);
+    f.local_port = suggestLocalPort(f.remote_port, otherLocalPorts(f));
   }
 
   const serviceOf = (target: string) => services.find((s) => `svc/${s.name}` === target.trim());
@@ -110,10 +111,7 @@
     const service = serviceOf(f.target);
     if (!service || service.ports.length === 0) return;
     if (f.remote_port == null) f.remote_port = service.ports[0].port;
-    if (f.local_port == null && f.remote_port != null) {
-      const others = untrack(() => draft.forwards.filter((o) => o !== f).flatMap((o) => (o.local_port ? [o.local_port] : [])));
-      f.local_port = suggestLocalPort(f.remote_port, others);
-    }
+    if (f.local_port == null) f.local_port = suggestLocalPort(f.remote_port, otherLocalPorts(f));
   }
 
   async function save() {

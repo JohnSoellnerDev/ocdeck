@@ -124,7 +124,7 @@
       if (!withIde) {
         await api.localPrepare(result.id);
         await loadLocalRuns();
-        notify(`${target.name}: Forwards offen${intercept ? ', Umleitung startet' : ''}`);
+        notify(`${target.name}: Forwards offen${result.setup.intercept ? ', Umleitung startet' : ''}`);
       }
     } catch (e) {
       notify(describe(e).title, 'err');

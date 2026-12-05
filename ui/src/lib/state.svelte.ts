@@ -7,6 +7,7 @@ import type {
   ContextInfo,
   DebugSession,
   Forward,
+  ForwardInput,
   ForwardStatus,
   FwState,
   LocalRun,
@@ -120,10 +121,12 @@ export function openExternal(e: MouseEvent, url: string) {
   void attempt(() => api.openUrl(url));
 }
 
-export const fwKey = (profileId: string, forwardId: string) => `${profileId}:${forwardId}`;
+const fwKey = (profileId: string, forwardId: string) => `${profileId}:${forwardId}`;
 
 /** So nennt `oc` die Arten von Workloads. */
 const RESOURCE: Record<WorkloadRef['kind'], string> = { deploy: 'deployment', sts: 'statefulset', dc: 'deploymentconfig' };
+/** Und so heißen sie in der Oberfläche. */
+export const KIND_LABEL: Record<WorkloadRef['kind'], string> = { deploy: 'Deployment', sts: 'StatefulSet', dc: 'DeploymentConfig' };
 
 /** Der offene Debug-Forward eines Workloads. */
 export function debugSession(w: WorkloadRef): DebugSession | null {
@@ -186,7 +189,6 @@ export function profileTone(profile: Profile): 'ok' | 'warn' | 'err' | 'off' {
   const states = profile.forwards.map((f) => forwardState(profile.id, f.id)?.state ?? 'stopped');
   if (states.some((s) => s === 'failed')) return 'err';
   if (states.some((s) => s === 'starting' || s === 'reconnecting' || s === 'port_busy')) return 'warn';
-  if (states.length > 0 && states.every((s) => s === 'active')) return 'ok';
   if (states.some((s) => s === 'active')) return 'ok';
   return 'off';
 }
@@ -235,10 +237,7 @@ export async function attempt(action: () => Promise<unknown>): Promise<boolean> 
 
 /** Läuft für das Profil noch mindestens ein Forward (oder versucht es)? */
 export function profileRunning(profile: Profile): boolean {
-  return profile.forwards.some((f) => {
-    const s = forwardState(profile.id, f.id)?.state ?? 'stopped';
-    return s !== 'stopped' && s !== 'failed';
-  });
+  return profile.forwards.some((f) => forwardOn(profile.id, f.id));
 }
 
 /** Übersetzt einen Fehler in eine Meldung, mit der man etwas anfangen kann. */
@@ -354,7 +353,7 @@ function onEvent(e: ServerEvent) {
   } else if (e.type === 'notice') {
     notify(e.data.text, e.data.problem ? 'err' : 'ok');
   } else if (e.type === 'settings') {
-    void api.settings().then((s) => (ui.settings = s));
+    void api.settings().then((s) => (ui.settings = s)).catch(() => {});
   } else if (e.type === 'debug') {
     void loadDebugSessions().catch(() => {});
   } else if (e.type === 'local') {
@@ -417,12 +416,11 @@ export function selectProfile(id: string) {
 }
 
 /** Startet ein Profil und meldet, was mit der Properties-Datei geschah. */
-export async function startProfile(id: string) {
+async function startProfile(id: string) {
   const started = await api.startProfile(id);
   if (started.warning) notify(started.warning, 'err');
   else if (started.written) notify('Properties geschrieben');
 }
-export const stopProfile = (id: string) => api.stopProfile(id);
 
 export const toggleProfile = (profile: Profile) =>
   profileRunning(profile) ? api.stopProfile(profile.id) : startProfile(profile.id);
@@ -601,6 +599,7 @@ export async function saveDraft(): Promise<void> {
   const rows = d.forwards.filter(
     (f) => f.target.trim() || f.host.trim() || f.remote_port != null || f.local_port != null || f.property.trim(),
   );
+  const forwards: ForwardInput[] = [];
   for (const f of rows) {
     const name = (f.external ? f.host.trim() : f.target.trim()) || 'Forward';
     if (f.external && !f.host.trim()) throw new Error('Externe Adresse: Bitte die Adresse eintragen, z. B. 10.20.30.40.');
@@ -608,20 +607,21 @@ export async function saveDraft(): Promise<void> {
     if (!validPort(f.remote_port) || !validPort(f.local_port)) {
       throw new Error(`${name}: Bitte beide Ports angeben (1 bis 65535).`);
     }
+    forwards.push({
+      id: f.id,
+      target: f.target.trim(),
+      remote_port: f.remote_port,
+      local_port: f.local_port,
+      property: f.property,
+      host: f.external ? f.host.trim() : '',
+    });
   }
   const input: ProfileInput = {
     name: d.name,
     context: d.context,
     namespace: d.namespace.trim(),
     properties_file: d.properties_file.trim(),
-    forwards: rows.map((f) => ({
-      id: f.id,
-      target: f.target.trim(),
-      remote_port: f.remote_port as number,
-      local_port: f.local_port as number,
-      property: f.property,
-      host: f.external ? f.host.trim() : '',
-    })),
+    forwards,
   };
   const saved = d.id ? await api.updateProfile(d.id, input) : await api.createProfile(input);
   const i = ui.profiles.findIndex((p) => p.id === saved.id);
