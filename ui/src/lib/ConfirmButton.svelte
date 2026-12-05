@@ -37,7 +37,6 @@
   title={armed ? undefined : title}
   disabled={armed && disabled}
   onclick={click}
-  onblur={() => (armed = false)}
 >
   {#if armed}{confirm}{:else}<Icon name={icon} size={14} />{/if}
 </button>

@@ -1,9 +1,9 @@
 import type { Attachment } from 'svelte/attachments';
 
 /**
- * Für etwas Offenes an einem Element, etwa eine Rückfrage oder eine Erklärung: Ein Klick oder der Fokus
- * außerhalb schließt es, ebenso Escape. Angehängt wird es nur, solange etwas offen ist:
- * `{@attach open && dismiss(close)}`. `also` nennt weitere Elemente, die als innen zählen.
+ * Für etwas Offenes an einem Element, etwa ein Menü, eine Rückfrage oder eine Erklärung: Ein Klick
+ * oder der Fokus außerhalb schließt es, ebenso Escape. Angehängt wird es nur, solange etwas offen
+ * ist: `{@attach open && dismiss(close)}`. `also` nennt weitere Elemente, die als innen zählen.
  *
  * Auf den Fokus allein ist kein Verlass: Safari gibt Knöpfen beim Klick keinen, dann kommt auch kein `blur`.
  */
