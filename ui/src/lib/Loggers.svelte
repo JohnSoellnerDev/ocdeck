@@ -184,10 +184,10 @@
       </div>
     {/if}
     {#if reply?.exposed && !locked}
-      <div class="row lgfoot">
+      <footer class="row">
         <span class="sp"></span>
         <button class="btn sm" disabled={busy.on} onclick={conceal}>Freigabe beenden</button>
-      </div>
+      </footer>
     {/if}
   </div>
 </Modal>

@@ -171,8 +171,7 @@ input[type='number']::-webkit-outer-spin-button {
   padding: 24px;
 }
 
-/* Seitenleiste */
-
+/* Hinweis, Überschrift, Zähler und Statuspunkt */
 .note {
   display: flex;
   flex-direction: column;
@@ -605,10 +604,6 @@ td:last-child {
 .gnote .faint {
   font-size: var(--fs-sm);
 }
-/* Über den Logs eines Dienstes, der gerade debuggt wird */
-.logbar ~ .gnote.dbg {
-  margin: 0 0 10px;
-}
 
 /* Konfiguration und Vergleich */
 .cfg {
@@ -679,9 +674,7 @@ button.v:hover {
   margin: 0;
   font-size: var(--fs-xl);
 }
-
-/* Fußzeile der Dialoge für Log-Level und lokalen Start */
-.lgfoot {
+.win > footer {
   padding-top: 10px;
   border-top: 1px solid var(--line);
 }
