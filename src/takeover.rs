@@ -223,19 +223,20 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
             .map(|s| s.to_string())
             .collect();
         command.extend([old.tunnel, old.health, old.ready].iter().chain(ports.iter()).map(u16::to_string));
-        let mut c = json!({
+        // Erst nach drei Fehlschlägen nicht mehr bereit: Eine einzelne langsame Antwort (etwa wenn der
+        // Knoten ausgelastet ist) soll den Dienst nicht für alle unterbrechen.
+        let readiness = json!({
+            "httpGet": {"path": "/ocdeck/ready", "port": old.health},
+            "periodSeconds": 2,
+            "timeoutSeconds": 5,
+            "failureThreshold": 3,
+            "successThreshold": 1
+        });
+        let c = json!({
             "name": name,
             "command": command,
             "args": null,
-            // Erst nach drei Fehlschlägen nicht mehr bereit: Eine einzelne langsame Antwort (etwa wenn der
-            // Knoten ausgelastet ist) soll den Dienst nicht für alle unterbrechen.
-            "readinessProbe": {
-                "httpGet": {"path": "/ocdeck/ready", "port": old.health},
-                "periodSeconds": 2,
-                "timeoutSeconds": 5,
-                "failureThreshold": 3,
-                "successThreshold": 1
-            },
+            "readinessProbe": crate::debug::replacing(&readiness, container.get("readinessProbe")),
             "livenessProbe": null,
             "startupProbe": null,
             "lifecycle": null,
@@ -243,11 +244,6 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
             "env": JVM_VARS.iter().map(|n| json!({"name": n, "value": "", "valueFrom": null})).collect::<Vec<_>>(),
             "volumeMounts": [{"name": VOLUME, "mountPath": MOUNT, "readOnly": true}]
         });
-        // Ersetzen statt mischen: Bliebe etwa ein `tcpSocket` der alten Probe stehen, hätte sie zwei
-        // Handler. Nur wo es eine gibt; an einem fehlenden Feld ließe der Cluster den Wert sonst weg.
-        if container.get("readinessProbe").is_some_and(Value::is_object) {
-            c["readinessProbe"]["$patch"] = json!("replace");
-        }
         let cm = configmap_name(&text(workload, "/metadata/name").unwrap_or_default());
         patch["spec"]["replicas"] = json!(1);
         patch["spec"]["template"] = json!({"spec": {
@@ -268,16 +264,9 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
     }
     if !old.ports.is_empty() {
         let current = list(workload, "/spec/template/spec/containers").find(|c| text(c, "/name").as_deref() == Some(old.container.as_str()));
-        // Was gerade im Container steht, ganz ersetzen statt mischen (siehe `start_patch`). Ein
-        // `$patch: replace` an einem Feld, das fehlt, ließe der Cluster stillschweigend aus;
-        // dort steht der Wert deshalb ohne. Was vorher fehlte, wird gelöscht.
+        // Was gerade im Container steht, ganz ersetzen statt mischen; was vorher fehlte, wird gelöscht.
         let restore = |key: &str, v: &Option<Value>| match v {
-            Some(Value::Object(map)) if current.is_some_and(|c| c.get(key).is_some_and(Value::is_object)) => {
-                let mut map = map.clone();
-                map.insert("$patch".into(), json!("replace"));
-                Value::Object(map)
-            }
-            Some(other) => other.clone(),
+            Some(v) => crate::debug::replacing(v, current.and_then(|c| c.get(key))),
             None => Value::Null,
         };
         let c = json!({

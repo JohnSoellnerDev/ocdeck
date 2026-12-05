@@ -212,10 +212,10 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
             None => {}
         }
         if let Some(probe) = old.as_ref().and_then(|b| b.liveness.as_ref()) {
-            c["livenessProbe"] = probe.clone();
+            c["livenessProbe"] = replacing(probe, container.get("livenessProbe"));
         }
         if let Some(probe) = old.as_ref().and_then(|b| b.startup.as_ref()) {
-            c["startupProbe"] = probe.clone();
+            c["startupProbe"] = replacing(probe, container.get("startupProbe"));
         }
         patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
     }
@@ -259,6 +259,21 @@ pub async fn set_elsewhere(oc: &Oc, context: &str, namespace: &str, container: &
         }
     }
     false
+}
+
+/// Ein Wert für einen Strategic-Merge-Patch, der `current` ganz ersetzt, statt sich mit ihm zu
+/// mischen: Bliebe etwa ein `tcpSocket` einer anderen Probe stehen, hätte sie zwei Handler.
+/// `$patch: replace` an einem Feld, das fehlt, ließe der Cluster stillschweigend aus; dort steht
+/// der Wert deshalb ohne.
+pub fn replacing(value: &Value, current: Option<&Value>) -> Value {
+    match value {
+        Value::Object(map) if current.is_some_and(Value::is_object) => {
+            let mut map = map.clone();
+            map.insert("$patch".into(), json!("replace"));
+            Value::Object(map)
+        }
+        other => other.clone(),
+    }
 }
 
 /// Wendet einen Patch aus `start_patch` oder `stop_patch` am Workload an. Das startet seine Pods neu.
@@ -574,6 +589,13 @@ mod tests {
         assert_eq!(c["livenessProbe"], liveness);
         assert_eq!(patch["spec"]["replicas"], 2);
         assert!(patch["metadata"]["annotations"][MARK].is_null());
+
+        // Hat jemand inzwischen eine andere Probe gesetzt, ersetzt die alte sie ganz, statt sich mit
+        // ihr zu mischen.
+        let other = json!({"httpGet": {"path": "/health", "port": 8081}});
+        let changed = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": AGENT}], "livenessProbe": other}), start["metadata"]["annotations"].clone());
+        let c = &stop_patch(&changed).unwrap()["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(c["livenessProbe"], json!({"tcpSocket": {"port": 8080}, "$patch": "replace"}));
 
         // Nur der Agent stand in der Variablen: Sie kommt ganz weg.
         let alone = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": AGENT}]}), start["metadata"]["annotations"].clone());
