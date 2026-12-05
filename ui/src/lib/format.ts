@@ -30,6 +30,9 @@ export const STATE_TONE: Record<FwState, Tone> = {
 /** Wohin ein Forward führt, so wie es angezeigt wird: `svc/postgres` oder `10.20.30.40:1521`. */
 export const forwardLabel = (f: Forward) => (f.host ? `${f.host}:${f.remote_port}` : f.target);
 
+/** Ohne den Hash des ReplicaSets: `api-7f9c8d6b5-x2k4q` → `api-x2k4q`. */
+export const shortPodName = (pod: string) => pod.replace(/-[a-z0-9]{8,10}-([a-z0-9]{5})$/, '-$1');
+
 /** "3d", "5h", "12m" wie in `oc get pods`. */
 export function age(iso: string | null, now: number): string {
   if (!iso) return '';
