@@ -95,7 +95,7 @@
   }
 
   onMount(() => {
-    reload();
+    void reload();
     return () => reading.cancel();
   });
 </script>
