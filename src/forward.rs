@@ -130,7 +130,7 @@ pub struct Extra<'a> {
     pub target: &'a str,
     pub remote_port: u16,
     pub local_port: u16,
-    /// Statt des jüngsten bereiten Pods: der jüngste, für den das gilt, bereit oder nicht.
+    /// Welchen Pod der Forward nimmt (siehe `Spec::choose`).
     pub choose: Option<fn(&Value) -> bool>,
     /// Bis zuletzt bei einem Pod bleiben, der beendet wird (siehe `Spec::drain`).
     pub drain: bool,
@@ -284,7 +284,8 @@ impl ForwardManager {
         }
     }
 
-    /// Vergisst den Zustand eines einzelnen Forwards.
+    /// Vergisst den Zustand eines Forwards. `stop_forward` behält ihn, damit ein Forward aus einem
+    /// Profil „gestoppt“ zeigt; einer außerhalb der Profile soll danach ganz verschwinden.
     pub fn forget_forward(&self, profile_id: &str, forward_id: &str) {
         self.shared.status.lock().unwrap().remove(&(profile_id.to_string(), forward_id.to_string()));
     }
@@ -426,7 +427,9 @@ enum Ended {
     PodGone,
     /// Aufgeben: Wiederholen ändert nichts, solange der Nutzer nicht eingreift.
     Hopeless(String),
-    /// Nach einer Pause neu versuchen. `ran`: Es ist ein Neuaufbau und zählt als solcher.
+    /// Nach einer Pause neu versuchen. `ran`: Der Fehler kam aus dem Forward selbst (`oc port-forward`,
+    /// dem Lauscher im Pod oder dem Durchreichen), nicht aus der Vorbereitung (Probe, Start des
+    /// Lauschers, lokaler Port); nur das zählt als Neuaufbau.
     Broken { message: String, ran: bool },
 }
 

@@ -42,7 +42,8 @@ const SERVICE: (&str, &str) = ("META-INF/services/java.net.spi.InetAddressResolv
 
 /// So lange wartet ocdeck auf den Anfang des TLS-Handshakes, um das Ziel zu erkennen.
 const HELLO_WAIT: Duration = Duration::from_secs(3);
-/// Ein ClientHello passt in einen TLS-Record (höchstens 16 KB).
+/// Ein ClientHello passt in einen TLS-Record: 5 Bytes Kopf und höchstens 16 KB Inhalt. Dazu als
+/// Spielraum die 2048 Bytes, um die ein verschlüsselter Record nach RFC 5246 länger sein darf.
 const HELLO_MAX: usize = 5 + (1 << 14) + 2048;
 
 /// Das Jar des Agenten.

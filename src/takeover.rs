@@ -117,6 +117,8 @@ pub fn mark(workload: &Value) -> Option<Mark> {
 /// Name der ConfigMap mit dem Weiterleiter für einen Workload.
 pub fn configmap_name(workload_name: &str) -> String {
     let mut name = format!("ocdeck-relay-{workload_name}");
+    // Ein Name im Cluster hat höchstens 253 Zeichen. Die Grenze hier bleibt, wie sie ist: Über den
+    // Namen findet ocdeck die ConfigMap einer laufenden Umleitung wieder.
     name.truncate(240);
     name.trim_end_matches(['-', '.']).to_string()
 }
@@ -168,13 +170,13 @@ pub fn app_ports(container: &Value) -> Vec<u16> {
     ports
 }
 
-/// Port, an dem gemessen wird, ob die App bereit ist: der der Readiness-Probe, sonst der erste.
-fn ready_port(container: &Value, ports: &[u16]) -> u16 {
+/// Port, an dem gemessen wird, ob die App bereit ist: der der Readiness-, sonst der Startup-, dann der
+/// Liveness-Probe, sonst `fallback`.
+fn ready_port(container: &Value, fallback: u16) -> u16 {
     ["readinessProbe", "startupProbe", "livenessProbe"]
         .iter()
         .find_map(|k| container.get(*k).and_then(|p| probe_port(p, container)))
-        .or_else(|| ports.first().copied())
-        .unwrap_or(8080)
+        .unwrap_or(fallback)
 }
 
 /// Java aus dem Befehl der App, falls dort ein Pfad steht; sonst `java` aus dem PATH des Images.
@@ -210,7 +212,7 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
         let mut free = (FIRST_PORT..u16::MAX).filter(|p| !ports.contains(p));
         old.tunnel = free.next().unwrap_or(FIRST_PORT);
         old.health = free.next().unwrap_or(FIRST_PORT + 1);
-        old.ready = ready_port(container, &ports);
+        old.ready = ready_port(container, ports[0]);
         old.command = container.get("command").cloned();
         old.args = container.get("args").cloned();
         old.readiness = container.get("readinessProbe").cloned();

@@ -159,10 +159,10 @@ public final class OcdeckHosts {
                 if (m.getName().equals("lookupAllHostAddr") && a != null && a.length == 1) {
                     byte[] ip = lookup((String) a[0]);
                     if (ip != null) return new InetAddress[] {InetAddress.getByAddress((String) a[0], ip)};
-                    throw new UnknownHostException((String) a[0]);
+                    throw new UnknownHostException((String) a[0]); // So fragt InetAddress den nächsten Namensdienst.
                 }
-                if (m.getName().equals("getHostByAddr")) throw new UnknownHostException();
-                return m.invoke(this, a);
+                if (m.getName().equals("getHostByAddr")) throw new UnknownHostException(); // ebenso
+                return m.invoke(this, a); // Übrig sind equals, hashCode und toString des Proxys.
             }
         });
         services.add(0, mine);
