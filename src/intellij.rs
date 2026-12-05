@@ -354,7 +354,8 @@ fn parse_recent(text: &str, home: &str) -> Vec<(u64, String)> {
             let stamp = ["activationTimestamp", "projectOpenTimestamp"]
                 .iter()
                 .find_map(|key| {
-                    let at = chunk.find(&format!("name=\"{key}\" value=\""))? + key.len() + 15;
+                    let needle = format!("name=\"{key}\" value=\"");
+                    let at = chunk.find(&needle)? + needle.len();
                     chunk[at..].split('"').next()?.parse::<u64>().ok()
                 })
                 .unwrap_or(0);

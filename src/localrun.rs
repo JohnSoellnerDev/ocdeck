@@ -48,7 +48,8 @@ const FIRST_LINK_PORT: u16 = 15000;
 /// So lange hält ocdeck den Tunnel beim Zurückwechseln höchstens offen.
 const RETURN_WAIT: Duration = Duration::from_secs(300);
 
-/// So lange darf die lokale App beim Umleiten fehlen, bevor ocdeck zurückholt.
+/// So lange darf die lokale App beim Umleiten fehlen, bevor ocdeck zurückholt. Die Tests verkürzen
+/// das mit `OCDECK_LOCAL_GONE_SECS`.
 pub fn gone_after() -> Duration {
     Duration::from_secs(std::env::var("OCDECK_LOCAL_GONE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(600))
 }
@@ -179,6 +180,7 @@ pub fn new_id(setups: &BTreeMap<String, LocalSetup>, context: &str, namespace: &
     candidates.into_iter().find(|c| !setups.contains_key(c)).unwrap_or(base)
 }
 
+/// Die Kennung landet in Dateinamen (Env-Datei, eigener Ordner) und in Run-Konfigurationen.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 120 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
@@ -254,8 +256,9 @@ pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target
         added.insert(key, p);
         p
     };
-    // Bis zu drei Durchgänge: Was der Plan noch braucht (Dienste in anderen Namespaces, die Pods
-    // hinter Kafka), holt ocdeck nach und rechnet neu.
+    // Bis zu drei Durchgänge: Was der Plan noch braucht, holt ocdeck nach und rechnet neu. Erst mit
+    // den Services aus anderen Namespaces erkennt der Plan Kafka dort, erst mit dessen Pods stehen
+    // die Wege zu den einzelnen Brokern.
     let mut pods: HashMap<(String, String), Vec<Value>> = HashMap::new();
     let mut tried: HashSet<(String, String)> = HashSet::new();
     let mut plan;
@@ -726,8 +729,7 @@ pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), String> {
     if redirected {
         back(app, id).await?;
     }
-    let removed = app.local.open.lock().unwrap().remove(id);
-    drop(removed);
+    app.local.open.lock().unwrap().remove(id);
     let _ = sync_routers(app);
     stop_unused_links(app).await;
     let _ = app.events.send(Event::Local);
