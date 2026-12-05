@@ -4,20 +4,14 @@
 //
 // Aufruf:  node tests/local.cjs   (nach dev/cluster-up.sh und einem Build; braucht java)
 
-const { spawn, spawnSync, execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const http = require('node:http');
-const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { CONTEXT, ENV, OC, PORTS, check, client, httpGet, oc, ocProcesses, parseEnv, portOpen, run, sleep, startOcdeck, until, workDir } = require('./harness.cjs');
+const { appSource, createProject, prepareStep, startApp } = require('./checkout.cjs');
 
-const ROOT = path.resolve(__dirname, '..');
-const OC = path.join(ROOT, '.dev/bin/oc');
-const KUBECONFIG = path.join(ROOT, '.dev/kubeconfig');
-const BIN = process.env.OCDECK_BIN || path.join(ROOT, 'target/debug/ocdeck');
-const PORT = 4798;
-const TOKEN = 'localtoken' + Date.now();
-const CONTEXT = 'kind-ocdeck-dev';
+const PORT = PORTS.local;
 const NS = 'orders-dev';
 // Die App lokal auf anderen Ports als im Pod (8080/8081 sind auf manchem Rechner belegt).
 const APP_PORT = 18380;
@@ -25,54 +19,7 @@ const MGMT_PORT = 18381;
 /** Frist ohne lokale App, nach der ocdeck zurückholt (im Betrieb 10 Minuten). */
 const GONE_SECS = 20;
 
-const results = [];
-function check(name, ok, extra = '') {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra && !ok ? '  (' + String(extra).slice(0, 300) + ')' : ''}`);
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, timeoutMs, stepMs = 300) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    const v = await fn();
-    if (v) return v;
-    if (Date.now() > end) return null;
-    await sleep(stepMs);
-  }
-}
-
-const base = `http://127.0.0.1:${PORT}/api`;
-async function api(method, route, body) {
-  const res = await fetch(base + route, {
-    method,
-    headers: { 'x-ocdeck-token': TOKEN, ...(body ? { 'content-type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  return { status: res.status, body: await res.json().catch(() => null) };
-}
-const get = (route) => api('GET', route);
-
-function httpText(port, route) {
-  return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: route, timeout: 8000 }, (res) => {
-      let body = '';
-      res.on('data', (d) => (body += d));
-      res.on('end', () => resolve({ status: res.statusCode, body: body.trim() }));
-    });
-    req.on('error', () => resolve({ status: 0, body: '' }));
-    req.on('timeout', () => req.destroy());
-  });
-}
-const portOpen = (port) =>
-  new Promise((resolve) => {
-    const s = net.connect({ host: '127.0.0.1', port, timeout: 1500 });
-    s.on('connect', () => (s.destroy(), resolve(true)));
-    s.on('timeout', () => (s.destroy(), resolve(false)));
-    s.on('error', () => resolve(false));
-  });
-
-const oc = (...args) => execFileSync(OC, args, { env: { ...process.env, KUBECONFIG }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const count = (pattern) => Number((spawnSync('pgrep', ['-fc', pattern], { encoding: 'utf8' }).stdout || '0').trim());
+const { api, get } = client(PORT);
 const deploy = (name) => JSON.parse(oc('get', `deploy/${name}`, '-n', NS, '-o', 'json'));
 const mark = (name) => deploy(name).metadata.annotations?.['ocdeck/local-before'];
 const pods = (app) => JSON.parse(oc('get', 'pods', '-n', NS, '-l', `app=${app}`, '-o', 'json')).items.filter((p) => !p.metadata.deletionTimestamp);
@@ -93,68 +40,46 @@ const inCluster = (route) => {
     return null;
   }
 };
-/** So liest IntelliJ eine Env-Datei: Wert in doppelten Anführungszeichen, das letzte schließt ihn ab. */
-function parseEnv(text) {
-  const out = {};
-  for (const line of text.split('\n')) {
-    if (line.trimStart().startsWith('#') || !line.includes('=')) continue;
-    const i = line.indexOf('=');
-    let value = line.slice(i + 1).trim();
-    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) value = value.slice(1, -1);
-    out[line.slice(0, i).trim()] = value;
-  }
-  return out;
-}
-const unxml = (s) => s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 /** Spec ohne die Felder, die der Cluster bei jeder Änderung selbst setzt. */
 const spec = (name) => JSON.stringify(deploy(name).spec.template.spec);
+const ordersForwards = () => ocProcesses(/port-forward --namespace=orders-dev/);
 
-function startServer(configDir) {
-  const child = spawn(BIN, ['--no-open', '--port', String(PORT), '--oc', OC, '--config-dir', configDir], {
-    env: { ...process.env, KUBECONFIG, OCDECK_TOKEN: TOKEN, OCDECK_LOCAL_GONE_SECS: String(GONE_SECS), OCDECK_NOTIFY_CMD: '/bin/true' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  child.log = '';
-  child.stdout.on('data', (d) => (child.log += d));
-  child.stderr.on('data', (d) => (child.log += d));
-  return child;
-}
-async function stopServer(child) {
-  if (!child || child.exitCode !== null) return;
-  child.kill('SIGTERM');
-  await until(() => child.exitCode !== null, 20000, 100);
-  if (child.exitCode === null) child.kill('SIGKILL');
-}
+const ref = { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'checkout-api' };
+/** Das ocdeck des Tests; es wird einmal neu gestartet. */
+let server = null;
 
-(async () => {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ocdeck-local-'));
-  const configDir = path.join(work, 'config');
-  let server = startServer(configDir);
-  let app = null;
-  const ref = { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'checkout-api' };
-  const ports = { 8080: APP_PORT, 8081: MGMT_PORT };
-  const mainJava = path.join(work, 'Main.java');
-  let envFile = '';
-  function startApp() {
-    const values = parseEnv(fs.readFileSync(envFile, 'utf8'));
-    // Wie IntelliJ: die eigene Umgebung plus die Werte der Env-Datei. Der Name zeigt, wer antwortet.
-    const child = spawn('java', [mainJava], { env: { ...process.env, ...values, APP_NAME: 'checkout-lokal' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    child.log = '';
-    child.stdout.on('data', (d) => (child.log += d));
-    child.stderr.on('data', (d) => (child.log += d));
-    return child;
+async function cleanup() {
+  // Was der Test im Cluster umgeleitet hat, auf jeden Fall zurückholen.
+  for (const name of ['checkout-api', 'kitchen-worker']) {
+    try {
+      if (mark(name)) await api('POST', '/local/restore', { context: CONTEXT, namespace: NS, kind: 'deploy', name });
+    } catch {
+      // Ohne Server oder Cluster bleibt nur die Meldung.
+    }
   }
-  async function stopApp() {
-    if (!app || app.exitCode !== null) return;
-    app.kill('SIGKILL');
-    await until(() => app.exitCode !== null, 5000, 50);
-  }
-
+  // Erst ocdeck beenden, dann herunterskalieren: Beim Beenden holt ocdeck zurück, was noch umgeleitet ist,
+  // und setzt kitchen-worker dabei wieder auf einen Pod.
+  await server?.stop();
   try {
+    oc('scale', '-n', NS, '--replicas=0', 'deploy/checkout-api', 'deploy/kitchen-worker');
+  } catch {
+    // Der Cluster ist dann ohnehin nicht erreichbar.
+  }
+}
+
+run(
+  async () => {
+    const work = workDir('local');
+    const configDir = path.join(work, 'config');
+    const startServer = () => startOcdeck({ port: PORT, configDir, env: { OCDECK_LOCAL_GONE_SECS: String(GONE_SECS) } });
+    server = await startServer();
+    const ports = { 8080: APP_PORT, 8081: MGMT_PORT };
+    let app = null;
+    const stopApp = () => app?.stop('SIGKILL');
+
     // Die beiden Übungsdienste laufen nur während der Tests (siehe dev/orders.yaml).
     oc('scale', '-n', NS, '--replicas=1', 'deploy/checkout-api', 'deploy/kitchen-worker');
     for (const d of ['checkout-api', 'kitchen-worker', 'shipping-api', 'orders-api']) oc('rollout', 'status', `deploy/${d}`, '-n', NS, '--timeout=300s');
-    await until(() => get('/session').then((r) => r.status === 200, () => false), 8000, 100);
     const original = spec('checkout-api');
     const user = (await get(`/whoami?context=${CONTEXT}`)).body.user;
 
@@ -226,13 +151,7 @@ async function stopServer(child) {
 
     // --- Ein Maven-Projekt wie in IntelliJ ---
     const project = path.join(work, 'checkout');
-    fs.mkdirSync(path.join(project, 'src/main/java/com/example/checkout'), { recursive: true });
-    fs.writeFileSync(path.join(project, 'pom.xml'), '<project><parent><artifactId>shop</artifactId></parent><artifactId>checkout-api</artifactId></project>');
-    fs.writeFileSync(
-      path.join(project, 'src/main/java/com/example/checkout/CheckoutApplication.java'),
-      'package com.example.checkout;\n\n@SpringBootApplication\npublic class CheckoutApplication {\n  public static void main(String[] args) {}\n}\n',
-    );
-    execFileSync('git', ['init', '-q', project]);
+    createProject(project);
     const found = await get('/local/project?' + new URLSearchParams({ path: project, name: 'checkout-api' }));
     check('Hauptklasse und Maven-Modul gefunden', found.body?.main_class === 'com.example.checkout.CheckoutApplication' && found.body.module === 'checkout-api', JSON.stringify(found.body));
     check('Ein relativer Projektpfad wird abgewiesen', (await get('/local/project?path=projekt&name=x')).status === 400);
@@ -240,9 +159,8 @@ async function stopServer(child) {
     // --- Einrichten: Run-Konfigurationen und Env-Datei ---
     const setup = await api('POST', '/local/setup', { ...ref, project, intercept: false, ports });
     check('Einrichten schreibt zwei Run-Konfigurationen', setup.status === 200 && setup.body.written.length === 2, JSON.stringify(setup.body));
-    envFile = setup.body.env_file;
+    const envFile = setup.body.env_file;
     const appXml = fs.readFileSync(path.join(project, '.run/ocdeck-checkout-api.run.xml'), 'utf8');
-    const prepXml = fs.readFileSync(path.join(project, '.run/ocdeck-checkout-api-vorbereiten.run.xml'), 'utf8');
     check(
       'Die Application-Konfiguration liest die Env-Datei und baut vorher',
       appXml.includes(`<option value="${envFile}" />`) &&
@@ -250,7 +168,8 @@ async function stopServer(child) {
         appXml.includes('<module name="checkout-api" />') &&
         appXml.indexOf('name="Make"') < appXml.indexOf('RunConfigurationTask'),
     );
-    const script = unxml(/name="SCRIPT_TEXT" value="([^"]*)"/.exec(prepXml)?.[1] ?? '');
+    const prepare = prepareStep(project);
+    const { script } = prepare;
     check('Vor dem Start ruft sie ocdeck local auf', script.endsWith(" local 'checkout-api'") && script.includes(`--config-dir '${configDir}'`) && script.includes(`--oc '${OC}'`), script);
     const gitStatus = execFileSync('git', ['-C', project, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' });
     check('Git sieht die Run-Konfigurationen nicht', !gitStatus.includes('.run/') && gitStatus.includes('pom.xml'), gitStatus);
@@ -274,21 +193,20 @@ async function stopServer(child) {
     );
 
     // --- Der Schritt vor dem Start, wie IntelliJ ihn ausführt ---
-    const prepare = () => spawnSync('/bin/sh', ['-c', script], { env: { ...process.env, KUBECONFIG }, encoding: 'utf8', timeout: 120000 });
-    const pre = prepare();
+    const pre = prepare.run();
     check(
       'Vor dem Start: Exit-Code 0, Forwards stehen',
       pre.status === 0 && /shipping-api:80 -> localhost:\d+\s+aktiv/.test(pre.stdout) && /orders-api:8080 -> localhost:\d+\s+aktiv/.test(pre.stdout),
       pre.stdout + pre.stderr,
     );
-    check('Über den Forward antwortet shipping-api', (await httpText(shipping.local_port, '/')).body === 'shipping-api');
+    check('Über den Forward antwortet shipping-api', (await httpGet(shipping.local_port)) === 'shipping-api');
     check('Die Forwards werden nicht für den nächsten Start gemerkt', !JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).running.some(([p]) => p === 'local'));
 
     // --- Die App auf dem Rechner, mit den Werten aus der Env-Datei ---
-    fs.writeFileSync(mainJava, oc('get', 'configmap', 'orders-api-code', '-n', NS, '-o', 'jsonpath={.data.Main\\.java}'));
-    app = startApp();
+    const mainJava = appSource(work);
+    app = startApp(mainJava, envFile);
     check('Die App startet lokal auf dem Port aus der Env-Datei', !!(await until(() => portOpen(APP_PORT), 90000, 500)), app.log.slice(-300));
-    const local = async (route) => (await httpText(APP_PORT, route)).body;
+    const local = (route) => httpGet(APP_PORT, route);
     check(
       'Sie hat die Werte aus ConfigMap, Secret und Pod',
       (await local('/env/PRICE_LABEL')) === 'Preis in EUR' && (await local('/env/DB_PASSWORD')) === 's3cr#t "quoted"' && (await local('/env/POD_NAMESPACE')) === 'orders-dev',
@@ -304,12 +222,12 @@ async function stopServer(child) {
       (await local('/fetch/SHIPPING_URL')) === 'shipping-api' && (await local('/fetch/ORDERS_URL')) === 'orders-api',
       await local('/fetch/SHIPPING_URL'),
     );
-    check('Ihr Actuator liegt auf dem lokalen Management-Port', (await httpText(MGMT_PORT, '/actuator/health')).body.includes('UP'));
+    check('Ihr Actuator liegt auf dem lokalen Management-Port', (await httpGet(MGMT_PORT, '/actuator/health'))?.includes('UP'));
 
     // --- Umleiten: Anfragen aus dem Cluster gehen an die App auf dem Rechner ---
     const before = pods('checkout-api').map((p) => p.metadata.name);
     await api('POST', '/local/setup', { ...ref, project, intercept: true, ports });
-    const pre2 = prepare();
+    const pre2 = prepare.run();
     check('ocdeck local leitet um', pre2.status === 0 && pre2.stdout.includes('Anfragen aus dem Cluster kommen zu dir'), pre2.stdout + pre2.stderr);
     const saved = JSON.parse(mark('checkout-api') || '{}');
     check('Am Deployment steht, wer umgeleitet hat', saved.user === user && saved.ports?.join() === '8080,8081', JSON.stringify(saved));
@@ -333,14 +251,14 @@ async function stopServer(child) {
     check('Die Liste der Workloads nennt die Umleitung', listed?.local?.user === user && listed.local.stopped_only === false, JSON.stringify(listed?.local));
     const debugRefused = await api('POST', '/debug/start', ref);
     check('Debuggen ist während der Umleitung gesperrt', debugRefused.status === 400 && /läuft gerade auf einem Rechner/.test(debugRefused.body.error.message));
-    const pre3 = prepare();
+    const pre3 = prepare.run();
     check('Ein zweiter Start ändert am Cluster nichts', pre3.status === 0 && pods('checkout-api').map((p) => p.metadata.name).join() === relay?.metadata.name);
 
     // Die App neu starten, wie mit Stop und Run in IntelliJ.
     await stopApp();
     check('Ohne App ist der Pod nicht bereit', !!(await until(() => pods('checkout-api').every((p) => !ready(p)), 30000, 1000)));
     check('ocdeck sieht, dass die App fehlt', !!(await until(async () => (await runOf())?.redirect?.phase === 'waiting', 15000, 500)));
-    app = startApp();
+    app = startApp(mainJava, envFile);
     check('Ist die App wieder da, kommen die Anfragen wieder an', !!(await until(() => inCluster('/') === 'checkout-lokal', 120000, 2000)));
 
     check('… und ocdeck sieht sie', !!(await until(async () => (await runOf())?.redirect?.phase === 'active', 15000, 500)));
@@ -357,7 +275,7 @@ async function stopServer(child) {
     check('Danach antwortet wieder der Pod im Cluster', !!(await until(() => inCluster('/') === 'checkout-api', 240000, 2000)));
 
     // --- Zurück in den Cluster per Knopf ---
-    app = startApp();
+    app = startApp(mainJava, envFile);
     await until(() => portOpen(APP_PORT), 90000, 500);
     const again = await api('POST', '/local/checkout-api/prepare');
     check('Erneut umleiten', again.status === 200 && !!again.body.redirect, JSON.stringify(again.body).slice(0, 300));
@@ -369,7 +287,7 @@ async function stopServer(child) {
     const failures = [];
     const prober = (async () => {
       while (probing) {
-        const r = spawnSync(OC, ['exec', '-n', NS, 'deploy/shipping-api', '--', 'wget', '-qO-', '-T', '5', 'http://checkout-api:8080/'], { env: { ...process.env, KUBECONFIG }, encoding: 'utf8' });
+        const r = spawnSync(OC, ['exec', '-n', NS, 'deploy/shipping-api', '--', 'wget', '-qO-', '-T', '5', 'http://checkout-api:8080/'], { env: ENV, encoding: 'utf8' });
         const answer = r.status === 0 ? r.stdout.trim() : null;
         calls += 1;
         if (answer !== 'checkout-lokal' && answer !== 'checkout-api') {
@@ -388,17 +306,16 @@ async function stopServer(child) {
     // Höchstens eine Anfrage ohne Antwort: So viel verliert im Übungs-Cluster auch ein gewöhnlicher
     // Rollout des Dienstes ohne ocdeck (gemessen: 1 von gut 70, „Connection refused“ beim Wechsel der Endpunkte).
     check('Der Wechsel zurück geht ohne Lücke (wie ein gewöhnlicher Rollout)', gaps <= 1 && calls > 3, `${gaps} von ${calls} Anfragen ohne Antwort: ${failures.join(' | ')}`);
-    check('Die Forwards zu den Diensten bleiben dabei offen', (await httpText(shipping.local_port, '/')).body === 'shipping-api');
+    check('Die Forwards zu den Diensten bleiben dabei offen', (await httpGet(shipping.local_port)) === 'shipping-api');
     await until(() => pods('checkout-api').length === 1 && ready(pods('checkout-api')[0]), 240000, 2000);
 
     // --- Beim Beenden von ocdeck ---
     await api('POST', '/local/checkout-api/prepare');
     check('Umgeleitet vor dem Beenden', !!mark('checkout-api'));
-    await stopServer(server);
+    await server.stop();
     check('Beim Beenden holt ocdeck den Dienst zurück', !mark('checkout-api') && spec('checkout-api') === original && !hasConfigMap('ocdeck-relay-checkout-api'));
-    check('… und schließt die Forwards', count('[o]c .*port-forward --namespace=orders-dev') === 0);
-    server = startServer(configDir);
-    await until(() => get('/session').then((r) => r.status === 200, () => false), 8000, 100);
+    check('… und schließt die Forwards', ordersForwards() === 0);
+    server = await startServer();
     await until(() => pods('checkout-api').length === 1 && ready(pods('checkout-api')[0]), 240000, 2000);
 
     // --- Ein anderer holt zurück ---
@@ -434,29 +351,7 @@ async function stopServer(child) {
       removed.status === 200 && !fs.existsSync(path.join(project, '.run/ocdeck-checkout-api.run.xml')) && !fs.existsSync(envFile) && !(await get('/local')).body.setups['checkout-api'],
     );
     await api('DELETE', `/local/${ws.body.id}`);
-    check('Danach laufen keine Forwards mehr', !!(await until(() => count('[o]c .*port-forward --namespace=orders-dev') === 0, 10000, 300)));
-  } catch (e) {
-    check('Ablauf ohne Abbruch', false, e.stack.split('\n').slice(0, 3).join(' | '));
-  } finally {
-    await stopApp();
-    // Was der Test im Cluster umgeleitet hat, auf jeden Fall zurückholen.
-    for (const name of ['checkout-api', 'kitchen-worker']) {
-      try {
-        if (mark(name)) await api('POST', '/local/restore', { context: CONTEXT, namespace: NS, kind: 'deploy', name });
-      } catch {
-        // Ohne Server oder Cluster bleibt nur die Meldung.
-      }
-    }
-    await stopServer(server);
-    try {
-      oc('scale', '-n', NS, '--replicas=0', 'deploy/checkout-api', 'deploy/kitchen-worker');
-    } catch {
-      // Der Cluster ist dann ohnehin nicht erreichbar.
-    }
-    fs.rmSync(work, { recursive: true, force: true });
-  }
-  const failed = results.filter((r) => !r.ok);
-  console.log(`\n${results.length - failed.length} von ${results.length} Prüfungen bestanden.`);
-  if (failed.length && server?.log) console.log('--- ocdeck ---\n' + server.log.slice(-2000));
-  process.exit(failed.length ? 1 : 0);
-})();
+    check('Danach laufen keine Forwards mehr', !!(await until(() => ordersForwards() === 0, 10000, 300)));
+  },
+  cleanup,
+);

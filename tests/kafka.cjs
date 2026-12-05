@@ -7,63 +7,19 @@
 // Aufruf:  node tests/kafka.cjs   (nach dev/cluster-up.sh und einem Build; braucht java, openssl,
 //          keytool; mit docker zusätzlich Java 11 und 17)
 
-const { spawn, spawnSync, execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const harness = require('./harness.cjs');
+const { CONTEXT, ENV, OC, PORTS, ROOT, client, oc, parseEnv, run, startOcdeck, workDir } = harness;
 
-const ROOT = path.resolve(__dirname, '..');
-const OC = path.join(ROOT, '.dev/bin/oc');
-const KUBECONFIG = path.join(ROOT, '.dev/kubeconfig');
-const BIN = process.env.OCDECK_BIN || path.join(ROOT, 'target/debug/ocdeck');
-const PORT = 4797;
-const TOKEN = 'kafkatoken' + Date.now();
-const CONTEXT = 'kind-ocdeck-dev';
+const PORT = PORTS.kafka;
 const NS = 'orders-dev';
 const CHECK = path.join(ROOT, 'tests/kafka/KafkaCheck.java');
 
-const results = [];
-/** Vorsilbe für die Prüfungen des zweiten Durchgangs. */
-let prefix = '';
-function check(name, ok, extra = '') {
-  name = prefix + name;
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra && !ok ? '  (' + String(extra).slice(0, 600) + ')' : ''}`);
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, timeoutMs, stepMs = 300) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    const v = await fn();
-    if (v) return v;
-    if (Date.now() > end) return null;
-    await sleep(stepMs);
-  }
-}
-async function api(method, route, body) {
-  const res = await fetch(`http://127.0.0.1:${PORT}/api${route}`, {
-    method,
-    headers: { 'x-ocdeck-token': TOKEN, ...(body ? { 'content-type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  return { status: res.status, body: await res.json().catch(() => null) };
-}
-const oc = (...args) => execFileSync(OC, args, { env: { ...process.env, KUBECONFIG }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const ocBytes = (...args) => execFileSync(OC, args, { env: { ...process.env, KUBECONFIG }, maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
-const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
-
-/** So liest IntelliJ eine Env-Datei (siehe tests/local.cjs). */
-function parseEnv(text) {
-  const out = {};
-  for (const line of text.split('\n')) {
-    if (line.trimStart().startsWith('#') || !line.includes('=')) continue;
-    const i = line.indexOf('=');
-    let value = line.slice(i + 1).trim();
-    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) value = value.slice(1, -1);
-    out[line.slice(0, i).trim()] = value;
-  }
-  return out;
-}
+const { api } = client(PORT);
+const ocBytes = (...args) => execFileSync(OC, args, { env: ENV, maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
+const tool = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
 
 /** Zertifikate erzeugen und als Secrets anlegen, falls es sie noch nicht gibt. Im Repo liegt kein Schlüssel. */
 function ensureSecrets(work) {
@@ -71,11 +27,13 @@ function ensureSecrets(work) {
     oc('get', 'secret', 'kafka-client-tls', '-n', NS);
     oc('get', 'secret', 'kafka-broker-tls', '-n', NS);
     return;
-  } catch {}
+  } catch {
+    // Noch nicht angelegt.
+  }
   const d = path.join(work, 'certs');
   fs.mkdirSync(d);
   const P = 'changeit';
-  const ssl = (...a) => run('openssl', a, { cwd: d });
+  const ssl = (...a) => tool('openssl', a, { cwd: d });
   ssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.crt', '-days', '365', '-subj', '/CN=ocdeck-test-ca');
   const names = ['kafka-0.kafka-brokers.orders-dev.svc', 'kafka-0.kafka-brokers.orders-dev.svc.cluster.local', 'kafka-bootstrap', 'kafka-bootstrap.orders-dev', 'kafka-bootstrap.orders-dev.svc', 'kafka-bootstrap.orders-dev.svc.cluster.local'];
   fs.writeFileSync(path.join(d, 'broker.ext'), `subjectAltName=${names.map((n) => 'DNS:' + n).join(',')}\nextendedKeyUsage=serverAuth,clientAuth\n`);
@@ -85,7 +43,7 @@ function ensureSecrets(work) {
     ssl('x509', '-req', '-in', `${who}.csr`, '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-out', `${who}.crt`, '-days', '365', '-extfile', `${who}.ext`);
     ssl('pkcs12', '-export', '-in', `${who}.crt`, '-inkey', `${who}.key`, '-certfile', 'ca.crt', '-name', who, '-out', `${who}-keystore.p12`, '-passout', `pass:${P}`);
   }
-  run('keytool', ['-importcert', '-noprompt', '-alias', 'ca', '-file', 'ca.crt', '-keystore', 'truststore.p12', '-storetype', 'PKCS12', '-storepass', P], { cwd: d });
+  tool('keytool', ['-importcert', '-noprompt', '-alias', 'ca', '-file', 'ca.crt', '-keystore', 'truststore.p12', '-storetype', 'PKCS12', '-storepass', P], { cwd: d });
   const f = (n) => path.join(d, n);
   oc('create', 'secret', 'generic', 'kafka-broker-tls', '-n', NS, `--from-file=keystore.p12=${f('broker-keystore.p12')}`, `--from-file=truststore.p12=${f('truststore.p12')}`);
   oc('create', 'secret', 'generic', 'kafka-client-tls', '-n', NS, `--from-file=keystore.p12=${f('client-keystore.p12')}`, `--from-file=truststore.p12=${f('truststore.p12')}`, `--from-literal=password=${P}`);
@@ -93,7 +51,7 @@ function ensureSecrets(work) {
 
 /** Der Kafka-Client wie die lokale App: eigene Umgebung plus Env-Datei (wie IntelliJ). */
 function kafkaCheck(env, libs, javaArgs = []) {
-  const r = spawnSync('java', [...javaArgs, '-cp', `${libs}/*`, CHECK], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 120000 });
+  const r = spawnSync('java', [...javaArgs, '-cp', `${libs}/*`, CHECK], { env: { ...ENV, ...env }, encoding: 'utf8', timeout: 120000 });
   return { out: (r.stdout || '').trim(), err: r.stderr || '', status: r.status };
 }
 
@@ -107,25 +65,17 @@ function kafkaCheckIn(image, env, libs, mounts) {
   return { out: (r.stdout || '').trim(), err: r.stderr || '', status: r.status };
 }
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ocdeck-kafka-'));
+const work = workDir('kafka');
 const libs = path.join(work, 'libs');
 fs.mkdirSync(libs);
 const ref = { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'billing-worker' };
-/** Das ocdeck des laufenden Durchgangs. */
-let current = null;
 
 /** Ein Durchgang mit eigenem ocdeck: Vorschau, Einrichten, Vorbereiten, die App, Beenden. */
 async function scenario(shared, otherJava) {
+  // Die Prüfungen des zweiten Durchgangs tragen eine Vorsilbe: So zeigt ein Fehlschlag, in welchem er war.
+  const check = (name, ok, detail) => harness.check((shared ? '[eine Adresse] ' : '') + name, ok, detail);
   const configDir = path.join(work, shared ? 'config-shared' : 'config');
-  const server = spawn(BIN, ['--no-open', '--port', String(PORT), '--oc', OC, '--config-dir', configDir], {
-    env: { ...process.env, KUBECONFIG, OCDECK_TOKEN: TOKEN, OCDECK_NOTIFY_CMD: '/bin/true', ...(shared ? { OCDECK_SHARED_LOOPBACK: '1' } : {}) },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  current = server;
-  server.log = '';
-  server.stdout.on('data', (d) => (server.log += d));
-  server.stderr.on('data', (d) => (server.log += d));
-  await until(() => api('GET', '/session').then((r) => r.status === 200, () => false), 8000, 100);
+  const server = await startOcdeck({ port: PORT, configDir, env: shared ? { OCDECK_SHARED_LOOPBACK: '1' } : {} });
 
   // --- Vorschau ---
   const pv = await api('POST', '/local/preview', { ...ref, ports: {} });
@@ -195,12 +145,20 @@ async function scenario(shared, otherJava) {
   const after = kafkaCheck(env, libs);
   check('Danach nimmt ocdeck für Kafka nichts mehr an', !after.out.startsWith('OK'), after.out);
   await api('DELETE', '/local/billing-worker');
-  server.kill('SIGTERM');
-  await until(() => server.exitCode !== null, 20000, 100);
+  await server.stop();
 }
 
-(async () => {
+// Kafka braucht Speicher; zwischen den Läufen ruht es.
+function cleanup() {
   try {
+    oc('scale', 'sts/kafka', '-n', NS, '--replicas=0');
+  } catch {
+    // Der Cluster ist dann ohnehin nicht erreichbar.
+  }
+}
+
+run(
+  async () => {
     // --- Kafka mit mTLS im Cluster (siehe dev/kafka.yaml) ---
     ensureSecrets(work);
     oc('apply', '-f', path.join(ROOT, 'dev/kafka.yaml'));
@@ -210,32 +168,15 @@ async function scenario(shared, otherJava) {
     // Der Kafka-Client für die App auf dem Rechner kommt aus dem Image des Brokers.
     const jars = oc('exec', 'kafka-0', '-n', NS, '--', 'ls', '/opt/kafka/libs').split('\n').filter((j) => /^(kafka-clients|slf4j-api)-.*\.jar$/.test(j));
     for (const j of jars) fs.writeFileSync(path.join(libs, j), ocBytes('exec', 'kafka-0', '-n', NS, '--', 'cat', `/opt/kafka/libs/${j}`));
-    check('Der Kafka-Client liegt bereit', jars.length === 2, jars.join(' '));
+    harness.check('Der Kafka-Client liegt bereit', jars.length === 2, jars.join(' '));
 
     const hasDocker = spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { encoding: 'utf8' }).status === 0;
     // Erst wie unter Linux und Windows (eigene Adresse je Ziel), dann wie unter macOS (alle an
     // 127.0.0.1, das Ziel kommt aus dem TLS-Handshake).
     for (const shared of [false, true]) {
-      prefix = shared ? '[eine Adresse] ' : '';
       console.log(shared ? '\n— eine Adresse für alle, Ziel aus dem TLS-Handshake (wie macOS) —' : '— eigene Adresse je Ziel (wie Linux, Windows) —');
       await scenario(shared, hasDocker && !shared);
     }
-    prefix = '';
-  } catch (e) {
-    check('Ablauf ohne Ausnahme', false, e.stack || String(e));
-    if (current) console.log(current.log.slice(-2000));
-  } finally {
-    if (current && current.exitCode === null) {
-      current.kill('SIGTERM');
-      await until(() => current.exitCode !== null, 20000, 100);
-    }
-    // Kafka braucht Speicher; zwischen den Läufen ruht es.
-    try {
-      oc('scale', 'sts/kafka', '-n', NS, '--replicas=0');
-    } catch {}
-    fs.rmSync(work, { recursive: true, force: true });
-  }
-  const failed = results.filter((r) => !r.ok).length;
-  console.log(`\n${results.length - failed} von ${results.length} Prüfungen bestanden.`);
-  process.exit(failed ? 1 : 0);
-})();
+  },
+  cleanup,
+);

@@ -4,45 +4,23 @@
 // Aufruf:  node tests/e2e.cjs            (nach dev/cluster-up.sh und einem Build)
 // Braucht: playwright-core (Pfad über PLAYWRIGHT_CORE) und einen Chromium (CHROMIUM_BIN).
 
-const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { PORTS, TOKEN, brokenDemo, check, client, httpGet, oc, ocProcesses, run, startOcdeck, until, workDir } = require('./harness.cjs');
+const { appSource, createProject, prepareStep, startApp } = require('./checkout.cjs');
 const { fakeIde } = require('./ide.cjs');
 
-const ROOT = path.resolve(__dirname, '..');
-const OC = path.join(ROOT, '.dev/bin/oc');
-const KUBECONFIG = path.join(ROOT, '.dev/kubeconfig');
-const BIN = process.env.OCDECK_BIN || path.join(ROOT, 'target/debug/ocdeck');
 const SHOTS = process.env.SHOTS || path.join(os.tmpdir(), 'ocdeck-e2e-shots');
-const PORT = 4791;
-const TOKEN = 'e2etoken' + Date.now();
+const PORT = PORTS.e2e;
 const API_PORT = 18081;
 const REDIS_PORT = 16379;
 
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 
-const results = [];
-function check(name, ok, extra = '') {
-  results.push({ name, ok });
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra ? '  (' + extra + ')' : ''}`);
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function httpGet(port) {
-  return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: '/', timeout: 3000 }, (res) => {
-      let body = '';
-      res.on('data', (d) => (body += d));
-      res.on('end', () => resolve(body.trim()));
-    });
-    req.on('error', () => resolve(null));
-    req.on('timeout', () => req.destroy());
-  });
-}
+const { get } = client(PORT);
 
 /** Spricht Redis roh an; beweist, dass auch Nicht-HTTP-Verkehr durch den Forward geht. */
 function redisPing(port) {
@@ -60,65 +38,29 @@ function redisPing(port) {
   });
 }
 
-async function until(fn, timeoutMs, stepMs = 300) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    const v = await fn();
-    if (v) return v;
-    if (Date.now() > end) return null;
-    await sleep(stepMs);
+const portForwards = () => ocProcesses(/port-forward /);
+
+let browser = null;
+const blocker = net.createServer();
+
+/** Räumt auf, was nur dieser Test startet; ocdeck und seinen Ordner übernimmt `run`. */
+async function cleanup() {
+  try {
+    brokenDemo(0);
+  } catch {
+    // Der Cluster ist dann ohnehin nicht erreichbar.
   }
+  blocker.close();
+  await browser?.close();
 }
 
-const oc = (...args) => execFileSync(OC, args, { env: { ...process.env, KUBECONFIG }, encoding: 'utf8' });
-const countProc = (pattern) => {
-  try {
-    return Number(execFileSync('pgrep', ['-fc', pattern], { encoding: 'utf8' }).trim());
-  } catch {
-    return 0;
-  }
-};
-// Laufende `oc port-forward`-Prozesse mit Sitzung und Elternprozess. Ein anderes ocdeck auf diesem
-// Rechner (etwa eine Sandbox) hat eigene Forwards; seine Kinder liegen in seiner eigenen Sitzung.
-const portForwardList = () => {
-  const rows = execFileSync('ps', ['-eo', 'pid=,ppid=,sid=,args='], { encoding: 'utf8' })
-    .split('\n')
-    .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/))
-    .filter(Boolean)
-    .map(([, pid, ppid, sid, args]) => ({ pid, ppid, sid, args }));
-  const argsOf = new Map(rows.map((r) => [r.pid, r.args]));
-  return rows
-    .filter((r) => /^\S*\/oc --context=\S+ port-forward /.test(r.args))
-    .map((r) => ({ ...r, parent: argsOf.get(r.ppid) ?? '' }));
-};
-/** Die kaputten Dienste in orders-dev laufen nur während der Prüfungen (siehe dev/orders.yaml). */
-const brokenDemo = (replicas) => oc('scale', '-n', 'orders-dev', `--replicas=${replicas}`, ...['invoice-service', 'pdf-renderer', 'search-indexer', 'audit-log', 'report-export'].map((d) => `deploy/${d}`));
-const ownSession = execFileSync('ps', ['-o', 'sid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim();
-const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid === ownSession).length);
-
-(async () => {
+run(async () => {
   fs.mkdirSync(SHOTS, { recursive: true });
-  // Reste eines abgebrochenen Laufs würden die Testports belegen. Nur verwaiste Forwards beenden,
-  // nicht die eines anderen laufenden ocdeck.
-  for (const r of portForwardList()) {
-    if (r.args.includes('port-forward --namespace=payments-') && !/ocdeck/.test(r.parent)) {
-      try {
-        process.kill(Number(r.pid));
-      } catch {
-        // Schon beendet.
-      }
-    }
-  }
-  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocdeck-e2e-'));
-  const server = spawn(BIN, ['--no-open', '--port', String(PORT), '--oc', OC, '--config-dir', configDir], {
-    env: { ...process.env, KUBECONFIG, OCDECK_TOKEN: TOKEN },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let serverLog = '';
-  server.stdout.on('data', (d) => (serverLog += d));
-  server.stderr.on('data', (d) => (serverLog += d));
+  console.log(`Bildschirmfotos: ${SHOTS}`);
+  const configDir = workDir('e2e');
+  const server = await startOcdeck({ port: PORT, configDir });
 
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN });
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN });
   const context = await browser.newContext({ viewport: { width: 1180, height: 760 }, colorScheme: 'dark' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://127.0.0.1:${PORT}` });
   // Alles, was die Oberfläche lädt oder anspricht, muss vom lokalen ocdeck kommen.
@@ -136,7 +78,6 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
   page.on('console', (m) => m.type() === 'error' && pageErrors.push(m.text()));
   const shot = (name) => page.screenshot({ path: path.join(SHOTS, name + '.png'), animations: 'disabled' });
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
-  const blocker = net.createServer();
 
   const row = (target) => page.locator(`[data-forward="${target}"]`);
   const stateOf = (target) => row(target).locator('[data-state]').getAttribute('data-state');
@@ -151,8 +92,6 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
   const openCluster = () => page.locator('.side').getByRole('button', { name: 'Cluster', exact: true }).click();
 
   try {
-    await until(() => serverLog.includes('ocdeck läuft'), 5000);
-
     // --- Schutz der Schnittstelle ---
     const noToken = await fetch(`http://127.0.0.1:${PORT}/api/profiles`);
     check('API ohne Token wird abgewiesen', noToken.status === 401);
@@ -237,7 +176,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     check('HTTP über den Forward erreicht den Pod', body === 'payment-api in payments-dev', String(body));
     const pong = await redisPing(REDIS_PORT);
     check('TCP über den Forward erreicht Redis', pong === '+PONG', String(pong));
-    const ran = await fetch(`http://127.0.0.1:${PORT}/api/commands`, { headers: { 'x-ocdeck-token': TOKEN } }).then((r) => r.json());
+    const ran = (await get('/commands')).body;
     const forwardCmd = ran.commands.find((c) => c.command.includes('port-forward --namespace=payments-dev pod/payment-api-'));
     check('Der Verlauf zeigt den oc-Aufruf des Forwards', !!forwardCmd && forwardCmd.command.endsWith(`${API_PORT}:8080`), forwardCmd?.command);
     check('Die Befehlszeile unten zeigt den jüngsten Befehl', (await page.locator('.strip code').innerText()).startsWith('oc --context='));
@@ -288,7 +227,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     await button('Stoppen').click();
     await waitState('svc/payment-api', 'stopped', 10000);
     check('Nach dem Stoppen ist der Port zu', (await httpGet(API_PORT)) === null);
-    check('Nach dem Stoppen läuft kein port-forward mehr', portForwardProcesses() === '0', portForwardProcesses());
+    check('Nach dem Stoppen läuft kein port-forward mehr', portForwards() === 0, portForwards());
 
     // --- Belegter lokaler Port ---
     await new Promise((r) => blocker.listen(API_PORT, '127.0.0.1', r));
@@ -472,7 +411,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     check('Terminal im Pod führt Befehle aus', !!(await until(async () => /ok-23/.test(await page.locator('.xterm-rows').innerText()), 10000)));
     await shot('13-terminal');
     await button('Terminal schließen').click();
-    check('Terminal schließt sauber', (await page.locator('.termwin').count()) === 0 && !!(await until(() => countProc('[o]c .*exec --stdin --tty') === 0, 5000)));
+    check('Terminal schließt sauber', (await page.locator('.termwin').count()) === 0 && !!(await until(() => ocProcesses(/exec --stdin --tty/) === 0, 5000)));
     await button('Details schließen').click();
 
     // --- Dateien im Container ---
@@ -691,10 +630,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     // --- Lokal starten wie im Cluster, mit Umleiten ---
     const checkoutMark = () => JSON.parse(oc('get', 'deploy/checkout-api', '-n', 'orders-dev', '-o', 'json')).metadata.annotations?.['ocdeck/local-before'];
     const localProject = path.join(configDir, 'checkout-project');
-    fs.mkdirSync(path.join(localProject, 'src/main/java/com/example/checkout'), { recursive: true });
-    fs.writeFileSync(path.join(localProject, 'pom.xml'), '<project><artifactId>checkout-api</artifactId></project>');
-    fs.writeFileSync(path.join(localProject, 'src/main/java/com/example/checkout/CheckoutApplication.java'), 'package com.example.checkout;\n@SpringBootApplication\npublic class CheckoutApplication {}\n');
-    execFileSync('git', ['init', '-q', localProject]);
+    createProject(localProject);
     // Der Übungsdienst läuft nur während der Tests (siehe dev/orders.yaml).
     oc('scale', '-n', 'orders-dev', '--replicas=1', 'deploy/checkout-api');
     oc('rollout', 'status', 'deploy/checkout-api', '-n', 'orders-dev', '--timeout=300s');
@@ -754,21 +690,12 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     await shot('28-lokal-eingerichtet');
     await localwin.getByRole('button', { name: 'Fertig' }).click();
     // Der Schritt vor dem Start, wie IntelliJ ihn ausführt.
-    const prepXml = fs.readFileSync(path.join(localProject, '.run/ocdeck-checkout-api-vorbereiten.run.xml'), 'utf8');
-    const prepScript = (/name="SCRIPT_TEXT" value="([^"]*)"/.exec(prepXml)?.[1] ?? '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
-    const prepared = spawnSync('/bin/sh', ['-c', prepScript], { env: { ...process.env, KUBECONFIG }, encoding: 'utf8', timeout: 120000 });
+    const prepared = prepareStep(localProject).run();
     check('Vor dem Start: ocdeck local klappt', prepared.status === 0, prepared.stderr);
     const localBar = page.locator('[data-local="checkout-api"]');
     check('Unter dem Dienst: Warte auf die App', !!(await until(async () => /Warte auf deine App|Weiterleiter startet/.test(await localBar.innerText().catch(() => '')), 30000, 500)));
-    const localEnv = {};
     const envPath = /<option value="([^"]*\.env)" \/>/.exec(fs.readFileSync(path.join(localProject, '.run/ocdeck-checkout-api.run.xml'), 'utf8'))?.[1];
-    for (const line of fs.readFileSync(envPath, 'utf8').split('\n')) {
-      const m = /^([^#=][^=]*)="(.*)"$/.exec(line);
-      if (m) localEnv[m[1]] = m[2];
-    }
-    const mainJava = path.join(configDir, 'Main.java');
-    fs.writeFileSync(mainJava, oc('get', 'configmap', 'orders-api-code', '-n', 'orders-dev', '-o', 'jsonpath={.data.Main\\.java}'));
-    const localApp = spawn('java', [mainJava], { env: { ...process.env, ...localEnv, APP_NAME: 'checkout-lokal' }, stdio: 'ignore' });
+    const localApp = startApp(appSource(configDir), envPath);
     try {
       const routed = await until(async () => /Umgeleitet\s+→ localhost:18480, :18481/.test(await localBar.innerText().catch(() => '')), 240000, 1500);
       check('Läuft die App, gehen die Anfragen aus dem Cluster an sie', !!routed, await localBar.innerText().catch(() => ''));
@@ -787,7 +714,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
       await localBar.getByRole('button', { name: 'Beenden' }).click();
       check('Beenden nimmt die Zeile weg', !!(await until(async () => (await localBar.count()) === 0, 15000, 300)));
     } finally {
-      localApp.kill('SIGKILL');
+      await localApp.stop('SIGKILL');
       oc('scale', '-n', 'orders-dev', '--replicas=0', 'deploy/checkout-api');
     }
     await button('payments-dev').click();
@@ -873,7 +800,7 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     await page.locator('.toast', { hasText: 'Profil zum Teilen kopiert' }).waitFor({ timeout: 3000 });
     const line = await clipboard();
     const sharedData = decodeLine(line);
-    const kindServer = (await fetch(`http://127.0.0.1:${PORT}/api/contexts`, { headers: { 'x-ocdeck-token': TOKEN } }).then((r) => r.json())).contexts.find((c) => c.name === 'kind-ocdeck-dev')?.server;
+    const kindServer = (await get('/contexts')).body.contexts.find((c) => c.name === 'kind-ocdeck-dev')?.server;
     check('Teilen kopiert eine einzige Zeile', /^ocdeck-profil:[A-Za-z0-9_-]+$/.test(line), line.slice(0, 40));
     check(
       'Geteilt werden Cluster-Adresse, Namespace und Forwards',
@@ -927,9 +854,8 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
 
     // --- Neustart des Programms: Profile bleiben, Forwards nicht ---
     // SIGHUP: so endet ocdeck, wenn das Terminalfenster geschlossen wird.
-    server.kill('SIGHUP');
-    await until(() => server.exitCode !== null, 5000);
-    check('Beenden räumt alle port-forward-Prozesse weg', portForwardProcesses() === '0', portForwardProcesses());
+    await server.stop('SIGHUP');
+    check('Beenden räumt alle port-forward-Prozesse weg', portForwards() === 0, portForwards());
     check('Profile überleben das Beenden', JSON.parse(fs.readFileSync(path.join(configDir, 'profiles.json'), 'utf8')).profiles[0].name === 'SIT payments');
     await page.getByText('ocdeck antwortet nicht mehr').waitFor({ timeout: 10000 });
     check('Oberfläche meldet, wenn ocdeck nicht mehr läuft', true);
@@ -938,26 +864,8 @@ const portForwardProcesses = () => String(portForwardList().filter((r) => r.sid 
     const unexpected = pageErrors.filter((e) => !/Failed to load resource|ERR_CONNECTION_REFUSED|net::ERR/.test(e));
     check('Keine Fehler in der Browser-Konsole', unexpected.length === 0, unexpected.slice(0, 3).join(' | '));
   } catch (e) {
-    check('Ablauf ohne Abbruch', false, e.message.split('\n')[0]);
+    // Das Bildschirmfoto zeigt, wo die Oberfläche beim Abbruch stand.
     await shot('99-abbruch').catch(() => {});
-  } finally {
-    try {
-      brokenDemo(0);
-    } catch {
-      // Der Cluster ist dann ohnehin nicht erreichbar.
-    }
-    blocker.close();
-    await browser.close();
-    // Erst höflich beenden, damit ocdeck seine port-forward-Prozesse mitnimmt.
-    if (server.exitCode === null) {
-      server.kill('SIGTERM');
-      await until(() => server.exitCode !== null, 4000);
-    }
-    if (server.exitCode === null) server.kill('SIGKILL');
-    fs.rmSync(configDir, { recursive: true, force: true });
+    throw e;
   }
-  const failed = results.filter((r) => !r.ok);
-  console.log(`\n${results.length - failed.length} von ${results.length} Prüfungen bestanden. Bildschirmfotos: ${SHOTS}`);
-  if (failed.length) console.log('Serverausgabe:\n' + serverLog);
-  process.exit(failed.length ? 1 : 0);
-})();
+}, cleanup);
