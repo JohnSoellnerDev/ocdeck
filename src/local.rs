@@ -268,7 +268,50 @@ pub fn plan(
     let paths = Paths { mounts: &mounts, local_of: &local_of, available: &available };
     let mut referenced: BTreeSet<String> = BTreeSet::new();
 
-    // Optionen der JVM und Spring-Argumente aus Variablen, Befehl und Argumenten.
+    let words = option_words(inputs, &vars, &in_pod);
+    jvm_options(&words, &mut vars, &paths, &mut referenced, &mut plan.skipped);
+    // Variablen, deren Pfade hier schon umgeschrieben sind.
+    let mut done = vec!["JAVA_TOOL_OPTIONS"];
+    if spring_json(&words, &mut vars, &paths, &mut referenced, &mut plan.skipped) {
+        done.push("SPRING_APPLICATION_JSON");
+    }
+    var_paths(&mut vars, &done, &paths, &mut referenced, &mut plan.skipped);
+    service_addresses(inputs, &mut vars, &mut plan, local_port);
+    file_paths(&mut plan.files, &paths, &mut referenced, &mut plan.notes);
+    spring_locations(&paths, &referenced, &plan.files, &mut vars, &mut plan.notes);
+    app_ports(ports, &mut vars);
+
+    // Mehrzeilige Werte kann die Env-Datei nicht tragen.
+    vars.retain(|v| {
+        let single = !v.value.contains(['\n', '\r']);
+        if !single {
+            skip(&mut plan.skipped, v.name.clone(), "mehrzeilig, passt nicht in die Env-Datei");
+        }
+        single
+    });
+    if !plan.hosts.is_empty() {
+        kafka_agent(files_dir, &mut vars);
+    }
+
+    // Angepasste Werte: der Wert im Pod daneben. Steht am Ende derselbe Wert da wie im Pod, ist
+    // nichts angepasst, auch wenn ein Schritt den Wert neu geschrieben hat.
+    for v in vars.iter_mut() {
+        match in_pod.get(&v.name) {
+            Some(before) if *before != v.value => {
+                v.changed = true;
+                v.pod_value = Some(before.clone());
+            }
+            Some(_) => v.changed = false,
+            None => {}
+        }
+    }
+    vars.sort_by(|a, b| a.name.cmp(&b.name));
+    plan.vars = vars;
+    plan
+}
+
+/// Optionen der JVM und Spring-Argumente aus Variablen, Befehl und Argumenten, Wort für Wort.
+fn option_words(inputs: &Inputs, vars: &[Var], in_pod: &HashMap<String, String>) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for name in OPTION_VARS {
         if let Some(v) = vars.iter().find(|v| v.name == *name) {
@@ -277,7 +320,7 @@ pub fn plan(
     }
     for part in list(inputs.container, "/command").chain(list(inputs.container, "/args")) {
         if let Some(s) = part.as_str() {
-            let s = expand(s, &in_pod);
+            let s = expand(s, in_pod);
             // `sh -c "java … --a=b"`: Ein Argument mit Leerzeichen ist ein Skript.
             if s.contains(char::is_whitespace) {
                 words.extend(split_words(&s));
@@ -286,38 +329,40 @@ pub fn plan(
             }
         }
     }
-    let system: Vec<String> = words.iter().filter(|w| w.starts_with("-D") && w.len() > 2).cloned().collect();
-    let spring: Vec<(String, String)> = words.iter().filter_map(|w| spring_arg(w)).collect();
+    words
+}
 
-    // Optionen der JVM aus dem Pod: Ihre -D-Optionen landen in JAVA_TOOL_OPTIONS (siehe unten).
+/// Optionen der JVM aus dem Pod: Ihre `-D`-Optionen landen in `JAVA_TOOL_OPTIONS`, mit den Pfaden
+/// auf dem Rechner. Die Variablen, aus denen sie kamen, und alles andere, was nur im Pod gilt,
+/// fallen weg.
+fn jvm_options(words: &[String], vars: &mut Vec<Var>, paths: &Paths, referenced: &mut BTreeSet<String>, skipped: &mut Vec<Skipped>) {
+    let is_system = |w: &String| w.starts_with("-D") && w.len() > 2;
     let mut options_from: Vec<(String, bool)> = Vec::new();
     for name in MACHINE_VARS {
         if let Some(pos) = vars.iter().position(|v| v.name == *name) {
             let v = vars.remove(pos);
             if OPTION_VARS.contains(name) {
-                options_from.push((v.name, split_words(&v.value).iter().any(|w| w.starts_with("-D") && w.len() > 2)));
+                options_from.push((v.name, split_words(&v.value).iter().any(is_system)));
             } else {
-                skip(&mut plan.skipped, v.name, "gilt nur im Pod");
+                skip(skipped, v.name, "gilt nur im Pod");
             }
         }
     }
-    // Variablen, deren Pfade hier schon umgeschrieben sind.
-    let mut done: BTreeSet<&str> = BTreeSet::new();
     let mut quoted: Vec<String> = Vec::new();
-    for w in &system {
+    for w in words.iter().filter(|w| is_system(w)) {
         let key = w[2..].split('=').next().unwrap_or_default();
         if POD_ONLY_PROPS.contains(&key) {
-            skip(&mut plan.skipped, format!("-D{key}"), "gilt nur im Pod");
+            skip(skipped, format!("-D{key}"), "gilt nur im Pod");
             continue;
         }
-        let (w, missing) = paths.rewrite(w, &mut referenced);
+        let (w, missing) = paths.rewrite(w, referenced);
         if let Some(path) = missing.first() {
-            skip(&mut plan.skipped, format!("-D{key}"), missing_file(path));
+            skip(skipped, format!("-D{key}"), missing_file(path));
             continue;
         }
         match quote_word(&w) {
             Some(q) => quoted.push(q),
-            None => skip(&mut plan.skipped, format!("-D{key}"), "einfache und doppelte Anführungszeichen zugleich"),
+            None => skip(skipped, format!("-D{key}"), "einfache und doppelte Anführungszeichen zugleich"),
         }
     }
     if !quoted.is_empty() {
@@ -330,54 +375,62 @@ pub fn plan(
             continue;
         }
         let reason = if with_d && !quoted.is_empty() { "die -D-Optionen stehen in JAVA_TOOL_OPTIONS, der Rest gilt nur im Pod" } else { "JVM-Optionen gelten nur im Pod" };
-        skip(&mut plan.skipped, name, reason);
+        skip(skipped, name, reason);
     }
-    done.insert("JAVA_TOOL_OPTIONS");
-    // Spring-Properties aus `SPRING_APPLICATION_JSON` und den Argumenten, Wert für Wert.
+}
+
+/// Spring-Properties aus `SPRING_APPLICATION_JSON` und den Argumenten, Wert für Wert mit den
+/// Pfaden auf dem Rechner. Liefert, ob die Variable damit fertig ist.
+fn spring_json(words: &[String], vars: &mut Vec<Var>, paths: &Paths, referenced: &mut BTreeSet<String>, skipped: &mut Vec<Skipped>) -> bool {
+    let spring: Vec<(String, String)> = words.iter().filter_map(|w| spring_arg(w)).collect();
     let existing = vars.iter().find(|v| v.name == "SPRING_APPLICATION_JSON").map(|v| v.value.clone());
     let parsed = existing.as_deref().map(serde_json::from_str::<Map<String, Value>>);
-    if !spring.is_empty() || matches!(parsed, Some(Ok(_))) {
-        let mut json = Map::new();
-        let entries = match parsed {
-            Some(Ok(map)) => map.into_iter().collect::<Vec<_>>(),
-            _ => Vec::new(),
-        };
-        let args = spring.iter().map(|(k, v)| (k.clone(), Value::String(v.clone())));
-        for (k, v) in entries.into_iter().chain(args) {
-            match v {
-                Value::String(text) => {
-                    let (text, missing) = paths.rewrite(&text, &mut referenced);
-                    match missing.first() {
-                        Some(path) => {
-                            json.remove(&k);
-                            skip(&mut plan.skipped, k, missing_file(path));
-                        }
-                        None => {
-                            json.insert(k, Value::String(text));
-                        }
+    if spring.is_empty() && !matches!(parsed, Some(Ok(_))) {
+        return false;
+    }
+    let mut json = Map::new();
+    let entries = match parsed {
+        Some(Ok(map)) => map.into_iter().collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let args = spring.into_iter().map(|(k, v)| (k, Value::String(v)));
+    for (k, v) in entries.into_iter().chain(args) {
+        match v {
+            Value::String(text) => {
+                let (text, missing) = paths.rewrite(&text, referenced);
+                match missing.first() {
+                    Some(path) => {
+                        json.remove(&k);
+                        skip(skipped, k, missing_file(path));
+                    }
+                    None => {
+                        json.insert(k, Value::String(text));
                     }
                 }
-                other => {
-                    json.insert(k, other);
-                }
+            }
+            other => {
+                json.insert(k, other);
             }
         }
-        // Nur neu schreiben, wenn sich der Inhalt ändert: Leerzeichen oder die Reihenfolge der Schlüssel
-        // im Pod sind keine Anpassung.
-        let json = Value::Object(json);
-        let same = existing.as_deref().and_then(|e| serde_json::from_str::<Value>(e).ok()).is_some_and(|e| e == json);
-        if !same {
-            set_var(&mut vars, "SPRING_APPLICATION_JSON", json.to_string(), "Programm-Argumente des Pods");
-        }
-        done.insert("SPRING_APPLICATION_JSON");
     }
-    // Pfade in den übrigen Variablen. Zeigt eine auf eine Datei, die ocdeck nicht hat (etwa aus einem
-    // Secret, das der Nutzer nicht lesen darf), fällt sie weg: Dann gilt die Konfiguration der App.
+    // Nur neu schreiben, wenn sich der Inhalt ändert: Leerzeichen oder die Reihenfolge der Schlüssel
+    // im Pod sind keine Anpassung.
+    let json = Value::Object(json);
+    let same = existing.as_deref().and_then(|e| serde_json::from_str::<Value>(e).ok()).is_some_and(|e| e == json);
+    if !same {
+        set_var(vars, "SPRING_APPLICATION_JSON", json.to_string(), "Programm-Argumente des Pods");
+    }
+    true
+}
+
+/// Pfade in den Variablen außer `done`. Zeigt eine auf eine Datei, die ocdeck nicht hat (etwa aus
+/// einem Secret, das der Nutzer nicht lesen darf), fällt sie weg: Dann gilt die Konfiguration der App.
+fn var_paths(vars: &mut Vec<Var>, done: &[&str], paths: &Paths, referenced: &mut BTreeSet<String>, skipped: &mut Vec<Skipped>) {
     let mut dropped: Vec<String> = Vec::new();
-    for v in vars.iter_mut().filter(|v| !done.contains(v.name.as_str())) {
-        let (out, missing) = paths.rewrite(&v.value, &mut referenced);
+    for v in vars.iter_mut().filter(|v| !done.contains(&v.name.as_str())) {
+        let (out, missing) = paths.rewrite(&v.value, referenced);
         if let Some(path) = missing.first() {
-            skip(&mut plan.skipped, v.name.clone(), missing_file(path));
+            skip(skipped, v.name.clone(), missing_file(path));
             dropped.push(v.name.clone());
         } else if out != v.value {
             v.value = out;
@@ -385,13 +438,16 @@ pub fn plan(
         }
     }
     vars.retain(|v| !dropped.contains(&v.name));
+}
 
-    // Adressen anderer Dienste: auf localhost mit Forward. Kafka behält seine Namen (siehe unten).
+/// Adressen anderer Dienste in Variablen und Dateien: auf localhost mit Forward. Kafka behält
+/// seine Namen und bekommt dafür Routen (siehe `kafka_routes`).
+fn service_addresses(inputs: &Inputs, vars: &mut [Var], plan: &mut Plan, local_port: &mut dyn FnMut(&str, &str, u16) -> u16) {
     let mut links: BTreeSet<Link> = BTreeSet::new();
     let mut unknown: BTreeSet<(String, String)> = BTreeSet::new();
     let mut kafka: Vec<KafkaUse> = Vec::new();
     let index = ServiceIndex { namespace: inputs.namespace, services: inputs.services };
-    let snapshot = vars.clone();
+    let snapshot = vars.to_vec();
     for v in vars.iter_mut() {
         if let Some(rewritten) = host_var(v, &snapshot, &index, local_port, &mut links, &mut plan.notes) {
             v.value = rewritten;
@@ -422,21 +478,25 @@ pub fn plan(
         }
     }
     plan.hosts = kafka_routes(kafka, inputs, local_port, &mut links, &mut plan.wants_pods);
+    plan.links = links.into_iter().collect();
+    plan.unknown_services = unknown;
+}
 
-    // Pfade in den Dateien selbst. In einer Spring-Konfiguration wird eine Zeile, deren Datei es auf
-    // dem Rechner nicht gibt, auskommentiert: Sonst überdeckte sie den Wert aus den Ressourcen der App.
-    for f in plan.files.iter_mut() {
+/// Pfade in den Dateien selbst. In einer Spring-Konfiguration wird eine Zeile, deren Datei es auf
+/// dem Rechner nicht gibt, auskommentiert: Sonst überdeckte sie den Wert aus den Ressourcen der App.
+fn file_paths(files: &mut [LocalFile], paths: &Paths, referenced: &mut BTreeSet<String>, notes: &mut Vec<Note>) {
+    for f in files.iter_mut() {
         if let Some(text) = rewritable(&f.pod_path, &f.content) {
-            let (mut out, missing) = paths.rewrite(&text, &mut referenced);
+            let (mut out, missing) = paths.rewrite(&text, referenced);
             if !missing.is_empty() {
                 if matches!(extension(&f.pod_path), "properties" | "yml" | "yaml") {
                     out = comment_out(&out, &missing);
                     for path in &missing {
-                        note(&mut plan.notes, f.pod_path.clone(), format!("Zeile mit {path} auskommentiert, die Datei fehlt auf dem Rechner"));
+                        note(notes, f.pod_path.clone(), format!("Zeile mit {path} auskommentiert, die Datei fehlt auf dem Rechner"));
                     }
                 } else {
                     for path in &missing {
-                        note(&mut plan.notes, f.pod_path.clone(), format!("verweist auf {path}, das auf dem Rechner fehlt"));
+                        note(notes, f.pod_path.clone(), format!("verweist auf {path}, das auf dem Rechner fehlt"));
                     }
                 }
             }
@@ -445,19 +505,22 @@ pub fn plan(
             }
         }
     }
+}
 
-    // Eingebundene application.yml/.properties, auf die nichts verweist: Spring soll sie laden.
+/// Eingebundene application.yml/.properties, auf die nichts verweist: Spring soll sie laden.
+fn spring_locations(paths: &Paths, referenced: &BTreeSet<String>, files: &[LocalFile], vars: &mut Vec<Var>, notes: &mut Vec<Note>) {
     let mut locations: Vec<String> = Vec::new();
-    for (mount, is_dir) in &mounts {
+    for (mount, is_dir) in paths.mounts {
         if referenced.contains(mount) {
             continue;
         }
-        let configs = plan.files.iter().filter(|f| f.pod_path.starts_with(mount.as_str()) && is_spring_config(&f.pod_path)).count();
+        let configs = files.iter().filter(|f| f.pod_path.starts_with(mount.as_str()) && is_spring_config(&f.pod_path)).count();
         if configs == 0 {
             continue;
         }
-        locations.push(if *is_dir { format!("optional:file:{}/", local_of(mount)) } else { format!("optional:file:{}", local_of(mount)) });
-        note(&mut plan.notes, "SPRING_CONFIG_ADDITIONAL_LOCATION", format!("lädt die Spring-Konfiguration aus {mount}"));
+        let local = (paths.local_of)(mount);
+        locations.push(if *is_dir { format!("optional:file:{local}/") } else { format!("optional:file:{local}") });
+        note(notes, "SPRING_CONFIG_ADDITIONAL_LOCATION", format!("lädt die Spring-Konfiguration aus {mount}"));
     }
     if !locations.is_empty() {
         let mut value = vars.iter().find(|v| v.name == "SPRING_CONFIG_ADDITIONAL_LOCATION").map(|v| v.value.clone()).unwrap_or_default();
@@ -467,10 +530,12 @@ pub fn plan(
             }
             value.push_str(&l);
         }
-        set_var(&mut vars, "SPRING_CONFIG_ADDITIONAL_LOCATION", value, "Dateien aus dem Pod");
+        set_var(vars, "SPRING_CONFIG_ADDITIONAL_LOCATION", value, "Dateien aus dem Pod");
     }
+}
 
-    // Ports der App, die lokal anders liegen.
+/// Ports der App, die lokal anders liegen.
+fn app_ports(ports: &BTreeMap<u16, u16>, vars: &mut Vec<Var>) {
     for (&pod, &here) in ports.iter().filter(|(p, l)| p != l) {
         let mut hit = false;
         for v in vars.iter_mut().filter(|v| v.name.ends_with("PORT") && v.value.trim() == pod.to_string()) {
@@ -482,48 +547,22 @@ pub fn plan(
             vars.push(Var { name: "SERVER_PORT".into(), value: here.to_string(), source: "Port auf dem Rechner".into(), secret: false, changed: true, pod_value: None });
         }
     }
+}
 
-    // Mehrzeilige Werte kann die Env-Datei nicht tragen.
-    vars.retain(|v| {
-        let single = !v.value.contains(['\n', '\r']);
-        if !single {
-            skip(&mut plan.skipped, v.name.clone(), "mehrzeilig, passt nicht in die Env-Datei");
-        }
-        single
-    });
-    // Die Namen von Kafka löst der Agent von ocdeck auf (siehe `hosts.rs`); er liegt neben den Dateien.
-    if !plan.hosts.is_empty() {
-        let (jar, hosts) = agent_paths(files_dir);
-        let word = quote_word(&format!("-javaagent:{jar}={hosts}")).unwrap_or_else(|| format!("-javaagent:{jar}={hosts}"));
-        match vars.iter_mut().find(|v| v.name == "JAVA_TOOL_OPTIONS") {
-            Some(v) => {
-                if !v.value.is_empty() {
-                    v.value.push(' ');
-                }
-                v.value.push_str(&word);
-                v.changed = true;
+/// Die Namen von Kafka löst der Agent von ocdeck auf (siehe `hosts.rs`); er liegt neben den Dateien.
+fn kafka_agent(files_dir: &str, vars: &mut Vec<Var>) {
+    let (jar, hosts) = agent_paths(files_dir);
+    let word = quote_word(&format!("-javaagent:{jar}={hosts}")).unwrap_or_else(|| format!("-javaagent:{jar}={hosts}"));
+    match vars.iter_mut().find(|v| v.name == "JAVA_TOOL_OPTIONS") {
+        Some(v) => {
+            if !v.value.is_empty() {
+                v.value.push(' ');
             }
-            None => vars.push(Var { name: "JAVA_TOOL_OPTIONS".into(), value: word, source: "ocdeck".into(), secret: false, changed: true, pod_value: None }),
+            v.value.push_str(&word);
+            v.changed = true;
         }
+        None => vars.push(Var { name: "JAVA_TOOL_OPTIONS".into(), value: word, source: "ocdeck".into(), secret: false, changed: true, pod_value: None }),
     }
-
-    // Angepasste Werte: der Wert im Pod daneben. Steht am Ende derselbe Wert da wie im Pod, ist
-    // nichts angepasst, auch wenn ein Schritt den Wert neu geschrieben hat.
-    for v in vars.iter_mut() {
-        match in_pod.get(&v.name) {
-            Some(before) if *before != v.value => {
-                v.changed = true;
-                v.pod_value = Some(before.clone());
-            }
-            Some(_) => v.changed = false,
-            None => {}
-        }
-    }
-    vars.sort_by(|a, b| a.name.cmp(&b.name));
-    plan.vars = vars;
-    plan.links = links.into_iter().collect();
-    plan.unknown_services = unknown;
-    plan
 }
 
 fn set_var(vars: &mut Vec<Var>, name: &str, value: String, source: &str) {
