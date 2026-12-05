@@ -965,7 +965,7 @@ async fn download_file(State(app): State<AppState>, Query(q): Query<TicketQuery>
     let Some(download) = app.downloads.redeem(&q.ticket) else {
         return (StatusCode::GONE, "Der Download-Link ist abgelaufen. Bitte in ocdeck neu herunterladen.").into_response();
     };
-    match files::download(app.oc.clone(), &download).await {
+    match files::download(&app.oc, &download).await {
         Ok(stream) => {
             let kind = if download.dir { "application/x-tar" } else { "application/octet-stream" };
             let disposition = files::content_disposition(&download.file_name());

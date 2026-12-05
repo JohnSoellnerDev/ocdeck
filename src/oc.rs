@@ -9,13 +9,16 @@ use std::{
     process::{ExitStatus, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Serialize;
-use tokio::{process::Command, sync::broadcast};
+use tokio::{
+    process::{Child, Command},
+    sync::broadcast,
+};
 
 use crate::events::Event;
 
@@ -139,16 +142,73 @@ fn shell_quote(arg: &str) -> String {
     }
 }
 
+/// Das Befehlsprotokoll. Ein eigener Teil von `Oc`, damit ein laufender Eintrag es aus jeder
+/// Aufgabe heraus erreicht.
+struct Log {
+    records: Mutex<VecDeque<CommandRecord>>,
+    events: broadcast::Sender<Event>,
+}
+
+impl Log {
+    fn finish(&self, id: u64, exit_code: Option<i32>, duration: Duration, error: Option<String>) {
+        let mut log = self.records.lock().unwrap();
+        let Some(pos) = log.iter().position(|r| r.id == id) else { return };
+        // Lief derselbe Befehl gleichzeitig mehrfach, gäbe es sonst mehrere fertige Einträge dafür:
+        // Die älteren gehen in diesem auf.
+        let command = log[pos].command.clone();
+        let mut absorbed = 0;
+        log.retain(|r| {
+            let twin = r.id != id && r.command == command && r.duration_ms.is_some();
+            if twin {
+                absorbed += r.runs;
+            }
+            !twin
+        });
+        let Some(rec) = log.iter_mut().find(|r| r.id == id) else { return };
+        rec.exit_code = exit_code;
+        rec.duration_ms = Some(duration.as_millis() as u64);
+        rec.error = error;
+        rec.runs += absorbed;
+        let rec = rec.clone();
+        drop(log);
+        let _ = self.events.send(Event::Command(rec));
+    }
+}
+
+/// Ein laufender Befehl im Protokoll. `finish` trägt sein Ende ein. Fällt der Eintrag vorher weg,
+/// etwa weil seine Aufgabe abgebrochen wurde, gilt der Befehl als beendet, ohne Exit-Code und
+/// ohne Fehler: Sonst stünde er für immer als laufend da.
+pub struct LogEntry {
+    log: Arc<Log>,
+    id: u64,
+    started: Instant,
+    open: bool,
+}
+
+impl LogEntry {
+    /// Trägt das Ende ein. Ein zweiter Aufruf ändert nichts mehr.
+    pub fn finish(&mut self, exit_code: Option<i32>, error: Option<String>) {
+        if std::mem::take(&mut self.open) {
+            self.log.finish(self.id, exit_code, self.started.elapsed(), error);
+        }
+    }
+}
+
+impl Drop for LogEntry {
+    fn drop(&mut self) {
+        self.finish(None, None);
+    }
+}
+
 pub struct Oc {
     bin: String,
-    log: Mutex<VecDeque<CommandRecord>>,
+    log: Arc<Log>,
     next_id: AtomicU64,
-    events: broadcast::Sender<Event>,
 }
 
 impl Oc {
     pub fn new(bin: String, events: broadcast::Sender<Event>) -> Self {
-        Self { bin, log: Mutex::new(VecDeque::new()), next_id: AtomicU64::new(1), events }
+        Self { bin, log: Arc::new(Log { records: Mutex::new(VecDeque::new()), events }), next_id: AtomicU64::new(1) }
     }
 
     pub fn bin(&self) -> &str {
@@ -174,7 +234,7 @@ impl Oc {
         s
     }
 
-    pub fn command(&self, full_args: &[String]) -> Command {
+    fn command(&self, full_args: &[String]) -> Command {
         let mut cmd = Command::new(&self.bin);
         cmd.args(full_args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // Mit Konsole teilen die `oc`-Prozesse sie und enden mit ihr, wenn das Fenster geschlossen wird.
@@ -186,12 +246,12 @@ impl Oc {
         cmd
     }
 
-    /// Trägt einen Befehl ins Protokoll ein und gibt seine Nummer zurück.
+    /// Trägt einen Befehl als laufend ins Protokoll ein.
     /// Ein Befehl, der so schon einmal gelaufen und fertig ist, bekommt keinen zweiten Eintrag:
     /// Sein Eintrag wandert nach vorn und zählt mit.
-    pub fn log_start(&self, full_args: &[String]) -> u64 {
+    pub fn log_start(&self, full_args: &[String]) -> LogEntry {
         let command = self.display(full_args);
-        let mut log = self.log.lock().unwrap();
+        let mut log = self.log.records.lock().unwrap();
         let rec = match log.iter().rposition(|r| r.command == command && r.duration_ms.is_some()) {
             Some(pos) => {
                 let mut rec = log.remove(pos).expect("Position stammt aus dieser Liste");
@@ -218,37 +278,29 @@ impl Oc {
         }
         log.push_back(rec.clone());
         drop(log);
-        let _ = self.events.send(Event::Command(rec));
-        id
+        let _ = self.log.events.send(Event::Command(rec));
+        LogEntry { log: self.log.clone(), id, started: Instant::now(), open: true }
     }
 
-    pub fn log_finish(&self, id: u64, exit_code: Option<i32>, duration: Duration, error: Option<String>) {
-        let mut log = self.log.lock().unwrap();
-        let Some(pos) = log.iter().position(|r| r.id == id) else { return };
-        // Lief derselbe Befehl gleichzeitig mehrfach, gäbe es sonst mehrere fertige Einträge dafür:
-        // Die älteren gehen in diesem auf.
-        let command = log[pos].command.clone();
-        let mut absorbed = 0;
-        log.retain(|r| {
-            let twin = r.id != id && r.command == command && r.duration_ms.is_some();
-            if twin {
-                absorbed += r.runs;
+    /// Startet `oc` und trägt den Befehl ins Protokoll ein. `prepare` passt den Aufruf vorher an,
+    /// etwa um die Eingabe zu öffnen.
+    pub fn start(&self, full_args: &[String], prepare: impl FnOnce(&mut Command)) -> Result<(Child, LogEntry), OcError> {
+        let mut entry = self.log_start(full_args);
+        let mut cmd = self.command(full_args);
+        prepare(&mut cmd);
+        match cmd.spawn() {
+            Ok(child) => Ok((child, entry)),
+            Err(e) => {
+                let message = format!("`{}` ließ sich nicht starten: {e}", self.bin);
+                entry.finish(None, Some(message.clone()));
+                Err(OcError { kind: OcErrorKind::NotInstalled, message })
             }
-            !twin
-        });
-        let Some(rec) = log.iter_mut().find(|r| r.id == id) else { return };
-        rec.exit_code = exit_code;
-        rec.duration_ms = Some(duration.as_millis() as u64);
-        rec.error = error;
-        rec.runs += absorbed;
-        let rec = rec.clone();
-        drop(log);
-        let _ = self.events.send(Event::Command(rec));
+        }
     }
 
     /// Neueste Befehle zuerst.
     pub fn history(&self) -> Vec<CommandRecord> {
-        self.log.lock().unwrap().iter().rev().cloned().collect()
+        self.log.records.lock().unwrap().iter().rev().cloned().collect()
     }
 
     /// Führt einen kurzen Befehl aus und liefert seine Standardausgabe.
@@ -271,39 +323,34 @@ impl Oc {
         args: &[&str],
         explain: impl FnOnce(&str, ExitStatus) -> OcError,
     ) -> Result<Vec<u8>, OcError> {
-        let full = Self::full_args(context, args);
-        let id = self.log_start(&full);
-        let started = Instant::now();
-        let child = match self.command(&full).spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let message = format!("`{}` ließ sich nicht starten: {e}", self.bin);
-                self.log_finish(id, None, started.elapsed(), Some(message.clone()));
-                return Err(OcError { kind: OcErrorKind::NotInstalled, message });
-            }
-        };
+        let (child, mut entry) = self.start(&Self::full_args(context, args), |_| {})?;
         let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
             Ok(Ok(o)) => o,
             Ok(Err(e)) => {
                 let message = format!("Fehler beim Warten auf oc: {e}");
-                self.log_finish(id, None, started.elapsed(), Some(message.clone()));
+                entry.finish(None, Some(message.clone()));
                 return Err(OcError::other(message));
             }
             Err(_) => {
                 let message = format!("Keine Antwort nach {} Sekunden", limit.as_secs());
-                self.log_finish(id, None, started.elapsed(), Some(message.clone()));
+                entry.finish(None, Some(message.clone()));
                 return Err(OcError { kind: OcErrorKind::Unreachable, message });
             }
         };
         if output.status.success() {
-            self.log_finish(id, output.status.code(), started.elapsed(), None);
+            entry.finish(output.status.code(), None);
             Ok(output.stdout)
         } else {
             let error = explain(&String::from_utf8_lossy(&output.stderr), output.status);
-            self.log_finish(id, output.status.code(), started.elapsed(), Some(error.message.clone()));
+            entry.finish(output.status.code(), Some(error.message.clone()));
             Err(error)
         }
     }
+}
+
+/// Für `Oc::start`: öffnet die Eingabe des Befehls zum Schreiben.
+pub fn with_stdin(cmd: &mut Command) {
+    cmd.stdin(Stdio::piped());
 }
 
 /// Die übliche Deutung einer Fehlerausgabe von `oc`.
@@ -368,16 +415,32 @@ mod tests {
         let (tx, _) = broadcast::channel(16);
         let oc = Oc::new("oc".into(), tx);
         let pods = Oc::full_args(None, &["get", "pods"]);
-        let first = oc.log_start(&pods);
+        let mut first = oc.log_start(&pods);
         // Solange der Befehl läuft, ist ein zweiter Start ein eigener Eintrag.
-        assert_ne!(oc.log_start(&pods), first);
-        oc.log_finish(first, Some(0), Duration::from_millis(5), None);
-        let other = oc.log_start(&Oc::full_args(None, &["get", "services"]));
-        oc.log_finish(other, Some(0), Duration::from_millis(5), None);
-        assert_eq!(oc.log_start(&pods), first);
+        let second = oc.log_start(&pods);
+        assert_ne!(second.id, first.id);
+        first.finish(Some(0), None);
+        oc.log_start(&Oc::full_args(None, &["get", "services"])).finish(Some(0), None);
+        let again = oc.log_start(&pods);
+        assert_eq!(again.id, first.id);
         let history = oc.history();
         assert_eq!(history.len(), 3);
-        assert_eq!((history[0].id, history[0].runs, history[0].duration_ms), (first, 2, None));
+        assert_eq!((history[0].id, history[0].runs, history[0].duration_ms), (first.id, 2, None));
+    }
+
+    #[test]
+    fn a_command_whose_task_was_dropped_counts_as_ended() {
+        let (tx, _) = broadcast::channel(16);
+        let oc = Oc::new("oc".into(), tx);
+        drop(oc.log_start(&Oc::full_args(None, &["get", "pod", "x", "--watch"])));
+        let history = oc.history();
+        assert!(history[0].duration_ms.is_some() && history[0].exit_code.is_none() && history[0].error.is_none());
+        // Ein eingetragenes Ende bleibt stehen, wenn der Eintrag danach wegfällt.
+        let mut failed = oc.log_start(&Oc::full_args(None, &["get", "services"]));
+        failed.finish(Some(1), Some("verboten".into()));
+        drop(failed);
+        let history = oc.history();
+        assert_eq!((history[0].exit_code, history[0].error.as_deref()), (Some(1), Some("verboten")));
     }
 
     #[test]
@@ -385,16 +448,16 @@ mod tests {
         let (tx, _) = broadcast::channel(16);
         let oc = Oc::new("oc".into(), tx);
         let pods = Oc::full_args(None, &["get", "pods"]);
-        let (a, b) = (oc.log_start(&pods), oc.log_start(&pods));
-        oc.log_finish(a, Some(0), Duration::from_millis(5), None);
-        oc.log_finish(b, Some(0), Duration::from_millis(7), None);
+        let (mut a, mut b) = (oc.log_start(&pods), oc.log_start(&pods));
+        a.finish(Some(0), None);
+        b.finish(Some(0), None);
         let history = oc.history();
         assert_eq!(history.len(), 1);
-        assert_eq!((history[0].id, history[0].runs), (b, 2));
+        assert_eq!((history[0].id, history[0].runs), (b.id, 2));
         // Ein noch laufender Zwilling bleibt unberührt.
-        let (c, d) = (oc.log_start(&pods), oc.log_start(&pods));
-        assert_eq!(c, b);
-        oc.log_finish(d, Some(0), Duration::from_millis(5), None);
+        let (c, mut d) = (oc.log_start(&pods), oc.log_start(&pods));
+        assert_eq!(c.id, b.id);
+        d.finish(Some(0), None);
         assert_eq!(oc.history().len(), 2);
     }
 

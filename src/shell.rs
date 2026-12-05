@@ -7,7 +7,7 @@
 //! ist es ConPTY über `portable-pty`; dort blockieren Lesen, Schreiben und Warten, deshalb laufen
 //! sie in eigenen Threads. Nach außen sehen beide gleich aus.
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
@@ -45,13 +45,12 @@ pub fn exec_args(context: &str, namespace: &str, pod: &str, container: Option<&s
 }
 
 pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, args: Vec<String>) {
-    let log_id = oc.log_start(&args);
-    let started = Instant::now();
+    let mut entry = oc.log_start(&args);
     let (mut reader, mut writer, mut child) = match pty::open(oc.bin(), &args) {
         Ok(v) => v,
         Err(e) => {
             let message = format!("Das Terminal ließ sich nicht öffnen: {e}");
-            oc.log_finish(log_id, None, started.elapsed(), Some(message.clone()));
+            entry.finish(None, Some(message.clone()));
             let _ = socket.send(Message::Text(message.into())).await;
             return;
         }
@@ -84,7 +83,7 @@ pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, args: Vec<String>) {
         }
     }
     child.kill().await;
-    oc.log_finish(log_id, None, started.elapsed(), None);
+    entry.finish(None, None);
     let _ = to_browser.send(Message::Close(None)).await;
 }
 
