@@ -692,9 +692,7 @@ async fn local_restore(State(app): State<AppState>, Json(q): Json<Scope>) -> Api
     let mine = app.local.list().into_iter().find(|r| r.context == context && r.namespace == namespace && r.target == target && r.redirect.is_some());
     match mine {
         Some(run) => localrun::back(&app, &run.id).await.map_err(local_error)?,
-        None => {
-            takeover::restore(&app.oc, context, namespace, &target, None).await?;
-        }
+        None => localrun::restore_workload(&app, context, namespace, &target, None).await?,
     }
     let _ = app.events.send(Event::Local);
     Ok(Json(json!({"ok": true})))

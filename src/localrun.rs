@@ -161,12 +161,17 @@ impl Runs {
     }
 }
 
+/// `orders-api` aus `deployment/orders-api`.
+fn workload_name(target: &str) -> &str {
+    target.rsplit('/').next().unwrap_or(target)
+}
+
 /// Eine Kennung für einen neuen lokalen Start: der Name des Workloads, bei Bedarf mit Namespace.
 pub fn new_id(setups: &BTreeMap<String, LocalSetup>, context: &str, namespace: &str, target: &str) -> String {
     if let Some((id, _)) = setups.iter().find(|(_, s)| s.context == context && s.namespace == namespace && s.target == target) {
         return id.clone();
     }
-    let name = target.rsplit('/').next().unwrap_or(target);
+    let name = workload_name(target);
     let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>();
     let base = clean(name);
     let mut candidates = vec![base.clone(), format!("{base}-{}", clean(namespace))];
@@ -492,7 +497,9 @@ async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: 
             }
             app.forwards.stop_forward(FORWARD_PROFILE, &redirect.forward_id).await;
             app.forwards.forget_forward(FORWARD_PROFILE, &redirect.forward_id);
-            let _ = takeover::restore(&app.oc, context, namespace, target, Some((&old.user, old.since))).await;
+            if let Err(e) = restore_own(app, context, namespace, target, &redirect).await {
+                alert(app, format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", workload_name(target)));
+            }
             Err("Der lokale Start wurde inzwischen beendet.".into())
         }
     }
@@ -546,7 +553,7 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
             let _ = app.events.send(Event::Local);
         }
         let (context, namespace, target) = (run.context.as_str(), run.namespace.as_str(), run.target.as_str());
-        let name = target.rsplit('/').next().unwrap_or(target);
+        let name = workload_name(target);
 
         // Auf dem Weg zurück: Tunnel zu, sobald kein Pod mit Weiterleiter mehr läuft.
         if let Some(since) = redirect.returning_ms {
@@ -625,13 +632,21 @@ fn alert(app: &App, text: String) {
     }
 }
 
+/// Holt einen Workload zurück in den Cluster (siehe `takeover::restore`) und meldet, was danach
+/// noch fehlt.
+pub async fn restore_workload(app: &App, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<(), OcError> {
+    if let Some(problem) = takeover::restore(&app.oc, context, namespace, target, expected).await? {
+        alert(app, problem);
+    }
+    Ok(())
+}
+
 /// Holt den Workload aus der eigenen Umleitung zurück in den Cluster.
-async fn restore_workload(app: &App, run: &Run, r: &Redirect) -> Result<(), String> {
-    match takeover::restore(&app.oc, &run.context, &run.namespace, &run.target, Some((&r.user, r.since_ms))).await {
-        Ok(_) => Ok(()),
+async fn restore_own(app: &App, context: &str, namespace: &str, target: &str, r: &Redirect) -> Result<(), String> {
+    match restore_workload(app, context, namespace, target, Some((&r.user, r.since_ms))).await {
         // Den Workload gibt es nicht mehr: nichts zurückzuholen.
         Err(e) if e.kind == OcErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.message),
+        other => other.map_err(|e| e.message),
     }
 }
 
@@ -642,7 +657,7 @@ async fn finish(app: &Arc<App>, id: &str, restore: bool, notice: String) -> Resu
     let Some(run) = app.local.get(id) else { return Ok(()) };
     let Some(r) = run.redirect.clone() else { return Ok(()) };
     if restore {
-        restore_workload(app, &run, &r).await?;
+        restore_own(app, &run.context, &run.namespace, &run.target, &r).await?;
     }
     detach(app, id, true).await;
     alert(app, notice);
@@ -683,7 +698,7 @@ pub async fn back(app: &Arc<App>, id: &str) -> Result<(), String> {
     if r.returning_ms.is_some() {
         return Ok(());
     }
-    restore_workload(app, &run, &r).await?;
+    restore_own(app, &run.context, &run.namespace, &run.target, &r).await?;
     let watched = {
         let mut open = app.local.open.lock().unwrap();
         open.get_mut(id).is_some_and(|entry| {
