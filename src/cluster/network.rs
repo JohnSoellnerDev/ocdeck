@@ -81,10 +81,10 @@ struct ServiceHit<'a> {
 /// Über welche Routes und Ingresses `port` eines Pods von außerhalb des Clusters erreichbar ist,
 /// etwa `Route orders-api`. Die Listen sind die JSON-Antworten von `oc get … -o json`.
 fn outside_paths(pod: &Value, port: u16, services: &Value, routes: &Value, ingresses: &Value) -> Vec<String> {
-    let labels = kube::labels(pod, "/metadata/labels");
+    let labels = kube::text_pairs(pod, "/metadata/labels");
     let mut hits: Vec<ServiceHit> = Vec::new();
     for svc in items(services) {
-        let selector = kube::labels(svc, "/spec/selector");
+        let selector = kube::text_pairs(svc, "/spec/selector");
         if selector.is_empty() || !selector.iter().all(|pair| labels.contains(pair)) {
             continue;
         }

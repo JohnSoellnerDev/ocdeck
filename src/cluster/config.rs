@@ -40,13 +40,7 @@ fn parse_configmaps(v: &Value) -> Vec<ConfigMapInfo> {
             if name == "kube-root-ca.crt" || name == "openshift-service-ca.crt" {
                 return None;
             }
-            let mut data: BTreeMap<String, String> = c
-                .get("data")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
-                .collect();
+            let mut data: BTreeMap<String, String> = kube::text_pairs(c, "/data").into_iter().collect();
             for key in c.get("binaryData").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k) {
                 data.insert(key.clone(), "(binär)".into());
             }

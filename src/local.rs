@@ -708,7 +708,7 @@ fn quantity(s: &str) -> Option<f64> {
 
 /// Einträge einer ConfigMap als Text; binäre Einträge (`binaryData`) zählen als Variablen nicht.
 fn configmap_entries(cm: &Value) -> Vec<(String, String)> {
-    cm.get("data").and_then(Value::as_object).into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()
+    kube::text_pairs(cm, "/data")
 }
 
 /// Einträge eines Secrets; `None`, wenn der Wert kein Text ist.

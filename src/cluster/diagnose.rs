@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::pods::EventInfo;
-use crate::kube::{self, condition, i64_at, is_true, list, str_at, Container, PortRef};
+use crate::kube::{self, condition, i64_at, list, str_at, Container, PortRef};
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Diagnosis {
@@ -131,22 +131,24 @@ fn unschedulable(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
     Some(Diagnosis::new(cause))
 }
 
-/// "Der Container „app“" bzw. "Der Init-Container „migrate“".
-fn subject(c: &Container) -> String {
-    if c.init {
-        format!("Der Init-Container „{}“", c.name)
-    } else {
-        format!("Der Container „{}“", c.name)
+impl<'a> Container<'a> {
+    /// "Der Container „app“" bzw. "Der Init-Container „migrate“".
+    fn subject(&self) -> String {
+        if self.init {
+            format!("Der Init-Container „{}“", self.name)
+        } else {
+            format!("Der Container „{}“", self.name)
+        }
     }
-}
 
-fn image_of<'a>(c: &Container<'a>) -> &'a str {
-    str_at(c.spec, "/image").or_else(|| c.status.and_then(|s| str_at(s, "/image"))).unwrap_or_default()
-}
+    fn image(&self) -> &'a str {
+        str_at(self.spec, "/image").or_else(|| self.status.and_then(|s| str_at(s, "/image"))).unwrap_or_default()
+    }
 
-/// Ein Init-Container, der neben der App weiterläuft (`restartPolicy: Always`).
-fn is_sidecar(c: &Container) -> bool {
-    c.init && str_at(c.spec, "/restartPolicy") == Some("Always")
+    /// Ein Init-Container, der neben der App weiterläuft (`restartPolicy: Always`).
+    fn is_sidecar(&self) -> bool {
+        self.init && str_at(self.spec, "/restartPolicy") == Some("Always")
+    }
 }
 
 /// Init-Container der Reihe nach, dann die übrigen; der erste mit einem Problem zählt.
@@ -160,26 +162,26 @@ fn container(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
         let message = str_at(waiting, "/message").unwrap_or_default();
         return match str_at(waiting, "/reason").unwrap_or_default() {
             "ErrImagePull" | "ImagePullBackOff" => Some(image(c, message, events)),
-            "InvalidImageName" => Some(Diagnosis::new(format!("Der Image-Name „{}“ ist ungültig.", image_of(c)))),
+            "InvalidImageName" => Some(Diagnosis::new(format!("Der Image-Name „{}“ ist ungültig.", c.image()))),
             "CreateContainerConfigError" => Some(config(c, message)),
             "CreateContainerError" | "RunContainerError" => Some(start_error(c, message)),
-            "CrashLoopBackOff" => Some(crash(c, events)),
+            "CrashLoopBackOff" => Some(crash(c, status, events)),
             // ContainerCreating, PodInitializing: Das klärt `creating` oder es dauert einfach.
             _ => None,
         };
     }
     if let Some(t) = status.pointer("/state/terminated") {
         let failed = i64_at(t, "/exitCode").is_some_and(|code| code != 0);
-        return failed.then(|| crash(c, events));
+        return failed.then(|| crash(c, status, events));
     }
-    if c.init && !is_sidecar(c) && c.running() {
+    if c.init && !c.is_sidecar() && c.running() {
         return Some(Diagnosis::new(format!("Der Pod wartet auf den Init-Container „{}“.", c.name)).logs(c.name, false));
     }
     None
 }
 
 fn image(c: &Container, waiting: &str, events: &[EventInfo]) -> Diagnosis {
-    let image = image_of(c);
+    let image = c.image();
     // Bei ImagePullBackOff sagt der Zustand nur "Back-off pulling image"; den Grund nennt das Ereignis davor.
     let message = events
         .iter()
@@ -221,27 +223,26 @@ fn config(c: &Container, message: &str) -> Diagnosis {
     if message.contains("runAsNonRoot") {
         return Diagnosis::new("Das Image läuft als root, der Pod verlangt aber runAsNonRoot.");
     }
-    Diagnosis::new(format!("{} lässt sich nicht einrichten.", subject(c))).detail(message)
+    Diagnosis::new(format!("{} lässt sich nicht einrichten.", c.subject())).detail(message)
 }
 
 fn start_error(c: &Container, message: &str) -> Diagnosis {
     let lower = message.to_lowercase();
     if has_any(&lower, &["executable file not found", "no such file or directory"]) {
-        Diagnosis::new(format!("{} findet seinen Startbefehl nicht.", subject(c))).detail(message)
+        Diagnosis::new(format!("{} findet seinen Startbefehl nicht.", c.subject())).detail(message)
     } else {
-        Diagnosis::new(format!("{} lässt sich nicht starten.", subject(c))).detail(message)
+        Diagnosis::new(format!("{} lässt sich nicht starten.", c.subject())).detail(message)
     }
 }
 
 /// Der Container endet und wird neu gestartet.
-fn crash(c: &Container, events: &[EventInfo]) -> Diagnosis {
-    let state = |pointer: &str| c.status.and_then(|s| s.pointer(pointer));
+fn crash(c: &Container, status: &Value, events: &[EventInfo]) -> Diagnosis {
     // Wartet er auf den Neustart, steht das Ende im vorherigen Lauf; ist er gerade beendet, im aktuellen.
-    let (ended, previous) = match state("/state/terminated") {
+    let (ended, previous) = match status.pointer("/state/terminated") {
         Some(t) => (Some(t), false),
-        None => (state("/lastState/terminated"), true),
+        None => (status.pointer("/lastState/terminated"), true),
     };
-    let subject = subject(c);
+    let subject = c.subject();
     let Some(t) = ended else {
         return Diagnosis::new(format!("{subject} startet immer wieder neu.")).logs(c.name, previous);
     };
@@ -315,7 +316,7 @@ fn creating(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
 
 /// Der Container läuft, ist aber nicht bereit.
 fn not_ready(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
-    let c = kube::containers(pod).find(|c| !c.init && c.running() && !c.status.is_some_and(|s| is_true(s, "/ready")))?;
+    let c = kube::containers(pod).find(|c| !c.init && c.running() && !c.ready())?;
     let e = events.iter().find(|e| e.reason == "Unhealthy" && e.message.starts_with("Readiness probe failed"))?;
     let target = c.spec.get("readinessProbe").and_then(probe_target).map(|t| format!(" ({t})")).unwrap_or_default();
     Some(

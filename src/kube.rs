@@ -1,8 +1,6 @@
 //! Kubernetes-Objekte holen (`oc get … -o json`) und in ihrem JSON lesen.
 //!
-//! Das ist die unterste Schicht für alles, was ocdeck im Cluster liest, und braucht selbst nur `oc`.
-//! Debuggen, Umleiten und Actuator stehen darauf, und `cluster` baut aus allem zusammen die Listen
-//! der Oberfläche.
+//! Das ist die unterste Schicht für alles, was ocdeck im Cluster liest; sie braucht selbst nur `oc`.
 
 use std::fmt;
 
@@ -36,7 +34,11 @@ pub async fn pods_of(oc: &Oc, context: &str, namespace: &str, object: &Value) ->
 
 /// Die bereiten Pods eines Workloads, der jüngste zuerst.
 pub async fn ready_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, Error> {
-    Ok(newest_first(pods_of(oc, context, namespace, workload).await?, is_ready))
+    // Ohne diesen Grund hieße es nur, gerade sei kein Pod bereit.
+    if selector(workload).is_empty() {
+        return Err(Error::other("Der Workload wählt keine Pods aus."));
+    }
+    Ok(candidates(pods_of(oc, context, namespace, workload).await?, is_ready))
 }
 
 /// Der Text unter `pointer`.
@@ -81,8 +83,9 @@ pub fn named<'a>(v: &'a Value, pointer: &str, name: &str) -> Option<&'a Value> {
     list(v, pointer).find(|e| str_at(e, "/name") == Some(name))
 }
 
-/// Die Zuordnung unter `pointer` (Labels, Selector) als Paare; Werte, die kein Text sind, fehlen.
-pub fn labels(v: &Value, pointer: &str) -> Vec<(String, String)> {
+/// Die Zuordnung unter `pointer` (Labels, Selector, `data` einer ConfigMap) als Paare; Werte, die
+/// kein Text sind, fehlen.
+pub fn text_pairs(v: &Value, pointer: &str) -> Vec<(String, String)> {
     v.pointer(pointer)
         .and_then(Value::as_object)
         .into_iter()
@@ -103,8 +106,8 @@ pub fn condition<'a>(v: &'a Value, kind: &str, status: &str) -> Option<&'a Value
 /// Labels, mit denen ein Workload oder Service seine Pods auswählt: `matchLabels` bei Deployment und
 /// StatefulSet, sonst der Selector selbst (Service, DeploymentConfig).
 pub fn selector(object: &Value) -> Vec<(String, String)> {
-    let matched = labels(object, "/spec/selector/matchLabels");
-    if matched.is_empty() { labels(object, "/spec/selector") } else { matched }
+    let matched = text_pairs(object, "/spec/selector/matchLabels");
+    if matched.is_empty() { text_pairs(object, "/spec/selector") } else { matched }
 }
 
 /// Der erste Container im Pod-Template eines Workloads (`oc get deployment/NAME -o json`). Dort
@@ -130,6 +133,10 @@ impl Container<'_> {
     pub fn running(&self) -> bool {
         self.status.is_some_and(|s| s.pointer("/state/running").is_some())
     }
+
+    pub fn ready(&self) -> bool {
+        self.status.is_some_and(|s| is_true(s, "/ready"))
+    }
 }
 
 /// Die Container eines Pods, die Init-Container zuerst, jeweils in der Reihenfolge der Spezifikation.
@@ -144,7 +151,7 @@ pub fn containers(pod: &Value) -> impl Iterator<Item = Container<'_>> {
         })
 }
 
-/// Die Ports aller Container eines Pods.
+/// Die Ports der Container eines Pods, ohne Init-Container.
 pub fn pod_ports(pod: &Value) -> impl Iterator<Item = &Value> {
     list(pod, "/spec/containers").flat_map(|c| list(c, "/ports"))
 }
@@ -160,7 +167,7 @@ pub fn is_ready(pod: &Value) -> bool {
 }
 
 /// Die Pods, für die `choose` gilt, der jüngste zuerst.
-pub fn newest_first(mut pods: Vec<Value>, choose: fn(&Value) -> bool) -> Vec<Value> {
+pub fn candidates(mut pods: Vec<Value>, choose: fn(&Value) -> bool) -> Vec<Value> {
     pods.retain(choose);
     pods.sort_by(|a, b| str_at(b, "/metadata/creationTimestamp").cmp(&str_at(a, "/metadata/creationTimestamp")));
     pods
@@ -259,7 +266,16 @@ mod tests {
         let mut starting = ready("startet-noch", "2026-11-13T12:10:00Z");
         starting["status"]["conditions"] = json!([{"type": "Ready", "status": "False"}]);
         let pods = vec![ready("alt", "2026-11-13T09:00:00Z"), ready("neu", "2026-11-13T11:00:00Z"), terminating, starting];
-        let names: Vec<String> = newest_first(pods, is_ready).iter().filter_map(|p| text(p, "/metadata/name")).collect();
+        let names: Vec<String> = candidates(pods, is_ready).iter().filter_map(|p| text(p, "/metadata/name")).collect();
         assert_eq!(names, ["neu", "alt"]);
+    }
+
+    /// `oc get pods --selector=` gäbe alle Pods des Namespace zurück, auch die anderer Workloads.
+    #[tokio::test]
+    async fn without_a_selector_there_are_no_pods() {
+        let oc = Oc::new("/gibt/es/nicht/oc".into(), tokio::sync::broadcast::channel(16).0);
+        let workload = json!({"metadata": {"name": "orders-api"}, "spec": {"template": {}}});
+        assert!(pods_of(&oc, "dev", "shop", &workload).await.unwrap().is_empty());
+        assert_eq!(ready_pods(&oc, "dev", "shop", &workload).await.unwrap_err().message, "Der Workload wählt keine Pods aus.");
     }
 }
