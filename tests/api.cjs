@@ -18,6 +18,8 @@ const BIN = process.env.OCDECK_BIN || path.join(ROOT, 'target/debug/ocdeck');
 const PORT = 4797;
 const TOKEN = 'apitoken' + Date.now();
 const CONTEXT = 'kind-ocdeck-dev';
+/** Ein Kontext, dessen Cluster nicht antwortet (siehe `offline` unten). */
+const UNREACHABLE = 'ocdeck-offline';
 const NS = 'payments-dev';
 const ORDERS = 'orders-dev';
 const API_PORT = 18181;
@@ -146,7 +148,18 @@ const allActive = (profile) => async () => {
   fs.writeFileSync(notifyCmd, `#!/bin/sh\nprintf '%s | %s\\n' "$1" "$2" >> "${notifyLog}"\n`, { mode: 0o755 });
   const notices = () => (fs.existsSync(notifyLog) ? fs.readFileSync(notifyLog, 'utf8') : '');
   // Die Meldefrist liegt deutlich über der Dauer eines Pod-Wechsels (rund eine Sekunde, auf einem ausgelasteten Rechner auch zwei).
-  const env = { OCDECK_NOTIFY_CMD: notifyCmd, OCDECK_ALERT_SECS: '5', OCDECK_WATCH_SECS: '3' };
+  // Ein zweiter Cluster, zu dem es keine Verbindung gibt: An der Adresse lauscht nichts.
+  const offline = path.join(work, 'offline.kubeconfig');
+  fs.writeFileSync(
+    offline,
+    `apiVersion: v1\nkind: Config\nclusters:\n- name: offline\n  cluster:\n    server: https://127.0.0.1:1\nusers:\n- name: offline\n  user: {}\ncontexts:\n- name: ${UNREACHABLE}\n  context:\n    cluster: offline\n    user: offline\n`,
+  );
+  const env = {
+    OCDECK_NOTIFY_CMD: notifyCmd,
+    OCDECK_ALERT_SECS: '5',
+    OCDECK_WATCH_SECS: '3',
+    KUBECONFIG: [KUBECONFIG, offline].join(path.delimiter),
+  };
   let server = startServer(configDir, env);
   let daemonDir = null;
 
@@ -325,12 +338,15 @@ const allActive = (profile) => async () => {
     check('Kommt der Pod zurück, steht der Forward wieder', !!back);
     check('Ein kurzer Pod-Wechsel wurde vorhin nicht gemeldet', !/payment-api ist unterbrochen/.test(notices()));
 
-    await api('PUT', '/settings', { favorites: [{ context: CONTEXT, namespace: NS }] });
+    // Ein Favorit in einem Cluster ohne Verbindung steht davor: Der andere wird trotzdem beobachtet.
+    await api('PUT', '/settings', { favorites: [{ context: UNREACHABLE, namespace: NS }, { context: CONTEXT, namespace: NS }] });
     const crashed = await until(() => /payments-dev: notification-worker stürzt wiederholt ab/.test(notices()), 20000);
-    check('Abstürzender Pod in einem Favoriten wird gemeldet', !!crashed, notices().trim().split('\n').pop());
+    check('Abstürzender Pod in einem Favoriten wird gemeldet, auch hinter einem Cluster ohne Verbindung', !!crashed, notices().trim().split('\n').pop());
     const linesBefore = notices().split('\n').length;
     await sleep(7000);
     check('Derselbe Absturz wird nicht ständig wiederholt', notices().split('\n').length === linesBefore);
+    // Ab hier wieder nur der erreichbare Cluster, damit die Abfragen an den anderen aufhören.
+    await api('PUT', '/settings', { favorites: [{ context: CONTEXT, namespace: NS }] });
 
     // --- Schreibschutz ---
     await api('PUT', '/settings', { protected_contexts: [CONTEXT] });
@@ -502,7 +518,7 @@ const allActive = (profile) => async () => {
     let podGets = [];
     await until(async () => {
       const log = (await get('/commands')).body.commands;
-      podGets = log.filter((c) => c.command.endsWith(`get pods --namespace=${NS} -o json`) && c.duration_ms !== null);
+      podGets = log.filter((c) => c.command === `oc --context=${CONTEXT} get pods --namespace=${NS} -o json` && c.duration_ms !== null);
       return podGets.length === 1 && podGets[0].runs >= 4;
     }, 5000);
     check('Wiederholte Abfragen stehen nur einmal im Protokoll', podGets.length === 1 && podGets[0].runs >= 4, `${podGets.length} Einträge, ${podGets[0]?.runs}×`);
