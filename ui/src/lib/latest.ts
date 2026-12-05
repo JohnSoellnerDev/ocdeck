@@ -31,9 +31,31 @@ export function latest<T>(request: () => Promise<T>, apply: (value: T) => void, 
 export class Newest {
   #cancel = () => {};
 
-  run<T>(request: () => Promise<T>, apply: (value: T) => void, options?: Options) {
+  /** Erfüllt sich, sobald die Antwort angewandt ist, der Fehler gemeldet oder der Abruf abgesagt. */
+  run<T>(request: () => Promise<T>, apply: (value: T) => void, { fail, delay }: Options = {}): Promise<void> {
     this.#cancel();
-    this.#cancel = latest(request, apply, options);
+    return new Promise((settled) => {
+      const cancel = latest(
+        request,
+        (value) => {
+          apply(value);
+          settled();
+        },
+        {
+          fail:
+            fail &&
+            ((e) => {
+              fail(e);
+              settled();
+            }),
+          delay,
+        },
+      );
+      this.#cancel = () => {
+        cancel();
+        settled();
+      };
+    });
   }
 
   cancel() {
