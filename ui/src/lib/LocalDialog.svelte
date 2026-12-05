@@ -140,16 +140,14 @@
     if (!preview?.setup) return;
     const { id } = preview;
     busy = true;
-    if (
-      await attempt(async () => {
-        await api.localRemove(id);
-        await loadLocalRuns();
-      })
-    ) {
-      notify(`Lokaler Start von ${target.name} entfernt`);
-      close();
-    }
+    const removed = await attempt(async () => {
+      await api.localRemove(id);
+      await loadLocalRuns();
+    });
     busy = false;
+    if (!removed) return;
+    notify(`Lokaler Start von ${target.name} entfernt`);
+    close();
   }
 
   onMount(() => {

@@ -1724,15 +1724,17 @@ button.v:hover {
   text-decoration: line-through;
   text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
 }
-/* Ein Hinweis ist Text, kein Wert: Er steht zwar im Wert (Monospace), aber in normaler Schrift. */
 .lsnote,
 .lsfnote {
   display: inline-flex;
   align-items: flex-start;
   gap: 5px;
   color: var(--fg2);
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 11.5px;
+}
+/* Ein Hinweis ist Text, kein Wert: Er steht zwar im Wert (Monospace), aber in normaler Schrift. */
+.lsnote {
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 .lsnote svg,
 .lsfnote svg {

@@ -575,8 +575,10 @@ export function addDraftForward(external = false) {
 
 /**
  * Lokaler Port, der in keinem Profil vergeben ist; bevorzugt derselbe wie im Cluster. Ports unter 1024
- * darf nur root öffnen; dann, und wenn der Port vergeben ist, gilt `remote + 10000`, damit man den
- * Port im Cluster noch wiedererkennt (aus 80 wird 10080). Passt das nicht mehr, geht es ab 20000 weiter.
+ * darf nur root öffnen; dann, und wenn der Port vergeben ist, gilt der nächste freie ab `remote + 10000`,
+ * damit man den Port im Cluster noch wiedererkennt (aus 80 wird 10080). Läge das über 65535, beginnt die
+ * Suche bei 20000: über den üblichen Ports von Diensten, unter denen, die das System für ausgehende
+ * Verbindungen vergibt.
  */
 export function suggestLocalPort(remote: number, alsoTaken: number[] = []): number {
   const taken = new Set([...ui.profiles.flatMap((p) => p.forwards.map((f) => f.local_port)), ...alsoTaken]);
