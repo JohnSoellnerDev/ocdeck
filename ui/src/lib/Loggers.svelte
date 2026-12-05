@@ -191,3 +191,49 @@
     {/if}
   </div>
 </Modal>
+
+<style>
+  .logwin {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(560px, calc(100vw - 32px));
+    max-height: 70vh;
+    padding: 18px 20px;
+    border-radius: 12px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+  }
+  .logwin h2 {
+    margin: 0;
+    font-size: 15px;
+  }
+  .logwin .banner {
+    margin: 0;
+  }
+  .lglist {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: auto;
+  }
+  .lgrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    border-bottom: 1px solid var(--line);
+  }
+  .lgrow select.in {
+    width: 104px;
+    height: 28px;
+    padding: 0 6px;
+  }
+  .lgrow select.inherited {
+    color: var(--fg2);
+  }
+  .lgrow .gap {
+    width: 28px;
+    flex: none;
+  }
+</style>

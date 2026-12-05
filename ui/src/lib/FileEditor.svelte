@@ -156,3 +156,35 @@
     <div class="fempty faint">lädt …</div>
   {/if}
 </section>
+
+<style>
+  .fnote {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--fg2);
+  }
+  .fedit {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    margin: 0;
+    padding: 12px 16px;
+    border: 0;
+    outline: 0;
+    resize: none;
+    background: var(--code);
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    tab-size: 4;
+    white-space: pre;
+  }
+  .fedit[readonly] {
+    color: var(--fg2);
+  }
+</style>

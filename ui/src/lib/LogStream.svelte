@@ -168,3 +168,24 @@
 {#if note}<div class="banner warn">{note}</div>{/if}
 {@render children?.()}
 <div class="logview" bind:this={view} onscroll={onScroll} role="log" aria-label="Logs"></div>
+
+<style>
+  .logview {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--code);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+    white-space: pre;
+    overflow: auto;
+  }
+  /* Die Zeilen entstehen per `createElement` und tragen darum nicht die Klasse dieser Komponente. */
+  .logview :global(.lt) {
+    margin-right: 10px;
+    color: var(--fg3);
+  }
+  .logview :global(.lp) {
+    margin-right: 10px;
+  }
+</style>

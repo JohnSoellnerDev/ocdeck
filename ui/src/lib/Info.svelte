@@ -86,3 +86,53 @@
     {@render children()}
   </div>
 {/if}
+
+<style>
+  .info {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    flex: none;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--fg3);
+  }
+  .info:hover,
+  .info.open,
+  .info:focus-visible {
+    color: var(--accent);
+    background: var(--hover);
+  }
+  /* Die Erklärung hängt im DOM bei ihrem ⓘ, etwa in einem Gruppenkopf in Großbuchstaben (.lsgroup);
+     deshalb setzt sie Schrift und Umbruch zurück. */
+  .infotip {
+    position: fixed;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: max-content;
+    max-width: min(340px, calc(100vw - 16px));
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.5;
+    text-align: left;
+    text-transform: none;
+    letter-spacing: 0;
+    white-space: normal;
+  }
+  /* Der Inhalt kommt vom Aufrufer und trägt dessen Klasse. */
+  .infotip :global(code) {
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+  }
+</style>

@@ -155,3 +155,29 @@
     <p class="faint">Keine ConfigMaps</p>
   {/each}
 {/if}
+
+<style>
+  .name {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+  .kv.three {
+    grid-template-columns: minmax(120px, 220px) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .pick {
+    margin: 12px 0 4px;
+  }
+  .pick .in {
+    width: auto;
+    min-width: 180px;
+    max-width: 320px;
+  }
+  .cmp td:first-child {
+    width: 40%;
+  }
+  .dot.still {
+    animation: none;
+  }
+</style>

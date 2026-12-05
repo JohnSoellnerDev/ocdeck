@@ -84,3 +84,39 @@
     </form>
   </div>
 </Modal>
+
+<style>
+  .importwin {
+    width: min(560px, calc(100vw - 32px));
+    padding: 18px 20px;
+    border: 1px dashed transparent;
+    border-radius: 12px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+  }
+  .importwin form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .importwin.drag {
+    border-color: var(--accent);
+  }
+  .importwin h2 {
+    margin: 0;
+    font-size: 15px;
+  }
+  .importwin p {
+    margin: 0;
+    line-height: 1.45;
+  }
+  .importwin textarea {
+    height: auto;
+    padding: 8px 10px;
+    resize: vertical;
+    word-break: break-all;
+  }
+  .importwin .banner {
+    margin: 0;
+  }
+</style>

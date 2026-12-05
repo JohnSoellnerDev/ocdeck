@@ -41,3 +41,65 @@
     <span class="chev"><Icon name="chevron" size={14} /></span>
   </button>
 </div>
+
+<style>
+  .bottom {
+    grid-column: 1 / -1;
+    min-width: 0;
+    border-top: 1px solid var(--line);
+  }
+  .strip {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    height: 30px;
+    padding: 0 12px;
+    border: 0;
+    background: var(--side);
+    color: var(--fg2);
+    text-align: left;
+  }
+  .strip:hover {
+    color: var(--fg);
+  }
+  .strip code {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11.5px;
+  }
+  .strip :global(svg) {
+    color: var(--fg3);
+  }
+  .strip[aria-expanded='false'] .chev {
+    transform: rotate(180deg);
+  }
+  .history {
+    max-height: 40vh;
+    padding: 6px;
+    border-bottom: 1px solid var(--line);
+    overflow: auto;
+  }
+  .hrow {
+    display: grid;
+    grid-template-columns: 58px minmax(0, 1fr) auto;
+    gap: 0 12px;
+    align-items: baseline;
+    width: 100%;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    font-size: 12px;
+    text-align: left;
+  }
+  .hrow:hover {
+    background: var(--hover);
+  }
+  .hrow code {
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+  }
+</style>

@@ -172,3 +172,57 @@
     </section>
   {/if}
 </div>
+
+<style>
+  /* Forwards eines Profils: ein gemeinsames Raster, damit die Spalten aller Zeilen fluchten */
+  .list {
+    display: grid;
+    grid-template-columns: 7px minmax(0, max-content) 14px max-content minmax(0, 1fr) 30px;
+    column-gap: 10px;
+    border-top: 1px solid var(--line);
+  }
+  .fwd {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    row-gap: 4px;
+    min-height: 46px;
+    padding: 9px 2px;
+    border-bottom: 1px solid var(--line);
+  }
+  .local {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .addr {
+    margin: 0 -6px;
+    padding: 3px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .addr:hover {
+    background: var(--hover);
+  }
+  .ghost {
+    opacity: 0;
+  }
+  .fwd:hover .ghost,
+  .ghost:focus-visible {
+    opacity: 1;
+  }
+  .state {
+    font-size: 12px;
+    text-align: right;
+  }
+  .props {
+    margin-top: 26px;
+  }
+  .props .row {
+    margin-bottom: 8px;
+  }
+</style>

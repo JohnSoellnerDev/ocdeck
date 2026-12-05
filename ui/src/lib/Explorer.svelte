@@ -279,3 +279,138 @@
     {/if}
   {/if}
 </div>
+
+<style>
+  .page.wide > * {
+    max-width: none;
+  }
+  .explorer {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .nslist {
+    width: 236px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 14px 10px;
+    border-right: 1px solid var(--line);
+    overflow: auto;
+  }
+  .nsrow {
+    display: flex;
+    align-items: center;
+    flex: none;
+    border-radius: 7px;
+  }
+  .nsrow:hover {
+    background: var(--hover);
+  }
+  .nsrow.on {
+    background: var(--active);
+    font-weight: 550;
+  }
+  .nsrow .nav,
+  .nsrow .nav:hover {
+    background: none;
+    font-weight: inherit;
+  }
+  .star {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border: 0;
+    background: none;
+    color: var(--fg3);
+    opacity: 0;
+  }
+  .nsrow:hover .star,
+  .star:focus-visible,
+  .star.fav {
+    opacity: 1;
+  }
+  .star.fav {
+    color: var(--warn);
+  }
+  .star.fav :global(svg) {
+    fill: currentColor;
+  }
+  .tabs {
+    display: flex;
+    gap: 22px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+  }
+  .tabs button {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-bottom: -1px;
+    padding: 0 0 9px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--fg2);
+  }
+  .tabs button:hover {
+    color: var(--fg);
+  }
+  .tabs [aria-selected='true'] {
+    border-color: var(--fg);
+    color: var(--fg);
+    font-weight: 550;
+  }
+  .rows {
+    padding-top: 8px;
+  }
+  .svc {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    min-height: 46px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 10px 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: none;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .chip:hover {
+    border-color: var(--fg3);
+    background: var(--hover);
+  }
+  .chip :global(svg) {
+    color: var(--fg3);
+  }
+  .chip.done {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--ok) 13%, transparent);
+  }
+  .chip.done :global(svg) {
+    color: var(--ok);
+  }
+  .explorer {
+    position: relative;
+  }
+  .page.fill {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .page.fill > * {
+    flex: none;
+  }
+</style>

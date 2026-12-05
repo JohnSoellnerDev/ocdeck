@@ -431,3 +431,306 @@
     {/if}
   </div>
 </Modal>
+
+<style>
+  .localwin {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: min(700px, calc(100vw - 32px));
+    max-height: 82vh;
+    padding: 18px 20px;
+    overflow: auto;
+    border-radius: 12px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+  }
+  .localwin > header {
+    position: sticky;
+    top: -18px;
+    z-index: 1;
+    margin: -18px -20px -6px;
+    padding: 18px 20px 8px;
+    background: var(--bg);
+  }
+  .localwin h2 {
+    margin: 0;
+    font-size: 15px;
+  }
+  .localwin h3 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg2);
+  }
+  .localwin .banner {
+    margin: 0;
+  }
+  .lssec {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .lshead {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  /* Was aus dem Cluster kommt: Reiter mit Zahlen */
+  .lstabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .lstab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: none;
+    font-size: 12.5px;
+  }
+  .lstab :global(svg) {
+    color: var(--fg3);
+  }
+  .lstab b {
+    font-weight: 650;
+  }
+  .lstab:hover {
+    border-color: var(--fg3);
+    background: var(--hover);
+  }
+  .lstab.on {
+    border-color: var(--accent);
+    background: var(--active);
+  }
+  .lstab.warn {
+    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  }
+  .lstab.warn :global(svg) {
+    color: var(--warn);
+  }
+  .lstab.warn.on {
+    border-color: var(--warn);
+  }
+  .lspanel {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+  }
+  .lsfnote {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 5px;
+    color: var(--fg2);
+    font-size: 11.5px;
+  }
+  .lsfnote :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  .lsfnote {
+    flex-basis: 100%;
+    padding-left: 19px;
+    color: var(--warn);
+  }
+  .lslinks {
+    display: grid;
+    grid-template-columns: auto minmax(28px, 1fr) auto minmax(0, auto);
+    gap: 8px 10px;
+    align-items: center;
+    padding: 10px 12px;
+  }
+  .lssvc,
+  .lslocal {
+    padding: 2px 7px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .lssvc {
+    border: 1px solid var(--line);
+  }
+  .lslocal {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+  .lsline {
+    position: relative;
+    height: 1px;
+    background: linear-gradient(90deg, var(--line), var(--accent));
+  }
+  .lsline::after {
+    content: '';
+    position: absolute;
+    top: -3.5px;
+    right: -1px;
+    border: 4px solid transparent;
+    border-left: 6px solid var(--accent);
+    border-right: 0;
+  }
+  .lsused {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .lsfile {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 7px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .lsfile > :global(svg) {
+    color: var(--fg3);
+  }
+  .lsfile code {
+    overflow-wrap: anywhere;
+  }
+  .lsfoot {
+    padding: 7px 12px;
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+  }
+  .lsfound {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .lsok {
+    display: inline-flex;
+    color: var(--ok);
+  }
+  .lsports {
+    display: grid;
+    grid-template-columns: auto auto auto 1fr;
+    gap: 6px 10px;
+    align-items: center;
+  }
+  .lsport {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .lsport .in {
+    width: 88px;
+    height: 28px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .lsintercept {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .lsintercept label {
+    cursor: pointer;
+  }
+  .lstitle {
+    gap: 4px;
+  }
+  .lshint {
+    font-size: 12px;
+  }
+  .lsswitch {
+    appearance: none;
+    position: relative;
+    width: 30px;
+    height: 18px;
+    margin: 1px 0 0;
+    flex: none;
+    border-radius: 99px;
+    background: var(--fg3);
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .lsswitch::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+    transition: transform 0.15s;
+  }
+  .lsswitch:checked {
+    background: var(--ok);
+  }
+  .lsswitch:checked::after {
+    transform: translateX(12px);
+  }
+  .lsswitch:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+  .lsdone {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .lsdonehead {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 14px;
+  }
+  .lssteps {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .lssteps li {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .lssteps li > span {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--active);
+    font-size: 11px;
+    font-weight: 700;
+    transform: translateY(-1px);
+  }
+  .lsenv {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px 5px 10px;
+    border-radius: 7px;
+    background: var(--code);
+  }
+  .lsenv .faint {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  @media (max-width: 560px) {
+    .lslinks {
+      grid-template-columns: auto minmax(20px, 1fr) auto;
+    }
+    .lsused {
+      grid-column: 1 / -1;
+    }
+    .lsports {
+      grid-template-columns: auto auto;
+    }
+  }
+  :global(.backdrop):has(.localwin) {
+    padding-top: 6vh;
+  }
+</style>

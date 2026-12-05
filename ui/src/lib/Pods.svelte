@@ -163,3 +163,46 @@
     </button>
   {/each}
 {/each}
+
+<style>
+  .phead,
+  .prow {
+    display: grid;
+    grid-template-columns: 7px minmax(0, 1fr) 150px 48px 34px 48px;
+    column-gap: 12px;
+    align-items: center;
+  }
+  .phead {
+    padding: 10px 8px 4px;
+    font-size: 12px;
+    color: var(--fg2);
+  }
+  .ghead {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    margin-top: 6px;
+    padding: 6px 4px 2px 8px;
+    border-top: 1px solid var(--line);
+  }
+  .want {
+    min-width: 20px;
+    text-align: center;
+  }
+  .prow {
+    width: 100%;
+    min-height: 34px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    text-align: left;
+  }
+  .prow:hover {
+    background: var(--hover);
+  }
+  .prow.on {
+    background: var(--active);
+  }
+</style>

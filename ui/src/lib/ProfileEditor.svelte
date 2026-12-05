@@ -235,3 +235,90 @@
     <button type="button" class="addrow" onclick={() => addDraftForward(true)}><Icon name="plus" size={14} />Externe Adresse</button>
   </div>
 </form>
+
+<style>
+  .title {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+  }
+  .title:hover,
+  .title:focus {
+    box-shadow: 0 1px 0 var(--line);
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-bottom: 28px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+  .field > span,
+  .cols {
+    font-size: 12px;
+    color: var(--fg2);
+  }
+  .cols,
+  .fwedit {
+    display: grid;
+    grid-template-columns: minmax(130px, 1.2fr) 78px 78px minmax(150px, 2fr) 26px;
+    gap: 8px;
+    align-items: center;
+  }
+  .cols {
+    padding: 0 1px 6px;
+  }
+  .fwedit {
+    margin-bottom: 8px;
+  }
+  /* Zeile mit externer Adresse: Adresse und darunter der Pod, über den es läuft. */
+  .fwedit.ext {
+    align-items: start;
+  }
+  .fwedit.ext > .icon {
+    margin-top: 3px;
+  }
+  .stack {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .via {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding-left: 10px;
+  }
+  .via span {
+    font-size: 12px;
+    color: var(--fg3);
+  }
+  .adds {
+    gap: 18px;
+  }
+  .field.span {
+    grid-column: 1 / -1;
+  }
+  .cmdline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-top: 8px;
+  }
+  .cmdline code {
+    white-space: nowrap;
+  }
+</style>
