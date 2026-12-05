@@ -1027,9 +1027,9 @@ td:last-child {
   gap: 2px;
   opacity: 0;
 }
+/* `:has(.btn)`: Eine offene Rückfrage (ConfirmButton wird dabei zu `.btn`) oder ein Knopf zum Bestätigen
+   bleibt stehen, auch wenn die Maus weiterzieht. Ein `.btn`, der immer da ist, gehört deshalb nicht in `.tools`. */
 .ghead:hover .tools,
-/* Eine offene Rückfrage (ConfirmButton wird dabei zu `.btn`) oder ein Knopf zum Bestätigen bleibt stehen,
-   auch wenn die Maus weiterzieht. Ein `.btn`, der immer da ist, gehört deshalb nicht in `.tools`. */
 .tools:has(.btn),
 .tools:focus-within {
   opacity: 1;
