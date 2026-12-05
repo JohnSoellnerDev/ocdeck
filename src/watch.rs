@@ -2,17 +2,20 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use tokio::sync::broadcast::error::RecvError;
+use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 
 use crate::{cluster, events::Event, forward::FwState, notify, oc::OcErrorKind, server::App};
 
 /// So lange darf ein Forward unterbrochen sein, bevor gemeldet wird. Ein Pod-Wechsel ist schneller.
 const DEFAULT_ALERT_SECS: u64 = 10;
+/// So oft sieht ocdeck in den gemerkten Namespaces nach abstürzenden Pods.
 const DEFAULT_WATCH_SECS: u64 = 60;
+/// Ab so vielen Neustarts gilt ein Pod im Fehlerzustand als wiederholt abstürzend.
+const CRASH_RESTARTS: u64 = 3;
 /// Derselbe abstürzende Dienst wird höchstens so oft gemeldet.
 const REPEAT_AFTER: Duration = Duration::from_secs(30 * 60);
 
@@ -31,11 +34,10 @@ fn alert(app: &App, text: String) {
 pub fn forward_alerts(app: Arc<App>) {
     let delay = seconds("OCDECK_ALERT_SECS", DEFAULT_ALERT_SECS);
     let mut events = app.events.subscribe();
-    // Je unterbrochenem Forward die Nummer der laufenden Wartezeit.
-    let pending: Arc<Mutex<HashMap<(String, String), u64>>> = Arc::default();
     tokio::spawn(async move {
         let mut last: HashMap<(String, String), FwState> = HashMap::new();
-        let mut serial = 0u64;
+        // Je unterbrochenem Forward die Wartezeit bis zur Meldung.
+        let mut waiting: HashMap<(String, String), AbortHandle> = HashMap::new();
         loop {
             let status = match events.recv().await {
                 Ok(Event::Forward(s)) => s,
@@ -46,33 +48,25 @@ pub fn forward_alerts(app: Arc<App>) {
             let before = last.insert(key.clone(), status.state);
             if matches!(status.state, FwState::Active | FwState::Stopped | FwState::Starting) {
                 // Wieder da, gestoppt oder vom Nutzer neu gestartet: Die Unterbrechung ist vorbei, die Wartezeit verfällt.
-                pending.lock().unwrap().remove(&key);
-                continue;
-            }
-            if before != Some(FwState::Active) || pending.lock().unwrap().contains_key(&key) {
-                continue;
-            }
-            serial += 1;
-            let ticket = serial;
-            pending.lock().unwrap().insert(key.clone(), ticket);
-            let (app, pending) = (app.clone(), pending.clone());
-            tokio::spawn(async move {
-                tokio::time::sleep(delay).await;
-                {
-                    // Nur melden, wenn der Forward seitdem durchgehend unterbrochen war.
-                    let mut pending = pending.lock().unwrap();
-                    if pending.get(&key) != Some(&ticket) {
-                        return;
-                    }
-                    pending.remove(&key);
+                if let Some(wait) = waiting.remove(&key) {
+                    wait.abort();
                 }
-                let now = app.forwards.statuses().into_iter().find(|s| s.profile_id == key.0 && s.forward_id == key.1);
+                continue;
+            }
+            if before != Some(FwState::Active) {
+                continue;
+            }
+            let (app, (profile_id, forward_id)) = (app.clone(), key.clone());
+            let wait = tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let now = app.forwards.statuses().into_iter().find(|s| s.profile_id == profile_id && s.forward_id == forward_id);
                 let Some(now) = now.filter(|s| !matches!(s.state, FwState::Active | FwState::Stopped)) else { return };
-                let Some(profile) = app.store.get(&key.0) else { return };
-                let target = profile.forwards.iter().find(|f| f.id == key.1).map(|f| f.label()).unwrap_or_default();
+                let Some(profile) = app.store.get(&profile_id) else { return };
+                let target = profile.forwards.iter().find(|f| f.id == forward_id).map(|f| f.label()).unwrap_or_default();
                 let reason = now.detail.map(|d| format!(": {d}")).unwrap_or_default();
                 alert(&app, format!("{}: {target} ist unterbrochen{reason}", profile.name));
             });
+            waiting.insert(key, wait.abort_handle());
         }
     });
 }
@@ -103,7 +97,7 @@ pub fn crash_watch(app: Arc<App>) {
                     }
                     Err(_) => continue,
                 };
-                for pod in pods.iter().filter(|p| p.severity == "error" && p.restarts >= 3) {
+                for pod in pods.iter().filter(|p| p.severity == "error" && p.restarts >= CRASH_RESTARTS) {
                     let service = pod.workload.clone().unwrap_or_else(|| pod.name.clone());
                     let id = format!("{}|{}|{service}", fav.context, fav.namespace);
                     if reported.get(&id).is_some_and(|at| at.elapsed() < REPEAT_AFTER) {
