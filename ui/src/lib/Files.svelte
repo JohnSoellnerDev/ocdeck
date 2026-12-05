@@ -43,7 +43,10 @@
   // gehört zum alten Stand und fällt weg.
   let generation = 0;
 
-  const uploads = new Uploads((dir) => reload([dir]));
+  const uploads = new Uploads((at, dir) => {
+    // Ein Upload in einen Container, der nicht mehr gezeigt wird, ändert am Baum nichts.
+    if (at.container === container) void reload([dir]);
+  });
 
   /** Liest Ordner ein, alle in einem Aufruf; wird einer schon gelesen, gilt dieser Abruf. */
   const load = (paths: string[]) => read(paths.filter((p) => !loading[p]), paths);

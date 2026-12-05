@@ -34,6 +34,7 @@
   let dragging = $state(false);
   let picker = $state<HTMLInputElement>();
 
+  const clashed = $derived(uploads.clashesIn(target, path));
   const owner = (e: FileEntry) => [e.user, e.group].filter(Boolean).join(':');
 
   async function makeFolder(e: SubmitEvent) {
@@ -111,12 +112,11 @@
       <button type="button" class="lnk" onclick={() => (newFolder = null)}>Abbrechen</button>
     </form>
   {/if}
-  {#if uploads.clashes}
-    {@const clashed = uploads.clashes.files}
+  {#if clashed}
     <div class="banner warn">
       {clashed.length === 1 ? `„${clashed[0].name}“ gibt es` : `${clashed.length} Dateien gibt es`} in diesem Ordner schon.
-      <button class="btn sm" onclick={() => uploads.replaceClashes()}>Ersetzen</button>
-      <button class="lnk" onclick={() => uploads.skipClashes()}>Überspringen</button>
+      <button class="btn sm" onclick={() => uploads.replaceClashes(target, path)}>Ersetzen</button>
+      <button class="lnk" onclick={() => uploads.skipClashes(target, path)}>Überspringen</button>
     </div>
   {/if}
   {#if listing?.error}<div class="banner err">{listing.error}</div>{/if}

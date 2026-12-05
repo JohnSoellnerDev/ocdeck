@@ -1,22 +1,28 @@
 // Hochladen in einen Ordner eines Containers. Das gehört zur ganzen Dateiansicht, nicht zum gezeigten
-// Ordner: Ein Upload läuft weiter, und die Frage nach schon vorhandenen Namen bleibt stehen, wenn man
-// inzwischen einen anderen Ordner gewählt hat.
+// Ordner: Ein Upload läuft weiter, und die Frage nach schon vorhandenen Namen wartet in ihrem Ordner,
+// wenn man inzwischen einen anderen gewählt hat.
+import { SvelteMap } from 'svelte/reactivity';
 import { ApiError, files, type FileTarget } from './api';
 import { errorText, notify } from './feedback.svelte';
 import { join } from './filepath';
 
-/** Dateien, deren Namen es im Zielordner schon gab, mit dem Ziel, in das sie gehören. */
-type Clashes = { target: FileTarget; dir: string; files: File[] };
+/** Pod und Cluster sind für eine Dateiansicht fest; nur der Container wechselt. */
+const folderKey = (target: FileTarget, dir: string) => `${target.container}:${dir}`;
 
 export class Uploads {
   /** Dateien, die noch hochgeladen werden. */
   running = $state(0);
-  clashes = $state<Clashes | null>(null);
-  readonly #changed: (dir: string) => Promise<void>;
+  /** Je Ordner die hochgeladenen Dateien, deren Namen es dort schon gab. */
+  readonly #clashes = new SvelteMap<string, File[]>();
+  readonly #changed: (target: FileTarget, dir: string) => void;
 
   /** `changed` liest einen Ordner neu, nachdem etwas hineingekommen ist. */
-  constructor(changed: (dir: string) => Promise<void>) {
+  constructor(changed: (target: FileTarget, dir: string) => void) {
     this.#changed = changed;
+  }
+
+  clashesIn(target: FileTarget, dir: string): File[] | null {
+    return this.#clashes.get(folderKey(target, dir)) ?? null;
   }
 
   /** Lädt Dateien nach `dir` hoch; vorhandene Namen ersetzt es nur mit `replace`. */
@@ -37,18 +43,21 @@ export class Uploads {
       }
     }
     if (done > 0) notify(done === 1 ? 'Hochgeladen' : `${done} Dateien hochgeladen`);
-    this.clashes = clashed.length > 0 ? { target, dir, files: clashed } : null;
-    await this.#changed(dir);
+    if (clashed.length > 0) {
+      // Eine Frage, die dort noch offen ist, wird ergänzt; derselbe Name zählt mit der neueren Datei.
+      const open = (this.clashesIn(target, dir) ?? []).filter((f) => !clashed.some((c) => c.name === f.name));
+      this.#clashes.set(folderKey(target, dir), [...open, ...clashed]);
+    }
+    this.#changed(target, dir);
   }
 
-  replaceClashes() {
-    if (!this.clashes) return;
-    const { target, dir, files: list } = this.clashes;
-    this.clashes = null;
-    void this.put(target, dir, list, true);
+  replaceClashes(target: FileTarget, dir: string) {
+    const list = this.clashesIn(target, dir);
+    this.skipClashes(target, dir);
+    if (list) void this.put(target, dir, list, true);
   }
 
-  skipClashes() {
-    this.clashes = null;
+  skipClashes(target: FileTarget, dir: string) {
+    this.#clashes.delete(folderKey(target, dir));
   }
 }
