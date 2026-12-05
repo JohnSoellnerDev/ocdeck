@@ -5,14 +5,13 @@
   import { api } from './api';
   import Compare from './Compare.svelte';
   import Config from './Config.svelte';
+  import { draftForwardFor } from './draft';
+  import { attempt, errorText } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Logs from './Logs.svelte';
   import PodPanel from './PodPanel.svelte';
   import Pods from './Pods.svelte';
   import {
-    attempt,
-    describe,
-    draftForwardFor,
     findForward,
     isFavorite,
     openExternal,
@@ -20,7 +19,6 @@
     toggleFavorite,
     ui,
     type ExplorerTab,
-    type Problem,
   } from './state.svelte';
   import type { NamespaceInfo, PodInfo, RouteInfo, ServiceInfo, WorkloadInfo } from './types';
 
@@ -28,7 +26,7 @@
   const LAST_KEY = 'ocdeck-last-namespace';
 
   let namespaces = $state<NamespaceInfo[]>([]);
-  let nsProblem = $state<Problem | null>(null);
+  let nsProblem = $state<string | null>(null);
   let nsLoading = $state(false);
   let filter = $state('');
 
@@ -36,7 +34,7 @@
   let services = $state<ServiceInfo[]>([]);
   let routes = $state<RouteInfo[]>([]);
   let workloads = $state<WorkloadInfo[]>([]);
-  let dataProblem = $state<Problem | null>(null);
+  let dataProblem = $state<string | null>(null);
   let dataLoaded = $state(false);
   let loading = $state(false);
   let now = $state(Date.now());
@@ -86,12 +84,11 @@
       const fromKubeconfig = ui.contexts.find((c) => c.name === context)?.namespace;
       const wanted = [ui.namespace, last, fromKubeconfig].find((n) => n && namespaces.some((x) => x.name === n));
       ui.namespace = wanted ?? null;
-      ui.namespaceFor = context;
     } catch (e) {
       if (ui.context !== context) return;
       namespaces = [];
       ui.namespace = null;
-      nsProblem = describe(e);
+      nsProblem = errorText(e);
     } finally {
       if (ui.context === context) nsLoading = false;
     }
@@ -100,7 +97,6 @@
   function choose(ns: string) {
     ui.pod = null;
     ui.namespace = ns;
-    ui.namespaceFor = ui.context;
     writeJson(LAST_KEY, { ...readJson<Record<string, string>>(LAST_KEY, {}), [ui.context]: ns });
   }
 
@@ -122,7 +118,7 @@
       dataProblem = null;
       if (ui.tab === 'routes' && routes.length === 0) ui.tab = 'pods';
     } catch (e) {
-      if (mine === request) dataProblem = describe(e);
+      if (mine === request) dataProblem = errorText(e);
     } finally {
       if (mine === request) {
         loading = false;
@@ -137,17 +133,12 @@
     if (ui.namespace) void load(ui.context, ui.namespace);
   }
 
-  // Cluster gewechselt: Namespaces neu laden. Ein Namespace aus der Schnellsuche bleibt gewählt.
+  // Beim Öffnen und nach jedem Clusterwechsel die Namespaces laden; ein schon gewählter, etwa aus der
+  // Schnellsuche, bleibt, wenn es ihn gibt.
   $effect(() => {
     const context = ui.context;
-    untrack(() => {
-      if (ui.namespaceFor !== context) {
-        ui.namespace = null;
-        ui.pod = null;
-      }
-      namespaces = [];
-      if (context) void loadNamespaces(context);
-    });
+    namespaces = [];
+    if (context) void loadNamespaces(context);
   });
 
   // Namespace gewählt: Inhalt laden und regelmäßig auffrischen.
@@ -184,7 +175,7 @@
     </label>
     {#if nsProblem}
       <div class="note">
-        <span class="err">{nsProblem.title}</span>
+        <span class="err">{nsProblem}</span>
         <button class="lnk" onclick={() => void loadNamespaces(ui.context)}><Icon name="refresh" size={13} />Erneut versuchen</button>
       </div>
     {:else if !nsLoading && namespaces.length === 0}
@@ -225,9 +216,7 @@
       </div>
 
       {#if dataProblem && ui.tab !== 'config' && ui.tab !== 'compare'}
-        <div class="banner err">
-          {dataProblem.title}{#if dataProblem.detail}. {dataProblem.detail}{/if}
-        </div>
+        <div class="banner err">{dataProblem}</div>
       {/if}
 
       {#if ui.tab === 'pods'}
@@ -290,3 +279,128 @@
     {/if}
   {/if}
 </div>
+
+<style>
+  .explorer {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .nslist {
+    width: 236px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 14px 10px;
+    border-right: 1px solid var(--line);
+    overflow: auto;
+  }
+  .nslist .search {
+    margin-bottom: 8px;
+  }
+  .nsrow {
+    display: flex;
+    align-items: center;
+    flex: none;
+    border-radius: var(--r-md);
+  }
+  .nsrow:hover {
+    background: var(--hover);
+  }
+  .nsrow.on {
+    background: var(--active);
+    font-weight: 550;
+  }
+  .nsrow .nav,
+  .nsrow .nav:hover {
+    background: none;
+    font-weight: inherit;
+  }
+  .star {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border: 0;
+    background: none;
+    color: var(--fg3);
+    opacity: 0;
+  }
+  .nsrow:hover .star,
+  .star:focus-visible,
+  .star.fav {
+    opacity: 1;
+  }
+  .star.fav {
+    color: var(--warn);
+  }
+  .star.fav :global(svg) {
+    fill: currentColor;
+  }
+  .tabs {
+    display: flex;
+    gap: 22px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+  }
+  .tabs button {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-bottom: -1px;
+    padding: 0 0 9px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--fg2);
+  }
+  .tabs button:hover {
+    color: var(--fg);
+  }
+  .tabs [aria-selected='true'] {
+    border-color: var(--fg);
+    color: var(--fg);
+    font-weight: 550;
+  }
+  .rows {
+    padding-top: 8px;
+  }
+  .svc {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    min-height: 46px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 10px 0 7px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: none;
+    font-family: var(--mono);
+    font-size: var(--fs-sm);
+  }
+  .chip:hover {
+    border-color: var(--fg3);
+    background: var(--hover);
+  }
+  .chip :global(svg) {
+    color: var(--fg3);
+  }
+  .chip.done {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--ok) 13%, transparent);
+  }
+  .chip.done :global(svg) {
+    color: var(--ok);
+  }
+</style>

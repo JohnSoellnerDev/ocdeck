@@ -4,13 +4,16 @@
   // die Anfragen aus dem Cluster an die App auf dem Rechner. Erklärungen stehen hinter ⓘ.
   import { onMount } from 'svelte';
   import { api, type WorkloadRef } from './api';
+  import { Busy, copyText, errorText, notify } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
+  import { Newest } from './latest';
   import LocalVars, { type VarFilter } from './LocalVars.svelte';
-  import { copyText, describe, loadLocalRuns, notify, ui } from './state.svelte';
+  import Modal from './Modal.svelte';
+  import { loadLocalRuns, ui } from './state.svelte';
   import type { LocalLink, LocalPreview, LocalProject, LocalSetupResult } from './types';
 
-  let { target }: { target: WorkloadRef } = $props();
+  let { target, onclose }: { target: WorkloadRef; onclose: () => void } = $props();
 
   let preview = $state<LocalPreview | null>(null);
   let problem = $state<string | null>(null);
@@ -20,17 +23,18 @@
   let intercept = $state(false);
   /** Port auf dem Rechner je Port der App im Pod. */
   let ports = $state<Record<string, number>>({});
-  let busy = $state(false);
+  const busy = new Busy();
   let result = $state<LocalSetupResult | null>(null);
   /** Der aufgeklappte Teil von „Übernommen aus dem Cluster“. */
   let tab = $state<'vars' | 'links' | 'files' | 'notes' | null>(null);
   let varFilter = $state<VarFilter>('all');
   /** Eingerichtet für IntelliJ (sonst gleich vorbereitet, ohne IDE). */
   let viaIde = $state(true);
-  let projectTimer: ReturnType<typeof setTimeout> | undefined;
-  let portTimer: ReturnType<typeof setTimeout> | undefined;
+  // Es zählt nur die Antwort auf die letzte Eingabe.
+  const previewRequest = new Newest();
+  const projectRequest = new Newest();
 
-  const close = () => (ui.localDialog = null);
+  /** Zum Vergleich von Ordner- und Dienstnamen: `Payment_API` passt zu `payment-api`. */
   const simple = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   /** Nur die Ports, die lokal anders liegen. */
   const moved = $derived(Object.fromEntries(Object.entries(ports).filter(([p, l]) => Number(p) !== l)));
@@ -67,110 +71,99 @@
       .map((v) => v.name);
   }
 
-  async function load(first = false) {
-    try {
-      const p = await api.localPreview(target, moved);
-      preview = p;
-      problem = null;
-      if (first) {
+  /** Die Vorschau holen; beim ersten Mal übernimmt sie auch, was schon eingerichtet ist. */
+  function load(delay: number, first = false) {
+    previewRequest.run(
+      () => api.localPreview(target, moved),
+      (p) => {
+        preview = p;
+        problem = null;
+        if (!first) return;
         ports = Object.fromEntries(p.ports.map((x) => [String(x.port), x.local]));
         intercept = p.setup?.intercept ?? false;
         project = p.setup?.project || p.projects.find((dir) => simple(dir.split('/').pop() ?? '') === simple(target.name)) || '';
         if (project) checkProject();
-      }
-    } catch (e) {
-      problem = describe(e).title;
-    }
+      },
+      { fail: (e) => (problem = errorText(e)), delay },
+    );
   }
 
   function checkProject() {
-    clearTimeout(projectTimer);
+    projectRequest.cancel();
     found = null;
     projectProblem = null;
     const path = project.trim();
     if (!path) return;
-    projectTimer = setTimeout(async () => {
-      try {
-        const f = await api.localProject(path, target.name);
-        if (project.trim() === path) found = f;
-      } catch (e) {
-        if (project.trim() === path) projectProblem = describe(e).title;
-      }
-    }, 350);
+    // Beim Tippen kurz warten, damit nicht jeder Buchstabe eine Anfrage wird.
+    projectRequest.run(
+      () => api.localProject(path, target.name),
+      (f) => (found = f),
+      { fail: (e) => (projectProblem = errorText(e)), delay: 350 },
+    );
   }
 
   function setPort(port: number, value: string) {
     const n = Number(value);
     if (!Number.isInteger(n) || n < 1 || n > 65535) return;
     ports[String(port)] = n;
-    clearTimeout(portTimer);
-    portTimer = setTimeout(() => void load(), 500);
+    // Erst wenn das Tippen kurz ruht; sonst fragte jede Ziffer an.
+    load(500);
   }
 
   async function setup(withIde: boolean) {
-    busy = true;
     viaIde = withIde;
-    try {
+    await busy.run(async () => {
       // Ohne IntelliJ bleibt eine schon eingerichtete Run-Konfiguration bestehen.
       const kept = preview?.setup;
-      result = await api.localSetup(target, {
+      const done = await api.localSetup(target, {
         project: withIde ? project.trim() : (kept?.project ?? ''),
         main_class: withIde ? (found?.main_class ?? '') : (kept?.main_class ?? ''),
         module: withIde ? (found?.module ?? '') : (kept?.module ?? ''),
         intercept: intercept && canIntercept,
         ports: moved,
       });
+      result = done;
       await loadLocalRuns();
       if (!withIde) {
-        await api.localPrepare(result.id);
+        await api.localPrepare(done.id);
         await loadLocalRuns();
-        notify(`${target.name}: Forwards offen${result.setup.intercept ? ', Umleitung startet' : ''}`);
+        notify(`${target.name}: Forwards offen${done.setup.intercept ? ', Umleitung startet' : ''}`);
       }
-    } catch (e) {
-      notify(describe(e).title, 'err');
-    }
-    busy = false;
+    });
   }
 
   async function remove() {
     if (!preview?.setup) return;
-    busy = true;
-    try {
-      await api.localRemove(preview.id);
+    const { id } = preview;
+    const removed = await busy.run(async () => {
+      await api.localRemove(id);
       await loadLocalRuns();
-      notify(`Lokaler Start von ${target.name} entfernt`);
-      close();
-    } catch (e) {
-      notify(describe(e).title, 'err');
-    }
-    busy = false;
+    }, `Lokaler Start von ${target.name} entfernt`);
+    if (removed) onclose();
   }
 
   onMount(() => {
-    void load(true);
+    load(0, true);
     return () => {
-      clearTimeout(projectTimer);
-      clearTimeout(portTimer);
+      previewRequest.cancel();
+      projectRequest.cancel();
     };
   });
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
-
 {#snippet envFile(path: string)}
-  <div class="lsenv">
+  <div class="env">
     <span class="faint">Env-Datei</span>
     <code class="grow ell" title={path}>{path}</code>
     <button class="icon" aria-label="Pfad der Env-Datei kopieren" onclick={() => copyText(path, 'Pfad kopiert')}><Icon name="copy" size={14} /></button>
   </div>
 {/snippet}
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={(e) => e.target === e.currentTarget && close()}>
-  <div class="localwin" role="dialog" aria-label="{target.name} lokal starten">
+<Modal {onclose} top="6vh">
+  <div class="win localwin" role="dialog" aria-label="{target.name} lokal starten" tabindex="-1">
     <header class="row">
       <h2 class="grow ell">{target.name} lokal starten</h2>
-      <button class="icon" aria-label="Schließen" onclick={close}><Icon name="x" /></button>
+      <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
     </header>
 
     {#if problem}
@@ -178,9 +171,9 @@
     {:else if !preview}
       <div class="mut">Lese die Konfiguration aus dem Cluster …</div>
     {:else if result}
-      <div class="lsdone" data-local-done>
-        <div class="lsdonehead">
-          <span class="lsok"><Icon name="check" size={17} /></span>
+      <div class="done" data-local-done>
+        <div class="donehead">
+          <span class="tick"><Icon name="check" size={17} /></span>
           <b>{viaIde && result.written.length > 0 ? 'Eingerichtet' : 'Gestartet'}</b>
           <Info label="Was ocdeck eingerichtet hat">
             {#if viaIde && result.written.length > 0}
@@ -195,7 +188,7 @@
           </Info>
         </div>
         {#if viaIde && result.written.length > 0}
-          <ol class="lssteps">
+          <ol class="steps">
             <li><span>1</span>In IntelliJ <code>{result.run_config}</code> wählen</li>
             <li>
               <span>2</span>Run oder Debug drücken. ocdeck holt vorher die Werte und öffnet die Forwards{result.setup.intercept
@@ -204,24 +197,24 @@
             </li>
           </ol>
         {:else}
-          <ol class="lssteps">
+          <ol class="steps">
             <li><span>1</span>Die Forwards sind offen{result.setup.intercept ? ', die Umleitung startet' : ''}.</li>
             <li><span>2</span>Starte deine App mit den Werten aus der Env-Datei.</li>
           </ol>
         {/if}
         {@render envFile(result.env_file)}
       </div>
-      <div class="row lgfoot">
-        <span class="grow"></span>
-        <button class="btn sm pri" onclick={close}>Fertig</button>
-      </div>
+      <footer class="row">
+        <span class="sp"></span>
+        <button class="btn sm pri" onclick={onclose}>Fertig</button>
+      </footer>
     {:else}
       {#if otherUser}
         <div class="banner warn" data-other-user>Der Dienst läuft gerade lokal bei {otherUser}.</div>
       {/if}
 
-      <section class="lssec">
-        <div class="lshead">
+      <section class="sec">
+        <div class="head">
           <h3>Übernommen aus dem Cluster</h3>
           <Info label="Was ocdeck übernimmt">
             Die Konfiguration des Pods: Variablen, ConfigMaps, Secrets und eingebundene Dateien. Adressen anderer Dienste zeigen
@@ -229,9 +222,9 @@
             Env-Datei stehen sie im Klartext, nur für dich lesbar.
           </Info>
         </div>
-        <div class="lstabs">
+        <div class="tabs">
           <button
-            class="lstab"
+            class="tab"
             class:on={tab === 'vars' && varFilter !== 'skipped'}
             aria-expanded={tab === 'vars' && varFilter !== 'skipped'}
             onclick={() => toggleVars(false)}
@@ -240,20 +233,20 @@
             {#if changedVars}<span class="lsbadge acc">{changedVars} angepasst</span>{/if}
           </button>
           {#if preview.links.length > 0}
-            <button class="lstab" class:on={tab === 'links'} aria-expanded={tab === 'links'} onclick={() => toggle('links')}>
+            <button class="tab" class:on={tab === 'links'} aria-expanded={tab === 'links'} onclick={() => toggle('links')}>
               <Icon name="link" size={14} /><b>{preview.links.length}</b>
               {preview.links.length === 1 ? 'Dienst' : 'Dienste'}
             </button>
           {/if}
           {#if preview.files.length > 0}
-            <button class="lstab" class:on={tab === 'files'} aria-expanded={tab === 'files'} onclick={() => toggle('files')}>
+            <button class="tab" class:on={tab === 'files'} aria-expanded={tab === 'files'} onclick={() => toggle('files')}>
               <Icon name="file" size={14} /><b>{preview.files.length}</b>
               {preview.files.length === 1 ? 'Datei' : 'Dateien'}
             </button>
           {/if}
           {#if preview.skipped.length > 0}
             <button
-              class="lstab warn"
+              class="tab warn"
               class:on={tab === 'vars' && varFilter === 'skipped'}
               aria-expanded={tab === 'vars' && varFilter === 'skipped'}
               data-local-skipped
@@ -263,7 +256,7 @@
             </button>
           {/if}
           {#if looseNotes.length > 0}
-            <button class="lstab warn" class:on={tab === 'notes'} aria-expanded={tab === 'notes'} onclick={() => toggle('notes')}>
+            <button class="tab warn" class:on={tab === 'notes'} aria-expanded={tab === 'notes'} onclick={() => toggle('notes')}>
               <Icon name="info" size={14} /><b>{looseNotes.length}</b>
               {looseNotes.length === 1 ? 'Hinweis' : 'Hinweise'}
             </button>
@@ -281,47 +274,47 @@
             bind:filter={varFilter}
           />
         {:else if tab === 'links'}
-          <div class="lspanel lslinks" data-local-links>
+          <div class="box links" data-local-links>
             {#each preview.links as l (`${l.namespace}/${l.pod ?? ''}/${l.service}:${l.port}`)}
               {@const kept = keptNames(l)}
               {@const users = usedBy(l)}
-              <code class="lssvc">{l.pod ? `${l.pod}.` : ''}{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port}</code>
-              <span class="lsline" aria-label="über einen Forward nach"></span>
+              <code class="svc">{l.pod ? `${l.pod}.` : ''}{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port}</code>
+              <span class="line" aria-label="über einen Forward nach"></span>
               {#if kept.length > 0}
-                <code class="lslocal" title={kept.join('\n')} data-kept>Name bleibt</code>
+                <code class="local" title={kept.join('\n')} data-kept>Name bleibt</code>
               {:else}
-                <code class="lslocal">localhost:{l.local_port}</code>
+                <code class="local">localhost:{l.local_port}</code>
               {/if}
-              <span class="lsused">
+              <span class="used">
                 {#each users as name (name)}<span class="lsbadge">{name}</span>{/each}
                 {#if l.pod && users.length === 0}<span class="lsbadge">Broker</span>{/if}
               </span>
             {/each}
           </div>
         {:else if tab === 'files'}
-          <div class="lspanel" data-local-files>
+          <div class="box" data-local-files>
             {#each preview.files as f (f.pod_path)}
               {@const fileNotes = preview.notes.filter((n) => n.about === f.pod_path)}
-              <div class="lsfile">
+              <div class="file">
                 <Icon name={f.secret ? 'lock' : 'file'} size={13} />
                 <code class="grow">{f.pod_path}</code>
                 {#if f.secret}<span class="lsbadge">Secret</span>{/if}
-                {#each fileNotes as n (n.text)}<span class="lsfnote"><Icon name="warn" size={12} />{n.text}</span>{/each}
+                {#each fileNotes as n (n.text)}<span class="iconnote filenote"><Icon name="warn" size={12} />{n.text}</span>{/each}
               </div>
             {/each}
-            <div class="lsfoot faint">Kopien unter <code title={preview.files_dir}>{preview.files_dir_short}</code></div>
+            <div class="foot faint">Kopien unter <code title={preview.files_dir}>{preview.files_dir_short}</code></div>
           </div>
         {:else if tab === 'notes'}
-          <div class="lspanel" data-local-notes>
+          <div class="box" data-local-notes>
             {#each looseNotes as n (`${n.about} ${n.text}`)}
-              <div class="lsfile"><Icon name="warn" size={13} /><code>{n.about}</code><span>{n.text}</span></div>
+              <div class="file"><Icon name="warn" size={13} /><code>{n.about}</code><span>{n.text}</span></div>
             {/each}
           </div>
         {/if}
       </section>
 
-      <section class="lssec">
-        <div class="lshead">
+      <section class="sec">
+        <div class="head">
           <h3>IntelliJ-Projekt</h3>
           <Info label="Was im Projekt landet">
             ocdeck legt im Projekt unter <code>.run/</code> eine Run-Konfiguration an. Vor jedem Start holt sie die Werte aus dem
@@ -340,8 +333,8 @@
           {#each preview.projects as dir (dir)}<option value={dir}></option>{/each}
         </datalist>
         {#if found}
-          <span class="lsfound" data-project-found title={found.main_class}>
-            <span class="lsok"><Icon name="check" size={13} /></span>
+          <span class="found" data-project-found title={found.main_class}>
+            <span class="tick"><Icon name="check" size={13} /></span>
             <code>{shortClass(found.main_class)}</code>
             <span class="faint">· Modul</span>
             <code>{found.module}</code>
@@ -352,23 +345,23 @@
       </section>
 
       {#if appPorts.length > 0}
-        <section class="lssec">
-          <div class="lshead">
+        <section class="sec">
+          <div class="head">
             <h3>Ports deiner App</h3>
             <Info label="Wozu die Ports">
               Auf diesen Ports lauscht deine App auf dem Rechner; ocdeck setzt <code>SERVER_PORT</code> und passende Variablen.
               Ist ein Port bei dir schon belegt, nimm einen anderen.
             </Info>
           </div>
-          <div class="lsports">
+          <div class="ports">
             {#each appPorts as p (p.port)}
               <span class="ell">{p.name ?? 'Port'}</span>
               <code class="faint">Pod {p.port}</code>
               <span class="faint">→</span>
-              <label class="lsport">
+              <label class="port">
                 <code class="faint">localhost:</code>
                 <input
-                  class="in"
+                  class="in sm"
                   type="number"
                   min="1"
                   max="65535"
@@ -382,18 +375,21 @@
         </section>
       {/if}
 
-      <section class="lssec">
-        <div class="lsintercept">
-          <input
+      <section class="sec">
+        <div class="intercept">
+          <!-- Den Namen gibt das <label for> daneben; das erkennt die Prüfung bei Buttons nicht. -->
+          <!-- svelte-ignore a11y_consider_explicit_label -->
+          <button
             id="local-intercept"
-            class="lsswitch"
-            type="checkbox"
-            bind:checked={intercept}
+            class="switch"
+            role="switch"
+            aria-checked={intercept}
             disabled={!canIntercept}
-            data-intercept
-          />
+            onclick={() => (intercept = !intercept)}
+            data-intercept><span></span></button
+          >
           <div class="grow">
-            <div class="row lstitle">
+            <div class="row title">
               <label for="local-intercept"><b>{appPorts.length === 0 ? 'Pods stoppen, solange meine App läuft' : 'Anfragen aus dem Cluster zu mir umleiten'}</b></label>
               <Info label="So funktioniert das Umleiten">
                 {#if appPorts.length === 0}
@@ -407,7 +403,7 @@
                 <p>Antwortet deine App 10 Minuten nicht oder endet ocdeck, läuft der Dienst von selbst wieder im Cluster.</p>
               </Info>
             </div>
-            <span class="faint lshint">
+            <span class="faint hint">
               {#if preview.protected}
                 Geht nicht: Der Cluster ist schreibgeschützt.
               {:else if preview.debug}
@@ -422,19 +418,264 @@
         </div>
       </section>
 
-      <div class="row lgfoot">
+      <footer class="row">
         {#if preview.setup}
-          <button class="btn sm" disabled={busy} onclick={remove}>Einrichtung entfernen</button>
+          <button class="btn sm" disabled={busy.on} onclick={remove}>Einrichtung entfernen</button>
         {/if}
-        <span class="grow"></span>
+        <span class="sp"></span>
         <button
           class="btn sm"
-          disabled={busy || !!otherUser}
+          disabled={busy.on || !!otherUser}
           title="Forwards öffnen und die Env-Datei schreiben, ohne Run-Konfiguration"
           onclick={() => setup(false)}>Ohne IntelliJ starten</button
         >
-        <button class="btn sm pri" disabled={busy || !found} onclick={() => setup(true)}>In IntelliJ einrichten</button>
-      </div>
+        <button class="btn sm pri" disabled={busy.on || !found} onclick={() => setup(true)}>In IntelliJ einrichten</button>
+      </footer>
     {/if}
   </div>
-</div>
+</Modal>
+
+<style>
+  .localwin {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: min(700px, calc(100vw - 32px));
+    max-height: 82vh;
+    padding: 18px 20px;
+    overflow: auto;
+  }
+  .localwin > header {
+    position: sticky;
+    top: -18px;
+    z-index: 1;
+    margin: -18px -20px -6px;
+    padding: 18px 20px 8px;
+    background: var(--bg);
+  }
+  .localwin h3 {
+    margin: 0;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    color: var(--fg2);
+  }
+  .localwin .banner {
+    margin: 0;
+  }
+  .sec {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  /* Was aus dem Cluster kommt: Reiter mit Zahlen */
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: none;
+    font-size: var(--fs-md);
+  }
+  .tab :global(svg) {
+    color: var(--fg3);
+  }
+  .tab b {
+    font-weight: 650;
+  }
+  .tab:hover {
+    border-color: var(--fg3);
+    background: var(--hover);
+  }
+  .tab.on {
+    border-color: var(--accent);
+    background: var(--active);
+  }
+  .tab.warn {
+    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  }
+  .tab.warn :global(svg) {
+    color: var(--warn);
+  }
+  .tab.warn.on {
+    border-color: var(--warn);
+  }
+  .filenote {
+    flex-basis: 100%;
+    padding-left: 19px;
+    color: var(--warn);
+  }
+  .links {
+    display: grid;
+    grid-template-columns: auto minmax(28px, 1fr) auto minmax(0, auto);
+    gap: 8px 10px;
+    align-items: center;
+    padding: 10px 12px;
+  }
+  .svc,
+  .local {
+    padding: 2px 7px;
+    border-radius: var(--r-sm);
+    white-space: nowrap;
+  }
+  .svc {
+    border: 1px solid var(--line);
+  }
+  .local {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+  .line {
+    position: relative;
+    height: 1px;
+    background: linear-gradient(90deg, var(--line), var(--accent));
+  }
+  .line::after {
+    content: '';
+    position: absolute;
+    top: -3.5px;
+    right: -1px;
+    border: 4px solid transparent;
+    border-left: 6px solid var(--accent);
+    border-right: 0;
+  }
+  .used {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .file {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 7px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .file > :global(svg) {
+    color: var(--fg3);
+  }
+  .file code {
+    overflow-wrap: anywhere;
+  }
+  .foot {
+    padding: 7px 12px;
+    font-size: var(--fs-xs);
+    overflow-wrap: anywhere;
+  }
+  .found {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-sm);
+  }
+  .tick {
+    display: inline-flex;
+    color: var(--ok);
+  }
+  .ports {
+    display: grid;
+    grid-template-columns: auto auto auto 1fr;
+    gap: 6px 10px;
+    align-items: center;
+  }
+  .port {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .port .in {
+    width: 88px;
+    font-family: var(--mono);
+    font-size: var(--fs-sm);
+  }
+  .intercept {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .intercept label {
+    cursor: pointer;
+  }
+  .title {
+    gap: 4px;
+  }
+  .hint {
+    font-size: var(--fs-sm);
+  }
+  /* Auf einer Linie mit der ersten Textzeile daneben. */
+  .intercept .switch {
+    margin-top: 1px;
+  }
+  .done {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .donehead {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: var(--fs-lg);
+  }
+  .steps {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .steps li {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .steps li > span {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--active);
+    font-size: var(--fs-2xs);
+    font-weight: 700;
+    transform: translateY(-1px);
+  }
+  .env {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px 5px 10px;
+    border-radius: var(--r-md);
+    background: var(--code);
+  }
+  .env .faint {
+    font-size: var(--fs-sm);
+    white-space: nowrap;
+  }
+  @media (max-width: 560px) {
+    .links {
+      grid-template-columns: auto minmax(20px, 1fr) auto;
+    }
+    .used {
+      grid-column: 1 / -1;
+    }
+    .ports {
+      grid-template-columns: auto auto;
+    }
+  }
+</style>

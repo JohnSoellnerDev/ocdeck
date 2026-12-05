@@ -4,63 +4,51 @@
   // Wunsch nach; die Pods starten dafür neu.
   import { onMount } from 'svelte';
   import { api, type WorkloadRef } from './api';
+  import { attempt, Busy, errorText, notify } from './feedback.svelte';
+  import { KIND_LABEL } from './format';
   import Icon from './Icon.svelte';
-  import { describe, isProtected, KIND_LABEL, notify, ui } from './state.svelte';
-  import type { LoggerInfo } from './types';
+  import Modal from './Modal.svelte';
+  import { isProtected } from './state.svelte';
+  import type { LoggersReply } from './types';
 
-  let { target }: { target: WorkloadRef } = $props();
+  let { target, onclose }: { target: WorkloadRef; onclose: () => void } = $props();
 
   /** Mehr Zeilen auf einmal liest niemand; die Suche grenzt ein. */
   const LIMIT = 60;
+  /** Welche Namen der Kern als Logger annimmt (`valid_logger` in src/actuator.rs). */
   const VALID = /^[A-Za-z0-9_.$-]{1,300}$/;
   /** So oft wird nach der Freigabe nachgesehen, ob ein neuer Pod bereit ist, und so lange. */
   const RESTART_POLL = 2000;
   const RESTART_WAIT = 180_000;
 
-  let loggers = $state<LoggerInfo[]>([]);
-  let levels = $state<string[]>([]);
-  let pods = $state(0);
-  let phase = $state<'loading' | 'ready' | 'hidden' | 'starting' | 'error'>('loading');
-  /** ocdeck hat /loggers freigegeben. */
-  let exposed = $state(false);
-  let problem = $state<string | null>(null);
-  /** Routes und Ingresses, über die /loggers nach der Freigabe von außen erreichbar wäre. */
-  let outside = $state<string[]>([]);
-  /** Bis dahin wird nach einer Freigabe nachgesehen. */
+  /** Die letzte Antwort des Kerns; sie bleibt, wenn eine spätere Anfrage scheitert. */
+  let reply = $state<LoggersReply | null>(null);
+  /** Die letzte Anfrage ist gescheitert. */
+  let failure = $state<string | null>(null);
+  /** Bis dahin wird nachgesehen; gilt schon beim Öffnen, falls eine Freigabe gerade erst begonnen hat. */
   let pollUntil = Date.now() + RESTART_WAIT;
   /** Die Pods sind in der Zeit nicht bereit geworden. */
   let gaveUp = $state(false);
   let filter = $state('');
-  let busy = $state(false);
+  const busy = new Busy();
   let search = $state<HTMLInputElement>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
   const locked = $derived(isProtected(target.context));
-  const close = () => (ui.loggers = null);
+  const loggers = $derived(reply?.state === 'ready' ? reply.loggers : []);
 
   async function load() {
     clearTimeout(timer);
     try {
-      const r = await api.loggers(target);
-      exposed = r.exposed;
-      problem = null;
-      if (r.state === 'ready') {
-        loggers = r.loggers;
-        levels = r.levels;
-        pods = r.pods;
-      } else if (r.state === 'hidden') {
-        outside = r.outside;
-      } else if (r.state === 'error') {
-        problem = r.message;
-      }
-      phase = r.state;
+      reply = await api.loggers(target);
+      failure = null;
     } catch (e) {
-      problem = describe(e).title;
-      phase = 'error';
+      failure = errorText(e);
     }
-    // Nach der Freigabe starten die Pods neu, und der Actuator braucht einen Moment.
-    const waiting = phase === 'starting' || (phase === 'error' && exposed);
+    // Nach der Freigabe starten die Pods neu, und der Actuator braucht einen Moment; bis dahin antwortet
+    // er mit einem Fehler oder gar nicht.
+    const waiting = !!reply?.exposed && (failure !== null || reply.state === 'starting' || reply.state === 'error');
     if (waiting && !closed) {
       if (Date.now() < pollUntil) timer = setTimeout(() => void load(), RESTART_POLL);
       else gaveUp = true;
@@ -88,77 +76,61 @@
     return VALID.test(name) && !loggers.some((l) => l.name === name) ? name : null;
   });
 
-  async function set(name: string, level: string | null) {
-    busy = true;
-    try {
-      const r = await api.setLogger(target, name, level);
-      if (r.failed.length > 0) notify(`${name}: in ${r.failed.length} von ${r.pods} Pods nicht gesetzt. ${r.failed[0].message}`, 'err');
-      else notify(level ? `${name} auf ${level}` : `${name} zurückgesetzt`);
-    } catch (e) {
-      notify(describe(e).title, 'err');
-    }
-    // Auch nach einem Fehler: Die Auswahl soll zeigen, was im Dienst wirklich gilt.
-    await load();
-    busy = false;
-  }
+  const set = (name: string, level: string | null) =>
+    busy.run(async () => {
+      await attempt(async () => {
+        const r = await api.setLogger(target, name, level);
+        if (r.failed.length > 0) notify(`${name}: in ${r.failed.length} von ${r.pods} Pods nicht gesetzt. ${r.failed[0].message}`, 'err');
+        else notify(level ? `${name} auf ${level}` : `${name} zurückgesetzt`);
+      });
+      // Auch nach einem Fehler: Die Auswahl soll zeigen, was im Dienst wirklich gilt.
+      await load();
+    });
 
-  async function expose() {
-    busy = true;
-    try {
-      await api.exposeLoggers(target);
-      notify(`${target.name} startet mit freigegebenem /loggers neu`);
-      pollUntil = Date.now() + RESTART_WAIT;
-      gaveUp = false;
-    } catch (e) {
-      notify(describe(e).title, 'err');
-    }
-    await load();
-    busy = false;
-  }
+  const expose = () =>
+    busy.run(async () => {
+      if (await attempt(() => api.exposeLoggers(target))) {
+        notify(`${target.name} startet mit freigegebenem /loggers neu`);
+        pollUntil = Date.now() + RESTART_WAIT;
+        gaveUp = false;
+      }
+      await load();
+    });
 
   async function conceal() {
-    busy = true;
-    try {
-      await api.concealLoggers(target);
-      notify(`${target.name} startet ohne Freigabe neu`);
-      close();
-    } catch (e) {
-      notify(describe(e).title, 'err');
-    }
-    busy = false;
+    if (await busy.run(() => api.concealLoggers(target), `${target.name} startet ohne Freigabe neu`)) onclose();
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={(e) => e.target === e.currentTarget && close()}>
-  <div class="logwin" role="dialog" aria-label="Log-Level von {target.name}">
+<Modal {onclose}>
+  <div class="win logwin" role="dialog" aria-label="Log-Level von {target.name}" tabindex="-1">
     <header class="row">
       <h2 class="grow ell">Log-Level · {target.name}</h2>
-      <button class="icon" aria-label="Schließen" onclick={close}><Icon name="x" /></button>
+      <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
     </header>
-    {#if phase === 'loading'}
+    {#if failure}
+      <div class="banner err">{failure}</div>
+    {:else if !reply}
       <div class="mut">Suche den Actuator …</div>
-    {:else if phase === 'error'}
-      <div class="banner err">{problem}</div>
-    {:else if phase === 'starting'}
+    {:else if reply.state === 'error'}
+      <div class="banner err">{reply.message}</div>
+    {:else if reply.state === 'starting'}
       <div class="mut" data-phase="starting">
         {gaveUp ? 'Noch kein neuer Pod bereit. Die Pod-Liste zeigt, warum.' : 'Pods starten neu …'}
       </div>
-    {:else if phase === 'hidden'}
-      {#if exposed}
+    {:else if reply.state === 'hidden'}
+      {#if reply.exposed}
         <div class="banner err">Trotz Freigabe antwortet /actuator/loggers nicht.</div>
       {:else}
         <div data-phase="hidden">Der Dienst gibt /actuator/loggers nicht frei.</div>
         {#if !locked}
-          {#if outside.length > 0}
+          {#if reply.outside.length > 0}
             <div class="warn" data-outside>
-              Über {outside.join(', ')} wäre /actuator/loggers dann auch von außerhalb des Clusters erreichbar.
+              Über {reply.outside.join(', ')} wäre /actuator/loggers dann auch von außerhalb des Clusters erreichbar.
             </div>
           {/if}
           <div class="row">
-            <button class="btn pri" disabled={busy} onclick={expose}>Freigeben und neu starten</button>
+            <button class="btn pri" disabled={busy.on} onclick={expose}>Freigeben und neu starten</button>
           </div>
           <div class="faint">
             Setzt MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE am {KIND_LABEL[target.kind]}, bis du die Freigabe beendest.
@@ -166,17 +138,18 @@
         {/if}
       {/if}
     {:else}
+      {@const { levels, pods } = reply}
       <input class="in" bind:this={search} bind:value={filter} placeholder="Logger oder Paket" aria-label="Logger suchen" />
-      <div class="lglist">
+      <div class="list">
         {#each matches.slice(0, LIMIT) as l (`${l.group}:${l.name}`)}
-          <div class="lgrow" data-logger={l.name}>
+          <div class="logger" data-logger={l.name}>
             <code class="grow ell" title={l.name}>{l.name}</code>
             {#if l.group}<span class="faint">Gruppe</span>{/if}
             <select
-              class="in"
+              class="in sm"
               class:inherited={!l.configured}
               value={l.configured ?? ''}
-              disabled={busy}
+              disabled={busy.on}
               aria-label="Level von {l.name}"
               onchange={(e) => set(l.name, e.currentTarget.value || null)}
             >
@@ -184,7 +157,7 @@
               {#each levels as level (level)}<option value={level}>{level}</option>{/each}
             </select>
             {#if l.configured && l.name !== 'ROOT'}
-              <button class="icon" aria-label="{l.name} zurücksetzen" title="Zurücksetzen" disabled={busy} onclick={() => set(l.name, null)}>
+              <button class="icon" aria-label="{l.name} zurücksetzen" title="Zurücksetzen" disabled={busy.on} onclick={() => set(l.name, null)}>
                 <Icon name="x" size={13} />
               </button>
             {:else}
@@ -193,9 +166,9 @@
           </div>
         {/each}
         {#if fresh}
-          <div class="lgrow" data-logger={fresh}>
+          <div class="logger" data-logger={fresh}>
             <code class="grow ell" title={fresh}>{fresh}</code>
-            <select class="in inherited" value="" disabled={busy} aria-label="Level von {fresh}" onchange={(e) => set(fresh, e.currentTarget.value)}>
+            <select class="in sm inherited" value="" disabled={busy.on} aria-label="Level von {fresh}" onchange={(e) => set(fresh, e.currentTarget.value)}>
               <option value="" disabled>Level</option>
               {#each levels as level (level)}<option value={level}>{level}</option>{/each}
             </select>
@@ -210,11 +183,49 @@
         {pods === 1 ? 'Gilt bis zum nächsten Neustart des Pods.' : `Gilt in allen ${pods} Pods bis zu ihrem nächsten Neustart.`}
       </div>
     {/if}
-    {#if exposed && !locked && phase !== 'loading'}
-      <div class="row lgfoot">
-        <span class="grow"></span>
-        <button class="btn sm" disabled={busy} onclick={conceal}>Freigabe beenden</button>
-      </div>
+    {#if reply?.exposed && !locked}
+      <footer class="row">
+        <span class="sp"></span>
+        <button class="btn sm" disabled={busy.on} onclick={conceal}>Freigabe beenden</button>
+      </footer>
     {/if}
   </div>
-</div>
+</Modal>
+
+<style>
+  .logwin {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(560px, calc(100vw - 32px));
+    max-height: 70vh;
+    padding: 18px 20px;
+  }
+  .logwin .banner {
+    margin: 0;
+  }
+  .list {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: auto;
+  }
+  .logger {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    border-bottom: 1px solid var(--line);
+  }
+  .logger select.in {
+    width: 104px;
+    padding: 0 6px;
+  }
+  .logger select.inherited {
+    color: var(--fg2);
+  }
+  .logger .gap {
+    width: 28px;
+    flex: none;
+  }
+</style>
