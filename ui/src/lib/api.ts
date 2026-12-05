@@ -100,6 +100,13 @@ const scope = (context: string, namespace?: string) => query(namespace === undef
 
 export type WorkloadRef = { context: string; namespace: string; kind: WorkloadInfo['kind']; name: string };
 
+export const workloadRef = (context: string, namespace: string, w: Pick<WorkloadInfo, 'kind' | 'name'>): WorkloadRef => ({
+  context,
+  namespace,
+  kind: w.kind,
+  name: w.name,
+});
+
 /** Ein Container, in dessen Dateien gelesen wird; `name` ist der Pod. */
 export type FileTarget = { context: string; namespace: string; name: string; container: string };
 

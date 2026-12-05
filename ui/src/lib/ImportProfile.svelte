@@ -2,9 +2,11 @@
   // Nimmt ein geteiltes Profil an: die Zeile aus dem Chat oder die Profildatei.
   // Danach öffnet sich der Editor; gespeichert wird erst, wenn der Empfänger das Profil gesehen hat.
   import { onMount } from 'svelte';
+  import { importShared } from './draft';
   import { dropzone } from './dropzone';
+  import Modal from './Modal.svelte';
   import { parseShared } from './share';
-  import { importShared, ui } from './state.svelte';
+  import { ui } from './state.svelte';
 
   let text = $state('');
   let problem = $state<string | null>(null);
@@ -14,7 +16,7 @@
 
   onMount(() => area?.focus());
 
-  const close = () => (ui.importing = false);
+  const close = () => (ui.dialog = null);
 
   function take(input: string) {
     try {
@@ -36,10 +38,7 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={(e) => e.target === e.currentTarget && close()}>
+<Modal onclose={close}>
   <div
     class="importwin"
     class:drag={dragging}
@@ -85,4 +84,4 @@
       </div>
     </form>
   </div>
-</div>
+</Modal>

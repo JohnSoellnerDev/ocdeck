@@ -1,34 +1,29 @@
 <script lang="ts">
   // Ein Profil: seine Forwards mit Schalter und Zustand, darunter der Block für die application.properties.
   import { inApp } from './api';
+  import { duplicateProfile, editProfile, emptyForward } from './draft';
+  import { attempt, Busy, copyText } from './feedback.svelte';
+  import { forwardLabel, STATE_LABEL, STATE_TONE } from './format';
   import Icon from './Icon.svelte';
   import {
-    STATE_LABEL,
-    STATE_TONE,
-    attempt,
     copyProperties,
-    copyText,
     deleteProfile,
-    duplicateProfile,
-    editProfile,
-    emptyForward,
-    forwardLabel,
     forwardOn,
     forwardState,
+    openExternal,
     profileRunning,
+    saveProfileFile,
+    shareProfile,
     toggleForward,
     toggleProfile,
     ui,
-    openExternal,
-    saveProfileFile,
-    shareProfile,
     writeProperties,
   } from './state.svelte';
   import type { Profile } from './types';
 
   let { profile }: { profile: Profile } = $props();
 
-  let busy = $state(false);
+  const busy = new Busy();
   let menu = $state(false);
   let confirmDelete = $state(false);
   let menuWrap = $state<HTMLElement>();
@@ -39,12 +34,6 @@
   // Nur bei Ports, hinter denen üblicherweise HTTP läuft, lohnt ein Link in den Browser.
   const HTTP_PORTS = new Set([80, 443, 3000, 4200, 5000, 8443, 9000, 9090]);
   const looksHttp = (port: number) => HTTP_PORTS.has(port) || (port >= 8000 && port <= 8099);
-
-  async function run(action: () => Promise<unknown>) {
-    busy = true;
-    await attempt(action);
-    busy = false;
-  }
 
   function closeMenu() {
     menu = false;
@@ -67,8 +56,8 @@
     <button
       class="btn"
       class:pri={!running}
-      disabled={busy || profile.forwards.length === 0}
-      onclick={() => run(() => toggleProfile(profile))}
+      disabled={busy.on || profile.forwards.length === 0}
+      onclick={() => busy.run(() => toggleProfile(profile))}
     >
       {running ? 'Stoppen' : 'Starten'}
     </button>
@@ -98,7 +87,7 @@
             >
           {/if}
           {#if confirmDelete}
-            <button role="menuitem" class="danger" disabled={busy} onclick={() => run(() => deleteProfile(profile.id))}>
+            <button role="menuitem" class="danger" disabled={busy.on} onclick={() => busy.run(() => deleteProfile(profile.id))}>
               <Icon name="trash" />Wirklich löschen?
             </button>
           {:else}

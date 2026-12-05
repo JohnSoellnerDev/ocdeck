@@ -2,8 +2,10 @@
   // Details zu einem Pod: oben die wahrscheinliche Ursache, wenn er nicht läuft, darunter die Container mit
   // Zustand und dem Ende des vorherigen Laufs, zuletzt die Ereignisse.
   import { api, ApiError } from './api';
+  import { attempt, errorText, notify } from './feedback.svelte';
+  import { age, imageTag, SEVERITY_TONE } from './format';
   import Icon from './Icon.svelte';
-  import { age, attempt, errorText, imageTag, isProtected, notify, showLogs, ui } from './state.svelte';
+  import { isProtected, showLogs, ui } from './state.svelte';
   import type { Diagnosis, EventInfo, PodDetail } from './types';
 
   let { context, namespace, name, reload }: { context: string; namespace: string; name: string; reload: () => void } = $props();
@@ -20,7 +22,9 @@
   let now = $state(Date.now());
 
   const locked = $derived(isProtected(context));
-  const tone = $derived(detail ? (detail.severity === 'error' ? 'err' : detail.severity) : 'mut');
+  const tone = $derived(detail ? SEVERITY_TONE[detail.severity] : 'mut');
+  /** Ein Container, der läuft oder regulär fertig ist. Der Kern schickt den Zustand nur als Anzeigetext (src/cluster.rs). */
+  const calm = (state: string) => state === 'läuft' || state.startsWith('beendet: Completed');
 
   $effect(() => {
     const pod = name;
@@ -74,7 +78,8 @@
 
   function open(view: 'files' | 'shell') {
     if (!detail) return;
-    ui[view] = { context, namespace, pod: name, containers: detail.containers.filter((c) => !c.init).map((c) => c.name) };
+    const containers = detail.containers.filter((c) => !c.init).map((c) => c.name);
+    ui.dialog = { kind: view, pod: { context, namespace, pod: name, containers } };
   }
 
   async function remove() {
@@ -136,7 +141,7 @@
           {#if c.init}<span class="faint">init</span>{/if}
           <span class="faint ell" title={c.image}>{imageTag(c.image)}</span>
           <span class="sp"></span>
-          <span class={c.state === 'läuft' ? 'mut' : c.state.startsWith('beendet: Completed') ? 'mut' : 'warn'}>{c.state}</span>
+          <span class={calm(c.state) ? 'mut' : 'warn'}>{c.state}</span>
         </div>
         {#if c.last}
           <div class="last">

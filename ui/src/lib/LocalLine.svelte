@@ -1,18 +1,10 @@
 <script lang="ts">
   // Die Zeile zu einem lokalen Start: Forwards zu den Diensten, und ob die Anfragen aus dem Cluster
   // gerade an die App auf dem Rechner gehen. Zeigt auch, wenn ein anderer den Dienst umgeleitet hat.
-  import { api, type WorkloadRef } from './api';
+  import { api, workloadRef } from './api';
+  import { Busy } from './feedback.svelte';
   import Info from './Info.svelte';
-  import {
-    attempt,
-    forwardState,
-    isProtected,
-    loadLocalRuns,
-    localRun,
-    localSetupId,
-    notify,
-    ui,
-  } from './state.svelte';
+  import { forwardState, isProtected, loadLocalRuns, localRun, localSetupId, ui } from './state.svelte';
   import type { WorkloadInfo } from './types';
 
   let {
@@ -22,8 +14,8 @@
     reload = () => {},
   }: { w: WorkloadInfo; context: string; namespace: string; reload?: () => void } = $props();
 
-  let busy = $state(false);
-  const ref = $derived<WorkloadRef>({ context, namespace, kind: w.kind, name: w.name });
+  const busy = new Busy();
+  const ref = $derived(workloadRef(context, namespace, w));
   const locked = $derived(isProtected(context));
   const run = $derived(localRun(ref));
   const setupId = $derived(localSetupId(ref));
@@ -81,18 +73,11 @@
     return { tone: 'warn', label: '', detail: null, hint: null };
   });
 
-  async function act(action: 'back' | 'stop' | 'connect' | 'restore') {
-    busy = true;
-    const done = { back: `${w.name} läuft wieder im Cluster`, stop: 'Lokaler Start beendet', connect: 'Wieder verbunden', restore: `${w.name} läuft wieder im Cluster` }[action];
-    const ok = await attempt(async () => {
-      if (action === 'back' && run) await api.localBack(run.id);
-      else if (action === 'stop' && run) await api.localStop(run.id);
-      else if (action === 'connect' && setupId) await api.localPrepare(setupId);
-      else if (action === 'restore') await api.localRestore(ref);
+  async function act(call: () => Promise<unknown>, done: string) {
+    await busy.run(async () => {
+      await call();
       await loadLocalRuns();
-    });
-    if (ok) notify(done);
-    busy = false;
+    }, done);
     reload();
   }
 </script>
@@ -116,16 +101,16 @@
     <span class="grow"></span>
     {#if run?.redirect}
       {#if !locked && !run.redirect.returning_ms}
-        <button class="btn sm" disabled={busy} onclick={() => act('back')}>Zurück in den Cluster</button>
+        <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.localBack(run.id), `${w.name} läuft wieder im Cluster`)}>Zurück in den Cluster</button>
       {/if}
     {:else if w.local && !locked}
       {#if w.local.user === ui.user && setupId}
-        <button class="btn sm" disabled={busy} onclick={() => act('connect')}>Verbinden</button>
+        <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.localPrepare(setupId), 'Wieder verbunden')}>Verbinden</button>
       {/if}
-      <button class="btn sm" disabled={busy} onclick={() => act('restore')}>Zurückholen</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.localRestore(ref), `${w.name} läuft wieder im Cluster`)}>Zurückholen</button>
     {/if}
     {#if run}
-      <button class="btn sm" disabled={busy} onclick={() => act('stop')}>Beenden</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.localStop(run.id), 'Lokaler Start beendet')}>Beenden</button>
     {/if}
   </div>
 </div>

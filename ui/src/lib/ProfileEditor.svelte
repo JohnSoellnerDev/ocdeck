@@ -4,18 +4,11 @@
   // Eine Zeile kann statt auf einen Service auf eine Adresse außerhalb zeigen; sie nennt dann den Pod, über den es läuft.
   import { onMount } from 'svelte';
   import { api } from './api';
+  import { addDraftForward, rematchDraft, saveDraft, suggestLocalPort, type Draft, type DraftForward } from './draft';
+  import { attempt, errorText } from './feedback.svelte';
   import Icon from './Icon.svelte';
-  import {
-    addDraftForward,
-    attempt,
-    errorText,
-    rematchDraft,
-    saveDraft,
-    suggestLocalPort,
-    ui,
-    type Draft,
-    type DraftForward,
-  } from './state.svelte';
+  import { latest } from './latest';
+  import { ui } from './state.svelte';
   import type { NamespaceInfo, ServiceInfo, WorkloadInfo } from './types';
 
   // Der Editor wird nur gezeigt, solange es einen Entwurf gibt. Der leere Ersatz fängt den
@@ -39,12 +32,11 @@
   $effect(() => {
     const context = draft.context;
     if (!context) return;
-    let current = true;
-    api.namespaces(context).then(
-      (r) => current && (namespaces = r.namespaces),
-      () => current && (namespaces = []),
+    return latest(
+      () => api.namespaces(context),
+      (r) => (namespaces = r.namespaces),
+      () => (namespaces = []),
     );
-    return () => (current = false);
   });
 
   let firstLoad = true;
@@ -53,26 +45,20 @@
     const namespace = draft.namespace.trim();
     services = [];
     if (!context || !validNamespace(namespace)) return;
-    let current = true;
     // Beim Öffnen sofort laden; danach kurz warten, damit nicht jeder Tastendruck eine Abfrage auslöst.
     const delay = firstLoad ? 0 : 350;
     firstLoad = false;
-    const timer = setTimeout(() => {
-      api.services(context, namespace).then(
-        (r) => {
-          if (!current) return;
-          services = r.services;
-          // Ziele, die schon eingetippt wurden, bevor die Services da waren, jetzt nachziehen.
-          draft.forwards.forEach(targetChosen);
-        },
-        // Ohne Vorschläge lässt sich das Ziel weiter von Hand eintragen.
-        () => current && (services = []),
-      );
-    }, delay);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
+    return latest(
+      () => api.services(context, namespace),
+      (r) => {
+        services = r.services;
+        // Ziele, die schon eingetippt wurden, bevor die Services da waren, jetzt nachziehen.
+        draft.forwards.forEach(targetChosen);
+      },
+      // Ohne Vorschläge lässt sich das Ziel weiter von Hand eintragen.
+      () => (services = []),
+      delay,
+    );
   });
 
   // Vorschläge für „über“: erst laden, wenn es eine Zeile mit externer Adresse gibt.
@@ -82,17 +68,12 @@
     const namespace = draft.namespace.trim();
     workloads = [];
     if (!anyExternal || !context || !validNamespace(namespace)) return;
-    let current = true;
-    const timer = setTimeout(() => {
-      api.workloads(context, namespace).then(
-        (r) => current && (workloads = r.workloads),
-        () => current && (workloads = []),
-      );
-    }, 350);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
+    return latest(
+      () => api.workloads(context, namespace),
+      (r) => (workloads = r.workloads),
+      () => (workloads = []),
+      350,
+    );
   });
 
   const otherLocalPorts = (f: DraftForward) => draft.forwards.filter((o) => o !== f).flatMap((o) => (o.local_port ? [o.local_port] : []));
