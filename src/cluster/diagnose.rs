@@ -9,10 +9,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{
-    cluster::EventInfo,
-    kube::{self, condition, i64_at, is_true, list, str_at, Container, PortRef},
-};
+use super::pods::EventInfo;
+use crate::kube::{self, condition, i64_at, is_true, list, str_at, Container, PortRef};
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Diagnosis {
