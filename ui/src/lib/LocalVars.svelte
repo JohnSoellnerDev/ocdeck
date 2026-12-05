@@ -140,7 +140,7 @@
               {/if}
             {/if}
             {#each notesFor(v.name) as n (n.text)}
-              <span class="lsnote"><Icon name="info" size={12} />{n.text}</span>
+              <span class="iconnote lsnote"><Icon name="info" size={12} />{n.text}</span>
             {/each}
           </div>
           {#if !v.secret && v.value !== ''}
@@ -332,19 +332,9 @@
     text-decoration: line-through;
     text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
   }
-  .lsnote {
-    display: inline-flex;
-    align-items: flex-start;
-    gap: 5px;
-    color: var(--fg2);
-    font-size: var(--fs-xs);
-  }
-  .lsnote :global(svg) {
-    flex: none;
-    margin-top: 2px;
-  }
   /* Ein Hinweis ist Text, kein Wert: Er steht zwar im Wert (Monospace), aber in normaler Schrift. */
   .lsnote {
+    color: var(--fg2);
     font-family: var(--sans);
   }
   .lscp {

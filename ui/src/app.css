@@ -139,6 +139,9 @@ input[type='number']::-webkit-outer-spin-button {
 .faint {
   color: var(--fg3);
 }
+.lock {
+  color: var(--warn);
+}
 .sp {
   flex: 1;
 }
@@ -157,8 +160,7 @@ input[type='number']::-webkit-outer-spin-button {
   gap: 8px;
 }
 
-/* Grundaufteilung */
-
+/* Leere Fläche mit einem Hinweis in der Mitte */
 .empty {
   flex: 1;
   display: flex;
@@ -223,7 +225,6 @@ input[type='number']::-webkit-outer-spin-button {
   background: currentColor;
   flex: none;
 }
-/* Global, obwohl nur Klassen aus dem Skript dahin führen (STATE_TONE, profileTone). */
 .dot.off {
   color: var(--fg3);
   background: none;
@@ -251,6 +252,9 @@ input[type='number']::-webkit-outer-spin-button {
   color: var(--fg);
   text-decoration: none;
 }
+.icon.active {
+  color: var(--accent);
+}
 .btn {
   height: 30px;
   padding: 0 13px;
@@ -271,6 +275,20 @@ input[type='number']::-webkit-outer-spin-button {
 .btn.pri:hover:not(:disabled) {
   background: var(--accent);
   filter: brightness(1.1);
+}
+.btn.danger {
+  background: var(--err);
+  border-color: transparent;
+  color: #fff;
+}
+.btn.danger:hover:not(:disabled) {
+  background: var(--err);
+  filter: brightness(1.1);
+}
+.btn.sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: var(--fs-md);
 }
 .btn:disabled {
   opacity: 0.45;
@@ -343,9 +361,7 @@ input[type='number']::-webkit-outer-spin-button {
   background: var(--bg);
 }
 .in::placeholder,
-.title::placeholder,
-.search input::placeholder,
-.palette input::placeholder {
+.search input::placeholder {
   color: var(--fg3);
 }
 
@@ -560,28 +576,6 @@ td:last-child {
   }
 }
 
-/* Kleine Bedienelemente */
-.btn.sm {
-  height: 26px;
-  padding: 0 10px;
-  font-size: var(--fs-md);
-}
-.btn.danger {
-  background: var(--err);
-  border-color: transparent;
-  color: #fff;
-}
-.btn.danger:hover:not(:disabled) {
-  background: var(--err);
-  filter: brightness(1.1);
-}
-.icon.active {
-  color: var(--accent);
-}
-.lock {
-  color: var(--warn);
-}
-
 
 /* Werkzeuge einer Zeile, sichtbar beim Überfahren */
 .tools {
@@ -699,6 +693,17 @@ button.v:hover {
   flex-direction: column;
   border: 1px solid var(--line);
   border-radius: var(--r-xl);
+}
+/* Ein kurzer Hinweis mit Symbol davor; bei mehreren Zeilen bleibt das Symbol oben. */
+.iconnote {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: var(--fs-xs);
+}
+.iconnote svg {
+  flex: none;
+  margin-top: 2px;
 }
 .lsbadge {
   display: inline-flex;

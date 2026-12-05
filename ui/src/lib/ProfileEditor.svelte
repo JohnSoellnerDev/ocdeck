@@ -248,6 +248,9 @@
     font-weight: 650;
     letter-spacing: -0.015em;
   }
+  .title::placeholder {
+    color: var(--fg3);
+  }
   .title:hover,
   .title:focus {
     box-shadow: 0 1px 0 var(--line);

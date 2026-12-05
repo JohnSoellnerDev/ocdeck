@@ -105,6 +105,9 @@
     background: none;
     font-size: var(--fs-xl);
   }
+  .palette input::placeholder {
+    color: var(--fg3);
+  }
   .results {
     max-height: 330px;
     padding: 6px;
