@@ -83,11 +83,11 @@
   }
 </script>
 
-<div class="gnote dbg" data-local={w.name}>
+<div class="gnote" data-local={w.name}>
   <div class="row">
     <span class="dot {line.tone}"></span>
     <b class="headline">{line.label}</b>
-    {#if line.detail}<code class="where ell" title={line.detail}>{line.detail}</code>{/if}
+    {#if line.detail}<code class="more ell" title={line.detail}>{line.detail}</code>{/if}
     {#if line.hint}<Info label="Was das heißt">{line.hint}</Info>{/if}
     {#if run && !run.redirect && run.links.length > 0}
       <Info label="Forwards zu den Diensten">
@@ -133,7 +133,7 @@
     font-weight: 600;
     white-space: nowrap;
   }
-  .where {
+  .more {
     min-width: 0;
     color: var(--fg2);
   }

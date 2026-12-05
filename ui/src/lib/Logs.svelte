@@ -62,7 +62,7 @@
   </button>
   <button class="icon" aria-label="Anzeige leeren" title="Anzeige leeren" onclick={() => stream?.clear()}><Icon name="trash" size={14} /></button>
 </div>
-{#if debugged}<DebugLine w={debugged} {context} {namespace} />{/if}
+{#if debugged}<DebugLine w={debugged} {context} {namespace} aboveLogs />{/if}
 <!-- Eine andere Auswahl beginnt von vorn: leere Anzeige, ohne Hinweis, am Ende. -->
 {#key `${context}/${namespace}/${ui.logScope}/${ui.logPrevious}`}
   <LogStream bind:this={stream} {context} {namespace} previous={ui.logPrevious} pods={targets} {filter}>

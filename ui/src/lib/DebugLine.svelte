@@ -12,7 +12,15 @@
     context,
     namespace,
     reload = () => {},
-  }: { w: WorkloadInfo; context: string; namespace: string; reload?: () => void } = $props();
+    aboveLogs = false,
+  }: {
+    w: WorkloadInfo;
+    context: string;
+    namespace: string;
+    reload?: () => void;
+    /** Steht über den Logs statt unter einem Gruppenkopf der Pod-Liste. */
+    aboveLogs?: boolean;
+  } = $props();
 
   const busy = new Busy();
   const ref = $derived(workloadRef(context, namespace, w));
@@ -58,7 +66,7 @@
   }
 </script>
 
-<div class="gnote dbg" data-debug={w.name}>
+<div class="gnote" class:logs={aboveLogs} data-debug={w.name}>
   <div class="row">
     <span class="dot {line.tone}"></span>
     <span class="grow ell" title={line.text}>{line.text}</span>
@@ -78,3 +86,9 @@
     </span>
   {/if}
 </div>
+
+<style>
+  .logs {
+    margin: 0 0 10px;
+  }
+</style>

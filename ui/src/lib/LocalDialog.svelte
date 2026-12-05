@@ -204,10 +204,10 @@
         {/if}
         {@render envFile(result.env_file)}
       </div>
-      <div class="row lgfoot">
+      <footer class="row">
         <span class="sp"></span>
         <button class="btn sm pri" onclick={onclose}>Fertig</button>
-      </div>
+      </footer>
     {:else}
       {#if otherUser}
         <div class="banner warn" data-other-user>Der Dienst läuft gerade lokal bei {otherUser}.</div>
@@ -418,7 +418,7 @@
         </div>
       </section>
 
-      <div class="row lgfoot">
+      <footer class="row">
         {#if preview.setup}
           <button class="btn sm" disabled={busy.on} onclick={remove}>Einrichtung entfernen</button>
         {/if}
@@ -430,7 +430,7 @@
           onclick={() => setup(false)}>Ohne IntelliJ starten</button
         >
         <button class="btn sm pri" disabled={busy.on || !found} onclick={() => setup(true)}>In IntelliJ einrichten</button>
-      </div>
+      </footer>
     {/if}
   </div>
 </Modal>
