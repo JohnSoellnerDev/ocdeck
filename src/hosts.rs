@@ -253,11 +253,14 @@ pub struct Target {
     pub forward_port: u16,
 }
 
-/// Welcher Forward eine Verbindung bekommt: der zum Namen aus dem Handshake, sonst der erste
-/// (Services stehen vor Pods).
+/// Welcher Forward eine Verbindung bekommt: der zum Namen aus dem Handshake, sonst ein Service,
+/// sonst der erste.
 pub fn pick(targets: &[Target], host: Option<&str>) -> Option<u16> {
     let host = host.map(|h| h.trim_end_matches('.').to_ascii_lowercase());
-    host.and_then(|h| targets.iter().find(|t| t.host == h)).or_else(|| targets.first()).map(|t| t.forward_port)
+    host.and_then(|h| targets.iter().find(|t| t.host == h))
+        .or_else(|| targets.iter().find(|t| !t.pod))
+        .or_else(|| targets.first())
+        .map(|t| t.forward_port)
 }
 
 /// Die Adressen, an denen ocdeck für die lokalen Starts annimmt.
@@ -412,14 +415,13 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_goes_to_its_name_or_the_first_target() {
-        let targets = vec![
-            Target { pod: false, host: "kafka-bootstrap.orders-dev.svc".into(), forward_port: 15001 },
-            Target { pod: true, host: "kafka-0.kafka-brokers.orders-dev.svc".into(), forward_port: 15002 },
-        ];
+    fn a_connection_goes_to_its_name_or_a_service() {
+        let broker = Target { pod: true, host: "kafka-0.kafka-brokers.orders-dev.svc".into(), forward_port: 15002 };
+        let targets = vec![broker.clone(), Target { pod: false, host: "kafka-bootstrap.orders-dev.svc".into(), forward_port: 15001 }];
         assert_eq!(pick(&targets, Some("KAFKA-0.kafka-brokers.orders-dev.svc.")), Some(15002));
         assert_eq!(pick(&targets, Some("other")), Some(15001));
         assert_eq!(pick(&targets, None), Some(15001));
+        assert_eq!(pick(&[broker], None), Some(15002));
         assert_eq!(pick(&[], None), None);
     }
 
