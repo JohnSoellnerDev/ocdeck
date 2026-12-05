@@ -3,7 +3,7 @@
   import { untrack } from 'svelte';
   import { api } from './api';
   import Icon from './Icon.svelte';
-  import { attempt, copyText, describe } from './state.svelte';
+  import { attempt, copyText, errorText } from './state.svelte';
   import type { ConfigMapInfo, SecretInfo } from './types';
 
   let { context, namespace, refresh }: { context: string; namespace: string; refresh: number } = $props();
@@ -25,9 +25,9 @@
       if (!current) return;
       const failed: string[] = [];
       if (maps.status === 'fulfilled') configmaps = maps.value.configmaps;
-      else failed.push(`ConfigMaps: ${describe(maps.reason).title}`);
+      else failed.push(`ConfigMaps: ${errorText(maps.reason)}`);
       if (secs.status === 'fulfilled') secrets = secs.value.secrets;
-      else failed.push(`Secrets: ${describe(secs.reason).title}`);
+      else failed.push(`Secrets: ${errorText(secs.reason)}`);
       problems = failed;
       loaded = true;
     });

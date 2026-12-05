@@ -11,8 +11,8 @@
   import Pods from './Pods.svelte';
   import {
     attempt,
-    describe,
     draftForwardFor,
+    errorText,
     findForward,
     isFavorite,
     openExternal,
@@ -20,7 +20,6 @@
     toggleFavorite,
     ui,
     type ExplorerTab,
-    type Problem,
   } from './state.svelte';
   import type { NamespaceInfo, PodInfo, RouteInfo, ServiceInfo, WorkloadInfo } from './types';
 
@@ -28,7 +27,7 @@
   const LAST_KEY = 'ocdeck-last-namespace';
 
   let namespaces = $state<NamespaceInfo[]>([]);
-  let nsProblem = $state<Problem | null>(null);
+  let nsProblem = $state<string | null>(null);
   let nsLoading = $state(false);
   let filter = $state('');
 
@@ -36,7 +35,7 @@
   let services = $state<ServiceInfo[]>([]);
   let routes = $state<RouteInfo[]>([]);
   let workloads = $state<WorkloadInfo[]>([]);
-  let dataProblem = $state<Problem | null>(null);
+  let dataProblem = $state<string | null>(null);
   let dataLoaded = $state(false);
   let loading = $state(false);
   let now = $state(Date.now());
@@ -91,7 +90,7 @@
       if (ui.context !== context) return;
       namespaces = [];
       ui.namespace = null;
-      nsProblem = describe(e);
+      nsProblem = errorText(e);
     } finally {
       if (ui.context === context) nsLoading = false;
     }
@@ -122,7 +121,7 @@
       dataProblem = null;
       if (ui.tab === 'routes' && routes.length === 0) ui.tab = 'pods';
     } catch (e) {
-      if (mine === request) dataProblem = describe(e);
+      if (mine === request) dataProblem = errorText(e);
     } finally {
       if (mine === request) {
         loading = false;
@@ -184,7 +183,7 @@
     </label>
     {#if nsProblem}
       <div class="note">
-        <span class="err">{nsProblem.title}</span>
+        <span class="err">{nsProblem}</span>
         <button class="lnk" onclick={() => void loadNamespaces(ui.context)}><Icon name="refresh" size={13} />Erneut versuchen</button>
       </div>
     {:else if !nsLoading && namespaces.length === 0}
@@ -225,9 +224,7 @@
       </div>
 
       {#if dataProblem && ui.tab !== 'config' && ui.tab !== 'compare'}
-        <div class="banner err">
-          {dataProblem.title}{#if dataProblem.detail}. {dataProblem.detail}{/if}
-        </div>
+        <div class="banner err">{dataProblem}</div>
       {/if}
 
       {#if ui.tab === 'pods'}

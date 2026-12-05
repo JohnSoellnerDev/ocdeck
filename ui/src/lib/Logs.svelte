@@ -5,7 +5,7 @@
   import { api, followLogs } from './api';
   import DebugLine from './DebugLine.svelte';
   import Icon from './Icon.svelte';
-  import { debugForward, debugSession, describe, ui } from './state.svelte';
+  import { debugForward, debugSession, errorText, ui } from './state.svelte';
   import type { LogLine, LogMessage, PodInfo, WorkloadInfo } from './types';
 
   let { context, namespace, pods, workloads }: { context: string; namespace: string; pods: PodInfo[]; workloads: WorkloadInfo[] } =
@@ -151,7 +151,7 @@
           r.lines.forEach(add);
           if (r.lines.length === 0) note = 'Der vorherige Lauf hat nichts ausgegeben.';
         },
-        (e) => current && (note = describe(e).title),
+        (e) => current && (note = errorText(e)),
       );
       return () => (current = false);
     }

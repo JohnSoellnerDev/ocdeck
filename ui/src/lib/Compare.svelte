@@ -3,7 +3,7 @@
   import { untrack } from 'svelte';
   import { api } from './api';
   import Icon from './Icon.svelte';
-  import { describe, imageTag, ui } from './state.svelte';
+  import { errorText, imageTag, ui } from './state.svelte';
   import type { ConfigMapInfo, WorkloadInfo } from './types';
 
   let { context, namespace }: { context: string; namespace: string } = $props();
@@ -40,7 +40,7 @@
         choices = r.namespaces.map((n) => n.name).filter((n) => c !== context || n !== base);
         if (!choices.includes(untrack(() => otherNamespace))) otherNamespace = sibling(base, choices);
       },
-      (e) => current && ((choices = []), (problem = describe(e).title)),
+      (e) => current && ((choices = []), (problem = errorText(e))),
     );
     return () => (current = false);
   });
@@ -60,7 +60,7 @@
     let current = true;
     Promise.all([load(c, n), load(oc, on)]).then(
       ([a, b]) => current && ((left = a), (right = b)),
-      (e) => current && (problem = describe(e).title),
+      (e) => current && (problem = errorText(e)),
     );
     return () => (current = false);
   });

@@ -230,8 +230,7 @@ export async function attempt(action: () => Promise<unknown>): Promise<boolean> 
     await action();
     return true;
   } catch (e) {
-    const p = describe(e);
-    notify(p.detail ? `${p.title}. ${p.detail}` : p.title, 'err');
+    notify(errorText(e), 'err');
     return false;
   }
 }
@@ -261,6 +260,12 @@ export function describe(e: unknown): Problem {
     default:
       return { kind, title: raw, detail: null };
   }
+}
+
+/** Ein Fehler als ein Satz zum Anzeigen, mit dem Detail, etwa der Meldung von `oc`. */
+export function errorText(e: unknown): string {
+  const p = describe(e);
+  return p.detail ? `${p.title}. ${p.detail}` : p.title;
 }
 
 export async function start() {
@@ -301,7 +306,7 @@ export async function start() {
     ui.loaded = true;
   } catch (e) {
     if (e instanceof ApiError && e.kind === 'token') ui.tokenMissing = true;
-    else ui.fatal = describe(e).title;
+    else ui.fatal = errorText(e);
     return;
   }
   void checkLogin();

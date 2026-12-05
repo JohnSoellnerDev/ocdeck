@@ -7,7 +7,7 @@
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
   import LocalVars, { type VarFilter } from './LocalVars.svelte';
-  import { copyText, describe, loadLocalRuns, notify, ui } from './state.svelte';
+  import { attempt, copyText, errorText, loadLocalRuns, notify, ui } from './state.svelte';
   import type { LocalLink, LocalPreview, LocalProject, LocalSetupResult } from './types';
 
   let { target }: { target: WorkloadRef } = $props();
@@ -80,7 +80,7 @@
         if (project) checkProject();
       }
     } catch (e) {
-      problem = describe(e).title;
+      problem = errorText(e);
     }
   }
 
@@ -95,7 +95,7 @@
         const f = await api.localProject(path, target.name);
         if (project.trim() === path) found = f;
       } catch (e) {
-        if (project.trim() === path) projectProblem = describe(e).title;
+        if (project.trim() === path) projectProblem = errorText(e);
       }
     }, 350);
   }
@@ -111,38 +111,39 @@
   async function setup(withIde: boolean) {
     busy = true;
     viaIde = withIde;
-    try {
+    await attempt(async () => {
       // Ohne IntelliJ bleibt eine schon eingerichtete Run-Konfiguration bestehen.
       const kept = preview?.setup;
-      result = await api.localSetup(target, {
+      const done = await api.localSetup(target, {
         project: withIde ? project.trim() : (kept?.project ?? ''),
         main_class: withIde ? (found?.main_class ?? '') : (kept?.main_class ?? ''),
         module: withIde ? (found?.module ?? '') : (kept?.module ?? ''),
         intercept: intercept && canIntercept,
         ports: moved,
       });
+      result = done;
       await loadLocalRuns();
       if (!withIde) {
-        await api.localPrepare(result.id);
+        await api.localPrepare(done.id);
         await loadLocalRuns();
-        notify(`${target.name}: Forwards offen${result.setup.intercept ? ', Umleitung startet' : ''}`);
+        notify(`${target.name}: Forwards offen${done.setup.intercept ? ', Umleitung startet' : ''}`);
       }
-    } catch (e) {
-      notify(describe(e).title, 'err');
-    }
+    });
     busy = false;
   }
 
   async function remove() {
     if (!preview?.setup) return;
+    const { id } = preview;
     busy = true;
-    try {
-      await api.localRemove(preview.id);
-      await loadLocalRuns();
+    if (
+      await attempt(async () => {
+        await api.localRemove(id);
+        await loadLocalRuns();
+      })
+    ) {
       notify(`Lokaler Start von ${target.name} entfernt`);
       close();
-    } catch (e) {
-      notify(describe(e).title, 'err');
     }
     busy = false;
   }
