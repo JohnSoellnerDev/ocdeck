@@ -4,11 +4,7 @@
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
 
-  let {
-    label = 'Mehr dazu',
-    tone = 'plain',
-    children,
-  }: { label?: string; tone?: 'plain' | 'warn'; children: Snippet } = $props();
+  let { label = 'Mehr dazu', children }: { label?: string; children: Snippet } = $props();
 
   let button = $state<HTMLButtonElement>();
   let tip = $state<HTMLDivElement>();
@@ -66,7 +62,7 @@
 <button
   bind:this={button}
   type="button"
-  class="info {tone}"
+  class="info"
   class:open
   aria-label={label}
   aria-expanded={open}
@@ -81,7 +77,7 @@
   onfocus={() => (hover = true)}
   onblur={() => (hover = false)}
 >
-  <Icon name={tone === 'warn' ? 'warn' : 'info'} size={14} />
+  <Icon name="info" size={14} />
 </button>
 {#if open}
   <div

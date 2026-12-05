@@ -76,15 +76,17 @@
   }
 
   async function scale(g: Group) {
+    const w = g.workload;
     const replicas = wanted[g.key];
-    if (!g.workload || replicas === undefined) return;
-    await run(() => api.scaleWorkload(ref(g.workload!), replicas), `${g.name} auf ${replicas} skaliert`);
+    if (!w || replicas === undefined) return;
+    await run(() => api.scaleWorkload(ref(w), replicas), `${g.name} auf ${replicas} skaliert`);
     delete wanted[g.key];
   }
 
   async function restart(g: Group) {
     confirmRestart = null;
-    if (g.workload) await run(() => api.restartWorkload(ref(g.workload!)), `${g.name} wird neu gestartet`);
+    const w = g.workload;
+    if (w) await run(() => api.restartWorkload(ref(w)), `${g.name} wird neu gestartet`);
   }
 
   /** Startet den Dienst mit Debugger neu und zeigt seine Logs, damit der Start zu sehen ist. */

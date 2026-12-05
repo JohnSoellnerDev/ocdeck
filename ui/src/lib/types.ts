@@ -79,8 +79,10 @@ export type WorkloadInfo = {
 /** Wer einen Dienst auf seinen Rechner umgeleitet hat. `since` in Millisekunden. */
 export type LocalMark = { user: string; since: number; stopped_only: boolean };
 
-/** Ein Dienst im Cluster, den die lokale App über einen Forward erreicht. */
-/** `pod`: ein einzelner Pod (Broker von Kafka); `service` ist dann sein Headless-Service. */
+/**
+ * Ein Dienst im Cluster, den die lokale App über einen Forward erreicht.
+ * `pod`: ein einzelner Pod (Broker von Kafka); `service` ist dann sein Headless-Service.
+ */
 export type LocalLink = { namespace: string; service: string; port: number; local_port: number; pod?: string };
 
 /** Ein Name aus dem Cluster, den die App behält (Kafka); ocdeck leitet ihn an `link` weiter. */
@@ -156,7 +158,6 @@ export type LocalRun = {
     /** Wechselt gerade zurück in den Cluster; bis die Pods bereit sind, kommt weiter alles an. */
     returning_ms: number | null;
   } | null;
-  prepared_ms: number;
 };
 
 /** Eine Debug-Sitzung: Forward zum Agenten, die IDE wartet auf `port`. */
