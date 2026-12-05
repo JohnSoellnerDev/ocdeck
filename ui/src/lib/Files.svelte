@@ -4,6 +4,7 @@
   // schreibgeschützter Cluster.
   import { untrack } from 'svelte';
   import { api, ApiError, files, inApp, type FileTarget } from './api';
+  import { dropzone } from './dropzone';
   import Icon from './Icon.svelte';
   import { attempt, errorText, isProtected, notify, ui } from './state.svelte';
   import type { FileContent, FileEntry, Listing } from './types';
@@ -17,7 +18,8 @@
 
   let dirs = $state<Record<string, Listing>>({});
   let open = $state<Record<string, boolean>>({});
-  let loading = $state<Record<string, boolean>>({});
+  /** Ordner, die gerade gelesen werden, mit dem Abruf, auf den man warten kann. */
+  let loading = $state<Record<string, Promise<void> | undefined>>({});
   let problem = $state<string | null>(null);
   let starting = $state(true);
   let refreshing = $state(false);
@@ -82,20 +84,27 @@
     seconds === null ? '' : new Date(seconds * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
   const owner = (e: FileEntry) => [e.user, e.group].filter(Boolean).join(':');
 
-  /** Liest Ordner neu ein, alle in einem Aufruf. */
+  /** Liest Ordner neu ein, alle in einem Aufruf. Liest einer schon, wartet es auf diesen Abruf. */
   async function load(paths: string[]) {
-    const wanted = [...new Set(paths)].filter((p) => !loading[p]);
-    if (wanted.length === 0) return;
+    const unique = [...new Set(paths)];
+    const wanted = unique.filter((p) => !loading[p]);
+    if (wanted.length > 0) {
+      const job = read(wanted);
+      for (const p of wanted) loading[p] = job;
+    }
+    await Promise.all(unique.map((p) => loading[p]));
+  }
+
+  async function read(paths: string[]) {
     const mine = generation;
-    for (const p of wanted) loading[p] = true;
     try {
-      const r = await files.list(target, wanted);
+      const r = await files.list(target, paths);
       if (mine !== generation) return;
       for (const l of r.listings) dirs[l.path] = l;
     } catch (e) {
       if (mine === generation) notify(errorText(e), 'err');
     } finally {
-      if (mine === generation) for (const p of wanted) delete loading[p];
+      if (mine === generation) for (const p of paths) delete loading[p];
     }
   }
 
@@ -335,16 +344,12 @@
     input.value = '';
   }
 
-  function drop(e: DragEvent) {
-    e.preventDefault();
-    dragging = false;
-    if (locked || !e.dataTransfer) return;
-    const items = [...e.dataTransfer.items];
-    if (items.some((i) => i.webkitGetAsEntry?.()?.isDirectory)) {
+  function drop(data: DataTransfer) {
+    if ([...data.items].some((i) => i.webkitGetAsEntry?.()?.isDirectory)) {
       notify('Ordner lassen sich nicht hochladen, nur einzelne Dateien', 'err');
       return;
     }
-    void upload([...e.dataTransfer.files], folder);
+    void upload([...data.files], folder);
   }
 
   async function refresh() {
@@ -488,15 +493,7 @@
             class="fmain"
             class:drop={dragging}
             aria-label="Ordner {current}"
-            ondragover={(e) => {
-              if (locked) return;
-              e.preventDefault();
-              dragging = true;
-            }}
-            ondragleave={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node)) dragging = false;
-            }}
-            ondrop={drop}
+            {@attach dropzone({ enabled: !locked, over: (on) => (dragging = on), drop })}
           >
             <div class="fhead">
               {@render crumbs(current)}
