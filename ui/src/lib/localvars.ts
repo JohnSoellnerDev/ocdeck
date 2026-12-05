@@ -19,7 +19,7 @@ export function groupOf(source: string, kind: WorkloadInfo['kind']): Omit<Group,
 }
 
 /** Wörter wie die JVM sie liest: Anführungszeichen halten zusammen und fallen weg. */
-export function words(s: string): string[] {
+function words(s: string): string[] {
   const out: string[] = [];
   let cur = '';
   let quote = '';
@@ -90,7 +90,7 @@ export function listDiff(v: LocalVar, now: Item[], filesDir: string) {
 const word = /[\p{L}\p{N}_]/u;
 
 /** Was sich an einem Wert geändert hat, auf ganze Wörter gerundet: davor, geändert, danach. */
-export function changedPart(now: string, before: string): [string, string, string] {
+function changedPart(now: string, before: string): [string, string, string] {
   let a = 0;
   while (a < now.length && a < before.length && now[a] === before[a]) a++;
   let b = 0;
@@ -101,7 +101,7 @@ export function changedPart(now: string, before: string): [string, string, strin
   return [now.slice(0, a), now.slice(a, end), now.slice(end)];
 }
 
-/** Ein Ordner von ocdeck, der in Werten kurz dasteht. */
+/** `label` steht im Wert statt `path`; `copy`: der Ordner der Kopien aus dem Pod. */
 export type Place = { path: string; label: string; copy: boolean; title: string };
 
 export type Seg = { text: string; mark: boolean; copy?: boolean; title?: string };
