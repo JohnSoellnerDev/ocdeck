@@ -275,7 +275,12 @@ impl ForwardManager {
         }
         for (key, r) in stopped {
             let _ = r.task.await;
-            self.shared.set(&key, FwState::Stopped, None, None, 0);
+            // Läuft der Forward inzwischen wieder, gehört der Zustand dem neuen Lauf. Unter der
+            // Sperre, damit kein Start zwischen Prüfen und Setzen fällt.
+            let running = self.running.lock().unwrap();
+            if !running.contains_key(&key) {
+                self.shared.set(&key, FwState::Stopped, None, None, 0);
+            }
         }
     }
 
@@ -933,5 +938,24 @@ mod tests {
         // Bis zuletzt: Ein Pod, der beendet wird, bekommt noch Anfragen.
         assert!(!pod_is_gone("MODIFIED|2026-11-13T11:41:29Z|Running", true));
         assert!(pod_is_gone("DELETED|2026-11-13T11:41:29Z|Running", true));
+    }
+
+    #[tokio::test]
+    async fn a_forward_started_again_while_it_stops_keeps_its_new_state() {
+        let (events, _) = broadcast::channel(16);
+        let manager = ForwardManager::new(Arc::new(Oc::new("oc".into(), events.clone())), events);
+        let key: Key = ("profil".into(), "forward".into());
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let old = Running { stop: watch::channel(false).0, task: tokio::spawn(async { _ = released.await }) };
+        let stopping = manager.finish(vec![(key.clone(), old)]);
+        // Neu gestartet, während der alte Lauf noch endet.
+        let restart = async {
+            let new = Running { stop: watch::channel(false).0, task: tokio::spawn(std::future::pending()) };
+            manager.running.lock().unwrap().insert(key.clone(), new);
+            manager.shared.set(&key, FwState::Starting, None, None, 0);
+            release.send(()).unwrap();
+        };
+        tokio::join!(stopping, restart);
+        assert_eq!(manager.statuses()[0].state, FwState::Starting);
     }
 }
