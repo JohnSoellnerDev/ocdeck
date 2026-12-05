@@ -23,7 +23,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 
 use crate::local::HostRoute;
@@ -319,13 +319,26 @@ impl Drop for Routers {
     }
 }
 
+/// Nimmt an einer Adresse an. Wer die Aufgabe abbricht (`sync`), beendet auch ihre Verbindungen.
 async fn serve(listener: TcpListener, targets: Arc<RwLock<Vec<Target>>>) {
+    let mut connections = JoinSet::new();
     loop {
-        let Ok((socket, _)) = listener.accept().await else { return };
-        let targets = targets.clone();
-        tokio::spawn(async move {
-            let _ = relay(socket, &targets).await;
-        });
+        tokio::select! {
+            accepted = listener.accept() => {
+                // Nimmt die Adresse nichts mehr an, endet die Aufgabe, und `sync` kann sie neu öffnen;
+                // die offenen Verbindungen sollen das nicht mitreißen.
+                let Ok((socket, _)) = accepted else {
+                    connections.detach_all();
+                    return;
+                };
+                let targets = targets.clone();
+                connections.spawn(async move {
+                    let _ = relay(socket, &targets).await;
+                });
+            }
+            // Fertige Verbindungen abräumen, damit die Liste nicht wächst.
+            Some(_) = connections.join_next() => {}
+        }
     }
 }
 
@@ -511,6 +524,10 @@ mod tests {
         }
         let bootstrap = echo_server("bootstrap").await;
         let broker = echo_server("broker").await;
+        // Ein dritter, der seine Verbindung offen hält.
+        let hold = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let holding = hold.local_addr().unwrap().port();
+        let held = tokio::spawn(async move { hold.accept().await.unwrap().0 });
         // Wo es geht, an einer eigenen Adresse: So kommt der Test anderen nicht in die Quere. Einen
         // eben freigegebenen Port kann ein anderer Test trotzdem erwischen; dann ein neuer Versuch.
         let ip = if distinct_loopback() { Ipv4Addr::new(127, 0, 0, 3) } else { Ipv4Addr::LOCALHOST };
@@ -527,6 +544,7 @@ mod tests {
                 addr,
                 vec![
                     Target { pod: true, host: "kafka-0.kafka-brokers.ns.svc".into(), forward_port: broker },
+                    Target { pod: true, host: "kafka-1.kafka-brokers.ns.svc".into(), forward_port: holding },
                     Target { pod: false, host: "kafka-bootstrap.ns.svc".into(), forward_port: bootstrap },
                 ],
             )]));
@@ -551,6 +569,12 @@ mod tests {
         let other = Routers::default();
         let again = other.sync(HashMap::from([(addr, vec![Target { pod: false, host: "x".into(), forward_port: broker }])]));
         assert_eq!(again.len(), 1, "{again:?}");
+        // Wird die Adresse geschlossen, enden auch ihre offenen Verbindungen.
+        let mut open = TcpStream::connect(addr).await.unwrap();
+        open.write_all(&client_hello(Some("kafka-1.kafka-brokers.ns.svc"))).await.unwrap();
+        let _upstream = held.await.unwrap();
         routers.sync(HashMap::new());
+        let end = tokio::time::timeout(Duration::from_secs(5), open.read(&mut [0u8; 1])).await;
+        assert!(matches!(end, Ok(Ok(0) | Err(_))), "{end:?}");
     }
 }
