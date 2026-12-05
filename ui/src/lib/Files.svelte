@@ -13,6 +13,7 @@
   import Modal from './Modal.svelte';
   import { isProtected, type PodSession } from './state.svelte';
   import type { FileEntry, Listing } from './types';
+  import { Uploads } from './uploads.svelte';
 
   let { session, onclose }: { session: PodSession; onclose: () => void } = $props();
 
@@ -41,6 +42,8 @@
   // Zählt jeden Neubeginn (anderer Container, erneuter Versuch); eine Antwort, die danach noch kommt,
   // gehört zum alten Stand und fällt weg.
   let generation = 0;
+
+  const uploads = new Uploads((dir) => reload([dir]));
 
   /** Liest Ordner ein, alle in einem Aufruf; wird einer schon gelesen, gilt dieser Abruf. */
   const load = (paths: string[]) => read(paths.filter((p) => !loading[p]), paths);
@@ -334,6 +337,7 @@
               onpick={pick}
               ondownload={download}
               onremove={remove}
+              {uploads}
               onchanged={(dir) => reload([dir])}
             />
           {:else}
