@@ -12,7 +12,9 @@
     $props();
 
   const MAX_LINES = 4000;
+  /** Mehr Pods liest der Kern nicht mit (`MAX_PODS` in src/logs.rs). */
   const MAX_PODS = 12;
+  const MAX_SEEN = 20000;
 
   let view = $state<HTMLElement>();
   let filter = $state('');
@@ -35,8 +37,7 @@
       (w) => w.name === ui.logScope && (w.debug || debugSession({ context, namespace, kind: w.kind, name: w.name })),
     ),
   );
-  // Beim Debuggen nur der Pod, an dem der Debugger hängt, von seiner ersten Zeile an, wie beim
-  // lokalen Start. `null`: Er startet noch.
+  // Beim Debuggen nur der Pod, an dem der Debugger hängt. `null`: Er startet noch.
   const debugPod = $derived.by(() => {
     const session = debugged && debugSession({ context, namespace, kind: debugged.kind, name: debugged.name });
     return session ? (debugForward(session)?.pod ?? null) : undefined;
@@ -48,6 +49,7 @@
   const targetKey = $derived(targets.join(','));
   const several = $derived(targets.length > 1);
 
+  /** Ohne den Hash des ReplicaSets: `api-7f9c8d6b5-x2k4q` → `api-x2k4q`. */
   const shortName = (pod: string) => pod.replace(/-[a-z0-9]{8,10}-([a-z0-9]{5})$/, '-$1');
   const hue = (pod: string) => [...pod].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
   // Zeilen von einem anderen Tag bekommen das Datum dazu; sonst sähe die Reihenfolge über Mitternacht hinweg falsch aus.
@@ -92,9 +94,11 @@
 
   function add(l: LogLine) {
     // Beim Wiederanknüpfen kommen die letzten Sekunden noch einmal; doppelte Zeilen fallen hier heraus.
+    // Wird die Menge zu groß, fängt sie leer neu an. Das kostet höchstens einmal ein paar doppelte
+    // Zeilen: die der letzten Sekunden beim nächsten Wiederanknüpfen.
     const id = `${l.pod}|${l.time}|${l.text}`;
     if (seen.has(id)) return;
-    if (seen.size > 20000) seen.clear();
+    if (seen.size > MAX_SEEN) seen.clear();
     seen.add(id);
     const last = buffer[buffer.length - 1];
     if (last?.time && l.time && l.time < last.time) {

@@ -193,6 +193,7 @@
   ];
 </script>
 
+<!-- Die beiden Snippets stehen bewusst auf einer Zeile: Jeder Umbruch würde zwischen den Teilen eines Werts ein Leerzeichen einfügen. -->
 {#snippet value(text: string, before?: string)}
   {#each parts(text, before) as p, i (i)}{#if p.copy}<ins class="lsins lscopy" title={p.title}>{p.text}</ins>{:else if p.mark}<ins class="lsins" title={p.title}>{p.text}</ins>{:else}{p.text}{/if}{/each}
 {/snippet}

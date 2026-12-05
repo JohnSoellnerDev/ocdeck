@@ -53,6 +53,9 @@
     return out;
   });
 
+  /** Mehr Pods lässt der Kern nicht zu (`scale_workload` im Kern). */
+  const MAX_REPLICAS = 50;
+
   // Gewünschte Anzahl je Workload, solange sie noch nicht bestätigt ist.
   let wanted = $state<Record<string, number>>({});
   let confirmRestart = $state<string | null>(null);
@@ -63,7 +66,7 @@
 
   function step(g: Group, by: number) {
     if (!g.workload) return;
-    const next = Math.max(0, Math.min(50, (wanted[g.key] ?? g.workload.replicas) + by));
+    const next = Math.max(0, Math.min(MAX_REPLICAS, (wanted[g.key] ?? g.workload.replicas) + by));
     if (next === g.workload.replicas) delete wanted[g.key];
     else wanted[g.key] = next;
   }

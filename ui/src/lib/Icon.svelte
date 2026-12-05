@@ -57,6 +57,7 @@
   let { name, size = 16 }: { name: IconName; size?: number } = $props();
 </script>
 
+<!-- „more“ sind drei Punkte; ein Punkt ist so groß wie die Strichstärke. -->
 <svg
   width={size}
   height={size}

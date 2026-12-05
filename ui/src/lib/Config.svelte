@@ -17,6 +17,7 @@
 
   $effect(() => {
     const [c, n] = [context, namespace];
+    // Zählt die Klicks auf „Aktualisieren“; gelesen, damit der Effekt dann neu lädt.
     void refresh;
     let current = true;
     untrack(() => (revealed = {}));

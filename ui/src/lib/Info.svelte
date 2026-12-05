@@ -1,6 +1,5 @@
 <script lang="ts">
   // Ein kleines ⓘ mit einer Erklärung, die beim Überfahren, beim Fokus oder per Klick erscheint.
-  // So bleibt die Oberfläche kurz, und wer mehr wissen will, findet es an der Stelle.
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
 

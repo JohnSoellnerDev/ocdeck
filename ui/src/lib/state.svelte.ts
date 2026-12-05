@@ -46,6 +46,7 @@ export type ExplorerTab = 'pods' | 'services' | 'routes' | 'config' | 'logs' | '
 export type Problem = { kind: string; title: string; detail: string | null };
 
 const CONTEXT_KEY = 'ocdeck-context';
+/** So viele Befehle behält auch der Kern (`LOG_CAPACITY` in src/oc.rs). */
 const MAX_COMMANDS = 200;
 
 export const ui = $state({
@@ -114,7 +115,7 @@ export function toggleFavorite(context: string, namespace: string) {
   return saveSettings({ favorites });
 }
 
-/** Öffnet eine Adresse im Browser. In der Fenster-Hülle übernimmt das ocdeck selbst. */
+/** Für Links nach draußen: Im Browser öffnen sie sich selbst, aus der Fenster-Hülle heraus öffnet sie ocdeck. */
 export function openExternal(e: MouseEvent, url: string) {
   if (!inApp) return;
   e.preventDefault();
@@ -330,7 +331,8 @@ async function resync() {
     ui.commands = commands.commands;
     if (!ui.profiles.some((p) => p.id === ui.selected)) ui.selected = ui.profiles[0]?.id ?? null;
   } catch {
-    // Die Verbindungsanzeige meldet das Problem bereits.
+    // Es bleibt der alte Stand: Ist der Ereignisstrom weg, sagt das der Hinweis oben, und nach dem
+    // Neuverbinden wird wieder abgeglichen; sonst holt der nächste Abgleich nach, was hier fehlt.
   }
 }
 
@@ -564,7 +566,11 @@ export function addDraftForward(external = false) {
   ui.draft?.forwards.push(emptyForward(external));
 }
 
-/** Lokaler Port, der in keinem Profil vergeben ist; bevorzugt derselbe wie im Cluster. */
+/**
+ * Lokaler Port, der in keinem Profil vergeben ist; bevorzugt derselbe wie im Cluster. Ports unter 1024
+ * darf nur root öffnen; dann, und wenn der Port vergeben ist, gilt `remote + 10000`, damit man den
+ * Port im Cluster noch wiedererkennt (aus 80 wird 10080). Passt das nicht mehr, geht es ab 20000 weiter.
+ */
 export function suggestLocalPort(remote: number, alsoTaken: number[] = []): number {
   const taken = new Set([...ui.profiles.flatMap((p) => p.forwards.map((f) => f.local_port)), ...alsoTaken]);
   if (!taken.has(remote) && remote >= 1024) return remote;
@@ -642,7 +648,10 @@ export function age(iso: string | null, now: number): string {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
-/** Der Teil hinter dem letzten Doppelpunkt, also meist die Version. */
+/**
+ * Das Tag eines Images, also meist die Version. Nur der letzte Teil des Namens zählt, sonst hielte man
+ * den Port der Registry (`registry:5000/app`) dafür; ein Digest fällt weg, ohne Tag gilt `latest`.
+ */
 export function imageTag(image: string): string {
   const name = image.split('/').pop() ?? image;
   const at = name.indexOf('@');

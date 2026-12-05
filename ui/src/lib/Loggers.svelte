@@ -12,6 +12,7 @@
 
   /** Mehr Zeilen auf einmal liest niemand; die Suche grenzt ein. */
   const LIMIT = 60;
+  /** Welche Namen der Kern als Logger annimmt (`valid_logger` in src/actuator.rs). */
   const VALID = /^[A-Za-z0-9_.$-]{1,300}$/;
   /** So oft wird nach der Freigabe nachgesehen, ob ein neuer Pod bereit ist, und so lange. */
   const RESTART_POLL = 2000;
@@ -26,7 +27,7 @@
   let problem = $state<string | null>(null);
   /** Routes und Ingresses, über die /loggers nach der Freigabe von außen erreichbar wäre. */
   let outside = $state<string[]>([]);
-  /** Bis dahin wird nach einer Freigabe nachgesehen. */
+  /** Bis dahin wird nachgesehen; gilt schon beim Öffnen, falls eine Freigabe gerade erst begonnen hat. */
   let pollUntil = Date.now() + RESTART_WAIT;
   /** Die Pods sind in der Zeit nicht bereit geworden. */
   let gaveUp = $state(false);
