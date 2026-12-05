@@ -12,16 +12,18 @@
   import Loggers from './lib/Loggers.svelte';
   import Terminal from './lib/Terminal.svelte';
   import Workspace from './lib/Workspace.svelte';
+  import { newDraft } from './lib/draft';
+  import { feedback } from './lib/feedback.svelte';
   import {
     activeCount,
     checkLogin,
     isProtected,
     login as signIn,
-    newDraft,
     profileRunning,
     profileTone,
     selectContext,
     selectProfile,
+    signingIn,
     start,
     ui,
   } from './lib/state.svelte';
@@ -33,10 +35,12 @@
   const login = $derived(ui.user ? 'ok' : ui.loginProblem ? 'err' : 'off');
 
   function onKey(e: KeyboardEvent) {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      ui.palette = !ui.palette;
-    }
+    if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
+    e.preventDefault();
+    // Nicht über einem anderen Dialog: Die Schnellsuche träte an seine Stelle und schlösse ihn, die
+    // Dateiansicht samt ungespeicherter Änderungen.
+    if (!ui.dialog) ui.dialog = { kind: 'palette' };
+    else if (ui.dialog.kind === 'palette') ui.dialog = null;
   }
 </script>
 
@@ -59,7 +63,7 @@
         <span class="logo"></span>ocdeck
         <span class="sp"></span>
         <SettingsMenu />
-        <button class="icon" aria-label="Suchen" title="Suchen (⌘K)" onclick={() => (ui.palette = true)}>
+        <button class="icon" aria-label="Suchen" title="Suchen (⌘K)" onclick={() => (ui.dialog = { kind: 'palette' })}>
           <Icon name="search" />
         </button>
       </div>
@@ -85,8 +89,8 @@
           <div class="note">
             <span class="err">{ui.loginProblem.title}</span>
             {#if ui.loginProblem.kind === 'unauthorized'}
-              <button class="btn sm pri" disabled={ui.loggingIn} onclick={() => void signIn()}>
-                {ui.loggingIn ? 'Warte auf den Browser …' : 'Anmelden'}
+              <button class="btn sm pri" disabled={signingIn.on} onclick={() => void signIn()}>
+                {signingIn.on ? 'Warte auf den Browser …' : 'Anmelden'}
               </button>
             {:else if ui.loginProblem.detail}
               <span class="faint">{ui.loginProblem.detail}</span>
@@ -101,7 +105,7 @@
       <div class="label">
         Profile
         <span class="sp"></span>
-        <button class="icon" aria-label="Profil importieren" title="Profil importieren" onclick={() => (ui.importing = true)}>
+        <button class="icon" aria-label="Profil importieren" title="Profil importieren" onclick={() => (ui.dialog = { kind: 'import' })}>
           <Icon name="import" />
         </button>
         <button class="icon" aria-label="Neues Profil" title="Neues Profil" onclick={() => newDraft()}>
@@ -152,7 +156,7 @@
           <h1>Noch kein Profil</h1>
           <div class="row">
             <button class="btn pri" onclick={() => newDraft()}>Profil anlegen</button>
-            <button class="btn" onclick={() => (ui.importing = true)}>Profil importieren</button>
+            <button class="btn" onclick={() => (ui.dialog = { kind: 'import' })}>Profil importieren</button>
             <button class="btn" onclick={() => (ui.view = 'explorer')}>Cluster durchsuchen</button>
           </div>
         </div>
@@ -162,14 +166,24 @@
     <CommandStrip />
   </div>
 
-  {#if ui.palette}<Palette />{/if}
-  {#if ui.shell}<Terminal />{/if}
-  {#if ui.files}<Files />{/if}
-  {#if ui.importing}<ImportProfile />{/if}
-  {#if ui.loggers}<Loggers target={ui.loggers} />{/if}
-  {#if ui.localDialog}<LocalDialog target={ui.localDialog} />{/if}
+  {#if ui.dialog}
+    {@const d = ui.dialog}
+    {#if d.kind === 'palette'}
+      <Palette />
+    {:else if d.kind === 'import'}
+      <ImportProfile />
+    {:else if d.kind === 'shell'}
+      <Terminal session={d.pod} />
+    {:else if d.kind === 'files'}
+      <Files session={d.pod} />
+    {:else if d.kind === 'loggers'}
+      <Loggers target={d.target} />
+    {:else if d.kind === 'local'}
+      <LocalDialog target={d.target} />
+    {/if}
+  {/if}
 {/if}
 
-{#if ui.toast}
-  <div class="toast {ui.toast.tone}" role="status">{ui.toast.text}</div>
+{#if feedback.toast}
+  <div class="toast {feedback.toast.tone}" role="status">{feedback.toast.text}</div>
 {/if}

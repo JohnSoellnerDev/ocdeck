@@ -4,8 +4,11 @@
   // Wunsch nach; die Pods starten dafür neu.
   import { onMount } from 'svelte';
   import { api, type WorkloadRef } from './api';
+  import { Busy, errorText, notify } from './feedback.svelte';
+  import { KIND_LABEL } from './format';
   import Icon from './Icon.svelte';
-  import { attempt, errorText, isProtected, KIND_LABEL, notify, ui } from './state.svelte';
+  import Modal from './Modal.svelte';
+  import { isProtected, ui } from './state.svelte';
   import type { LoggerInfo } from './types';
 
   let { target }: { target: WorkloadRef } = $props();
@@ -32,13 +35,13 @@
   /** Die Pods sind in der Zeit nicht bereit geworden. */
   let gaveUp = $state(false);
   let filter = $state('');
-  let busy = $state(false);
+  const busy = new Busy();
   let search = $state<HTMLInputElement>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
   const locked = $derived(isProtected(target.context));
-  const close = () => (ui.loggers = null);
+  const close = () => (ui.dialog = null);
 
   async function load() {
     clearTimeout(timer);
@@ -89,43 +92,36 @@
     return VALID.test(name) && !loggers.some((l) => l.name === name) ? name : null;
   });
 
-  async function set(name: string, level: string | null) {
-    busy = true;
-    await attempt(async () => {
-      const r = await api.setLogger(target, name, level);
-      if (r.failed.length > 0) notify(`${name}: in ${r.failed.length} von ${r.pods} Pods nicht gesetzt. ${r.failed[0].message}`, 'err');
-      else notify(level ? `${name} auf ${level}` : `${name} zurückgesetzt`);
+  const set = (name: string, level: string | null) =>
+    busy.run(async () => {
+      try {
+        const r = await api.setLogger(target, name, level);
+        if (r.failed.length > 0) notify(`${name}: in ${r.failed.length} von ${r.pods} Pods nicht gesetzt. ${r.failed[0].message}`, 'err');
+        else notify(level ? `${name} auf ${level}` : `${name} zurückgesetzt`);
+      } finally {
+        // Auch nach einem Fehler: Die Auswahl soll zeigen, was im Dienst wirklich gilt.
+        await load();
+      }
     });
-    // Auch nach einem Fehler: Die Auswahl soll zeigen, was im Dienst wirklich gilt.
-    await load();
-    busy = false;
-  }
 
-  async function expose() {
-    busy = true;
-    if (await attempt(() => api.exposeLoggers(target))) {
-      notify(`${target.name} startet mit freigegebenem /loggers neu`);
-      pollUntil = Date.now() + RESTART_WAIT;
-      gaveUp = false;
-    }
-    await load();
-    busy = false;
-  }
+  const expose = () =>
+    busy.run(async () => {
+      try {
+        await api.exposeLoggers(target);
+        notify(`${target.name} startet mit freigegebenem /loggers neu`);
+        pollUntil = Date.now() + RESTART_WAIT;
+        gaveUp = false;
+      } finally {
+        await load();
+      }
+    });
 
   async function conceal() {
-    busy = true;
-    if (await attempt(() => api.concealLoggers(target))) {
-      notify(`${target.name} startet ohne Freigabe neu`);
-      close();
-    }
-    busy = false;
+    if (await busy.run(() => api.concealLoggers(target), `${target.name} startet ohne Freigabe neu`)) close();
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={(e) => e.target === e.currentTarget && close()}>
+<Modal onclose={close}>
   <div class="logwin" role="dialog" aria-label="Log-Level von {target.name}">
     <header class="row">
       <h2 class="grow ell">Log-Level · {target.name}</h2>
@@ -151,7 +147,7 @@
             </div>
           {/if}
           <div class="row">
-            <button class="btn pri" disabled={busy} onclick={expose}>Freigeben und neu starten</button>
+            <button class="btn pri" disabled={busy.on} onclick={expose}>Freigeben und neu starten</button>
           </div>
           <div class="faint">
             Setzt MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE am {KIND_LABEL[target.kind]}, bis du die Freigabe beendest.
@@ -169,7 +165,7 @@
               class="in"
               class:inherited={!l.configured}
               value={l.configured ?? ''}
-              disabled={busy}
+              disabled={busy.on}
               aria-label="Level von {l.name}"
               onchange={(e) => set(l.name, e.currentTarget.value || null)}
             >
@@ -177,7 +173,7 @@
               {#each levels as level (level)}<option value={level}>{level}</option>{/each}
             </select>
             {#if l.configured && l.name !== 'ROOT'}
-              <button class="icon" aria-label="{l.name} zurücksetzen" title="Zurücksetzen" disabled={busy} onclick={() => set(l.name, null)}>
+              <button class="icon" aria-label="{l.name} zurücksetzen" title="Zurücksetzen" disabled={busy.on} onclick={() => set(l.name, null)}>
                 <Icon name="x" size={13} />
               </button>
             {:else}
@@ -188,7 +184,7 @@
         {#if fresh}
           <div class="lgrow" data-logger={fresh}>
             <code class="grow ell" title={fresh}>{fresh}</code>
-            <select class="in inherited" value="" disabled={busy} aria-label="Level von {fresh}" onchange={(e) => set(fresh, e.currentTarget.value)}>
+            <select class="in inherited" value="" disabled={busy.on} aria-label="Level von {fresh}" onchange={(e) => set(fresh, e.currentTarget.value)}>
               <option value="" disabled>Level</option>
               {#each levels as level (level)}<option value={level}>{level}</option>{/each}
             </select>
@@ -206,8 +202,8 @@
     {#if exposed && !locked && phase !== 'loading'}
       <div class="row lgfoot">
         <span class="grow"></span>
-        <button class="btn sm" disabled={busy} onclick={conceal}>Freigabe beenden</button>
+        <button class="btn sm" disabled={busy.on} onclick={conceal}>Freigabe beenden</button>
       </div>
     {/if}
   </div>
-</div>
+</Modal>

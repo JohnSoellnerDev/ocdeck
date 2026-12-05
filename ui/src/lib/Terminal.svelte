@@ -6,15 +6,17 @@
   import { untrack } from 'svelte';
   import { shellUrl } from './api';
   import Icon from './Icon.svelte';
-  import { ui } from './state.svelte';
+  import Modal from './Modal.svelte';
+  import { ui, type PodSession } from './state.svelte';
 
+  let { session }: { session: PodSession } = $props();
   let host = $state<HTMLElement>();
-  let container = $state(untrack(() => ui.shell?.containers[0] ?? ''));
+  // Der Pod bleibt, solange der Dialog offen ist; gewechselt wird nur der Container.
+  let container = $state(untrack(() => session.containers[0] ?? ''));
 
   $effect(() => {
-    const session = ui.shell;
     const target = container;
-    if (!session || !host) return;
+    if (!host) return;
     const css = getComputedStyle(document.documentElement);
     const color = (name: string) => css.getPropertyValue(name).trim();
     const term = new Terminal({
@@ -50,20 +52,19 @@
   });
 </script>
 
-{#if ui.shell}
-  <div class="backdrop">
-    <div class="termwin" role="dialog" aria-label="Terminal">
-      <header class="row">
-        <Icon name="terminal" />
-        <code class="grow ell">{ui.shell.pod}</code>
-        {#if ui.shell.containers.length > 1}
-          <select class="in" aria-label="Container" bind:value={container}>
-            {#each ui.shell.containers as c (c)}<option value={c}>{c}</option>{/each}
-          </select>
-        {/if}
-        <button class="icon" aria-label="Terminal schließen" onclick={() => (ui.shell = null)}><Icon name="x" /></button>
-      </header>
-      <div class="term" bind:this={host}></div>
-    </div>
+<!-- Schließt nur über den Knopf: Escape braucht das Terminal selbst (etwa für vi), und ein Klick daneben soll keine Sitzung beenden. -->
+<Modal>
+  <div class="termwin" role="dialog" aria-label="Terminal">
+    <header class="row">
+      <Icon name="terminal" />
+      <code class="grow ell">{session.pod}</code>
+      {#if session.containers.length > 1}
+        <select class="in" aria-label="Container" bind:value={container}>
+          {#each session.containers as c (c)}<option value={c}>{c}</option>{/each}
+        </select>
+      {/if}
+      <button class="icon" aria-label="Terminal schließen" onclick={() => (ui.dialog = null)}><Icon name="x" /></button>
+    </header>
+    <div class="term" bind:this={host}></div>
   </div>
-{/if}
+</Modal>

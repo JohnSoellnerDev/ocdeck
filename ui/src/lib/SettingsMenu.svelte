@@ -1,7 +1,8 @@
 <script lang="ts">
   // Die wenigen Einstellungen, als Aufklappmenü in der Seitenleiste.
+  import { attempt } from './feedback.svelte';
   import Icon from './Icon.svelte';
-  import { attempt, isProtected, saveSettings, ui } from './state.svelte';
+  import { isProtected, saveSettings, ui } from './state.svelte';
 
   let open = $state(false);
   let wrap = $state<HTMLElement>();

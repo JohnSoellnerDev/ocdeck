@@ -2,22 +2,13 @@
   // Pods eines Namespace, gruppiert nach Deployment oder StatefulSet. Am Gruppenkopf lässt sich
   // skalieren, neu starten, mit Debugger starten und der Log-Level ändern, sofern der Cluster nicht
   // schreibgeschützt ist. Lokal starten geht immer; umleiten nur, wo ocdeck etwas ändern darf.
-  import { api, type WorkloadRef } from './api';
+  import { api, workloadRef } from './api';
   import DebugLine from './DebugLine.svelte';
+  import { Busy } from './feedback.svelte';
+  import { age, imageTag, SEVERITY_TONE } from './format';
   import Icon from './Icon.svelte';
   import LocalLine from './LocalLine.svelte';
-  import {
-    age,
-    attempt,
-    debugSession,
-    imageTag,
-    isProtected,
-    loadDebugSessions,
-    localRun,
-    notify,
-    showLogs,
-    ui,
-  } from './state.svelte';
+  import { debugSession, isProtected, loadDebugSessions, localRun, showLogs, ui } from './state.svelte';
   import type { PodInfo, WorkloadInfo } from './types';
 
   let {
@@ -60,9 +51,9 @@
   let wanted = $state<Record<string, number>>({});
   let confirmRestart = $state<string | null>(null);
   let confirmDebug = $state<string | null>(null);
-  let busy = $state(false);
+  const busy = new Busy();
 
-  const ref = (w: WorkloadInfo): WorkloadRef => ({ context, namespace, kind: w.kind, name: w.name });
+  const ref = (w: WorkloadInfo) => workloadRef(context, namespace, w);
 
   function step(g: Group, by: number) {
     if (!g.workload) return;
@@ -72,10 +63,9 @@
   }
 
   async function run(action: () => Promise<unknown>, done: string) {
-    busy = true;
-    if (await attempt(action)) notify(done);
-    busy = false;
+    const ok = await busy.run(action, done);
     reload();
+    return ok;
   }
 
   async function scale(g: Group) {
@@ -95,17 +85,11 @@
   /** Startet den Dienst mit Debugger neu und zeigt seine Logs, damit der Start zu sehen ist. */
   async function startDebug(w: WorkloadInfo) {
     confirmDebug = null;
-    busy = true;
-    const started = await attempt(async () => {
+    const started = await run(async () => {
       await api.startDebug(ref(w));
       await loadDebugSessions();
-    });
-    busy = false;
-    reload();
-    if (started) {
-      notify(`${w.name} startet mit Debugger neu`);
-      showLogs(w.name);
-    }
+    }, `${w.name} startet mit Debugger neu`);
+    if (started) showLogs(w.name);
   }
 </script>
 
@@ -126,7 +110,7 @@
       <span class="tools" class:show={wanted[g.key] !== undefined || confirmRestart === g.key || confirmDebug === g.key}>
         {#if !locked}
           {#if wanted[g.key] !== undefined}
-            <button class="btn sm pri" disabled={busy} onclick={() => scale(g)}>Auf {wanted[g.key]} skalieren</button>
+            <button class="btn sm pri" disabled={busy.on} onclick={() => scale(g)}>Auf {wanted[g.key]} skalieren</button>
           {/if}
           <button class="icon" aria-label="Einen Pod weniger" title="Einen Pod weniger" onclick={() => step(g, -1)}>
             <Icon name="minus" size={14} />
@@ -136,7 +120,7 @@
             <Icon name="plus" size={14} />
           </button>
           {#if confirmRestart === g.key}
-            <button class="btn sm" disabled={busy} onclick={() => restart(g)}>Neu starten?</button>
+            <button class="btn sm" disabled={busy.on} onclick={() => restart(g)}>Neu starten?</button>
           {:else}
             <button class="icon" aria-label="Neu starten" title="Neu starten" onclick={() => (confirmRestart = g.key)}>
               <Icon name="refresh" size={14} />
@@ -144,7 +128,7 @@
           {/if}
           {#if !w.debug && !debugSession(ref(w)) && !w.local}
             {#if confirmDebug === g.key}
-              <button class="btn sm" disabled={busy} onclick={() => startDebug(w)}>Mit Debugger neu starten?</button>
+              <button class="btn sm" disabled={busy.on} onclick={() => startDebug(w)}>Mit Debugger neu starten?</button>
             {:else}
               <button class="icon" aria-label="Debuggen" title="Debuggen" onclick={() => (confirmDebug = g.key)}>
                 <Icon name="bug" size={14} />
@@ -156,12 +140,12 @@
             class:active={w.loggers_exposed}
             aria-label="Log-Level von {g.name}"
             title={w.loggers_exposed ? 'Log-Level · /loggers von ocdeck freigegeben' : 'Log-Level'}
-            onclick={() => (ui.loggers = ref(w))}
+            onclick={() => (ui.dialog = { kind: 'loggers', target: ref(w) })}
           >
             <Icon name="levels" size={14} />
           </button>
         {/if}
-        <button class="icon" aria-label="{g.name} lokal starten" title="Lokal starten" onclick={() => (ui.localDialog = ref(w))}>
+        <button class="icon" aria-label="{g.name} lokal starten" title="Lokal starten" onclick={() => (ui.dialog = { kind: 'local', target: ref(w) })}>
           <Icon name="laptop" size={14} />
         </button>
         <button class="icon" aria-label="Logs von {g.name}" title="Logs" onclick={() => showLogs(g.name)}>
@@ -183,7 +167,7 @@
     <LocalLine {w} {context} {namespace} {reload} />
   {/if}
   {#each g.pods as p (p.name)}
-    {@const tone = p.severity === 'error' ? 'err' : p.severity}
+    {@const tone = SEVERITY_TONE[p.severity]}
     <button class="prow" data-pod={p.name} class:on={ui.pod === p.name} onclick={() => (ui.pod = p.name)}>
       <span class="dot {tone}"></span>
       <code class="ell" title={p.name}>{p.name}</code>

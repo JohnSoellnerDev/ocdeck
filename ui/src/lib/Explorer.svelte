@@ -5,14 +5,13 @@
   import { api } from './api';
   import Compare from './Compare.svelte';
   import Config from './Config.svelte';
+  import { draftForwardFor } from './draft';
+  import { attempt, errorText } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Logs from './Logs.svelte';
   import PodPanel from './PodPanel.svelte';
   import Pods from './Pods.svelte';
   import {
-    attempt,
-    draftForwardFor,
-    errorText,
     findForward,
     isFavorite,
     openExternal,
@@ -85,7 +84,6 @@
       const fromKubeconfig = ui.contexts.find((c) => c.name === context)?.namespace;
       const wanted = [ui.namespace, last, fromKubeconfig].find((n) => n && namespaces.some((x) => x.name === n));
       ui.namespace = wanted ?? null;
-      ui.namespaceFor = context;
     } catch (e) {
       if (ui.context !== context) return;
       namespaces = [];
@@ -99,7 +97,6 @@
   function choose(ns: string) {
     ui.pod = null;
     ui.namespace = ns;
-    ui.namespaceFor = ui.context;
     writeJson(LAST_KEY, { ...readJson<Record<string, string>>(LAST_KEY, {}), [ui.context]: ns });
   }
 
@@ -139,14 +136,8 @@
   // Cluster gewechselt: Namespaces neu laden. Ein Namespace aus der Schnellsuche bleibt gewählt.
   $effect(() => {
     const context = ui.context;
-    untrack(() => {
-      if (ui.namespaceFor !== context) {
-        ui.namespace = null;
-        ui.pod = null;
-      }
-      namespaces = [];
-      if (context) void loadNamespaces(context);
-    });
+    namespaces = [];
+    if (context) untrack(() => void loadNamespaces(context));
   });
 
   // Namespace gewählt: Inhalt laden und regelmäßig auffrischen.

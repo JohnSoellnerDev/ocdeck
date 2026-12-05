@@ -1,7 +1,8 @@
 <script lang="ts">
   // Fußzeile mit dem zuletzt ausgeführten oc-Befehl; ein Klick klappt den Verlauf auf.
+  import { copyText } from './feedback.svelte';
   import Icon from './Icon.svelte';
-  import { copyText, ui } from './state.svelte';
+  import { ui } from './state.svelte';
   import type { CommandRecord } from './types';
 
   let open = $state(false);

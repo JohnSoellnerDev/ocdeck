@@ -1,8 +1,9 @@
 <script lang="ts">
   // Die Zeile zu einer Debug-Sitzung: wie weit Pod und IntelliJ sind, dazu Verbinden, Trennen und
   // Beenden. Steht unter dem Dienst in der Pod-Liste und über seinen Logs.
-  import { api, type WorkloadRef } from './api';
-  import { attempt, debugForward, debugSession, isProtected, loadDebugSessions, notify } from './state.svelte';
+  import { api, workloadRef, type WorkloadRef } from './api';
+  import { Busy } from './feedback.svelte';
+  import { debugForward, debugSession, isProtected, loadDebugSessions } from './state.svelte';
   import type { WorkloadInfo } from './types';
 
   let {
@@ -12,8 +13,8 @@
     reload = () => {},
   }: { w: WorkloadInfo; context: string; namespace: string; reload?: () => void } = $props();
 
-  let busy = $state(false);
-  const ref = $derived<WorkloadRef>({ context, namespace, kind: w.kind, name: w.name });
+  const busy = new Busy();
+  const ref = $derived(workloadRef(context, namespace, w));
   const locked = $derived(isProtected(context));
   const session = $derived(debugSession(ref));
 
@@ -47,18 +48,11 @@
     }
   });
 
-  async function act(action: 'connect' | 'disconnect' | 'stop') {
-    const call = { connect: api.connectDebug, disconnect: api.disconnectDebug, stop: api.stopDebug }[action];
-    const done = { connect: 'Debug-Forward offen', disconnect: 'Debugger getrennt', stop: `${w.name} startet ohne Debugger neu` }[action];
-    busy = true;
-    if (
-      await attempt(async () => {
-        await call(ref);
-        await loadDebugSessions();
-      })
-    )
-      notify(done);
-    busy = false;
+  async function act(call: (w: WorkloadRef) => Promise<unknown>, done: string) {
+    await busy.run(async () => {
+      await call(ref);
+      await loadDebugSessions();
+    }, done);
     reload();
   }
 </script>
@@ -68,12 +62,12 @@
     <span class="dot {line.tone}"></span>
     <span class="grow ell" title={line.text}>{line.text}</span>
     {#if line.connect}
-      <button class="btn sm" disabled={busy} onclick={() => act('connect')}>Verbinden</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(api.connectDebug, 'Debug-Forward offen')}>Verbinden</button>
     {/if}
     {#if !locked}
-      <button class="btn sm" disabled={busy} onclick={() => act('stop')}>Beenden</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(api.stopDebug, `${w.name} startet ohne Debugger neu`)}>Beenden</button>
     {:else if session}
-      <button class="btn sm" disabled={busy} onclick={() => act('disconnect')}>Trennen</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(api.disconnectDebug, 'Debugger getrennt')}>Trennen</button>
     {/if}
   </div>
   {#if line.listen !== null}

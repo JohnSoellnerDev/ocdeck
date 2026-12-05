@@ -6,9 +6,10 @@
   // Die Umgebungsvariablen eines lokalen Starts, nach Herkunft gruppiert. Angepasste Werte zeigen
   // den Wert im Pod darunter, der geänderte Teil ist markiert (beim Ordner der Kopien kurz mit `~`).
   // JVM-Optionen und Spring-Properties stehen einzeln. Was ocdeck nicht übernimmt, steht am Ende mit Grund.
+  import { copyText } from './feedback.svelte';
+  import { KIND_LABEL } from './format';
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
-  import { copyText, KIND_LABEL } from './state.svelte';
   import type { LocalNote, LocalSkipped, LocalVar, WorkloadInfo } from './types';
 
   let {

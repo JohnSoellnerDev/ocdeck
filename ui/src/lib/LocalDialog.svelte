@@ -4,10 +4,13 @@
   // die Anfragen aus dem Cluster an die App auf dem Rechner. Erklärungen stehen hinter ⓘ.
   import { onMount } from 'svelte';
   import { api, type WorkloadRef } from './api';
+  import { Busy, copyText, errorText, notify } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
+  import { latest } from './latest';
   import LocalVars, { type VarFilter } from './LocalVars.svelte';
-  import { attempt, copyText, errorText, loadLocalRuns, notify, ui } from './state.svelte';
+  import Modal from './Modal.svelte';
+  import { loadLocalRuns, ui } from './state.svelte';
   import type { LocalLink, LocalPreview, LocalProject, LocalSetupResult } from './types';
 
   let { target }: { target: WorkloadRef } = $props();
@@ -20,19 +23,18 @@
   let intercept = $state(false);
   /** Port auf dem Rechner je Port der App im Pod. */
   let ports = $state<Record<string, number>>({});
-  let busy = $state(false);
+  const busy = new Busy();
   let result = $state<LocalSetupResult | null>(null);
   /** Der aufgeklappte Teil von „Übernommen aus dem Cluster“. */
   let tab = $state<'vars' | 'links' | 'files' | 'notes' | null>(null);
   let varFilter = $state<VarFilter>('all');
   /** Eingerichtet für IntelliJ (sonst gleich vorbereitet, ohne IDE). */
   let viaIde = $state(true);
-  let projectTimer: ReturnType<typeof setTimeout> | undefined;
-  let portTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Zählt die Abrufe der Vorschau; nach mehreren Port-Änderungen zählt nur die Antwort auf den letzten. */
-  let previewRequest = 0;
+  /** Sagen den laufenden Abruf ab; es zählt nur die Antwort auf die letzte Eingabe. */
+  let cancelPreview = () => {};
+  let cancelProject = () => {};
 
-  const close = () => (ui.localDialog = null);
+  const close = () => (ui.dialog = null);
   /** Zum Vergleich von Ordner- und Dienstnamen: `Payment_API` passt zu `payment-api`. */
   const simple = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   /** Nur die Ports, die lokal anders liegen. */
@@ -70,52 +72,51 @@
       .map((v) => v.name);
   }
 
-  async function load(first = false) {
-    const mine = ++previewRequest;
-    try {
-      const p = await api.localPreview(target, moved);
-      if (mine !== previewRequest) return;
-      preview = p;
-      problem = null;
-      if (first) {
+  /** Die Vorschau holen; beim ersten Mal übernimmt sie auch, was schon eingerichtet ist. */
+  function load(delay: number, first = false) {
+    cancelPreview();
+    cancelPreview = latest(
+      () => api.localPreview(target, moved),
+      (p) => {
+        preview = p;
+        problem = null;
+        if (!first) return;
         ports = Object.fromEntries(p.ports.map((x) => [String(x.port), x.local]));
         intercept = p.setup?.intercept ?? false;
         project = p.setup?.project || p.projects.find((dir) => simple(dir.split('/').pop() ?? '') === simple(target.name)) || '';
         if (project) checkProject();
-      }
-    } catch (e) {
-      if (mine === previewRequest) problem = errorText(e);
-    }
+      },
+      (e) => (problem = errorText(e)),
+      delay,
+    );
   }
 
+  /** Wartet beim Tippen kurz, damit nicht jeder Buchstabe eine Anfrage wird. */
   function checkProject() {
-    clearTimeout(projectTimer);
+    cancelProject();
     found = null;
     projectProblem = null;
     const path = project.trim();
     if (!path) return;
-    projectTimer = setTimeout(async () => {
-      try {
-        const f = await api.localProject(path, target.name);
-        if (project.trim() === path) found = f;
-      } catch (e) {
-        if (project.trim() === path) projectProblem = errorText(e);
-      }
-    }, 350);
+    cancelProject = latest(
+      () => api.localProject(path, target.name),
+      (f) => (found = f),
+      (e) => (projectProblem = errorText(e)),
+      350,
+    );
   }
 
   function setPort(port: number, value: string) {
     const n = Number(value);
     if (!Number.isInteger(n) || n < 1 || n > 65535) return;
     ports[String(port)] = n;
-    clearTimeout(portTimer);
-    portTimer = setTimeout(() => void load(), 500);
+    // Erst wenn das Tippen kurz ruht; sonst fragte jede Ziffer an.
+    load(500);
   }
 
   async function setup(withIde: boolean) {
-    busy = true;
     viaIde = withIde;
-    await attempt(async () => {
+    await busy.run(async () => {
       // Ohne IntelliJ bleibt eine schon eingerichtete Run-Konfiguration bestehen.
       const kept = preview?.setup;
       const done = await api.localSetup(target, {
@@ -133,33 +134,26 @@
         notify(`${target.name}: Forwards offen${done.setup.intercept ? ', Umleitung startet' : ''}`);
       }
     });
-    busy = false;
   }
 
   async function remove() {
     if (!preview?.setup) return;
     const { id } = preview;
-    busy = true;
-    const removed = await attempt(async () => {
+    const removed = await busy.run(async () => {
       await api.localRemove(id);
       await loadLocalRuns();
-    });
-    busy = false;
-    if (!removed) return;
-    notify(`Lokaler Start von ${target.name} entfernt`);
-    close();
+    }, `Lokaler Start von ${target.name} entfernt`);
+    if (removed) close();
   }
 
   onMount(() => {
-    void load(true);
+    load(0, true);
     return () => {
-      clearTimeout(projectTimer);
-      clearTimeout(portTimer);
+      cancelPreview();
+      cancelProject();
     };
   });
 </script>
-
-<svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
 
 {#snippet envFile(path: string)}
   <div class="lsenv">
@@ -169,8 +163,7 @@
   </div>
 {/snippet}
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={(e) => e.target === e.currentTarget && close()}>
+<Modal onclose={close}>
   <div class="localwin" role="dialog" aria-label="{target.name} lokal starten">
     <header class="row">
       <h2 class="grow ell">{target.name} lokal starten</h2>
@@ -428,17 +421,17 @@
 
       <div class="row lgfoot">
         {#if preview.setup}
-          <button class="btn sm" disabled={busy} onclick={remove}>Einrichtung entfernen</button>
+          <button class="btn sm" disabled={busy.on} onclick={remove}>Einrichtung entfernen</button>
         {/if}
         <span class="grow"></span>
         <button
           class="btn sm"
-          disabled={busy || !!otherUser}
+          disabled={busy.on || !!otherUser}
           title="Forwards öffnen und die Env-Datei schreiben, ohne Run-Konfiguration"
           onclick={() => setup(false)}>Ohne IntelliJ starten</button
         >
-        <button class="btn sm pri" disabled={busy || !found} onclick={() => setup(true)}>In IntelliJ einrichten</button>
+        <button class="btn sm pri" disabled={busy.on || !found} onclick={() => setup(true)}>In IntelliJ einrichten</button>
       </div>
     {/if}
   </div>
-</div>
+</Modal>

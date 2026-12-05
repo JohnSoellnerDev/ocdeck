@@ -5,14 +5,16 @@
   import { untrack } from 'svelte';
   import { api, ApiError, files, inApp, type FileTarget } from './api';
   import { dropzone } from './dropzone';
+  import { attempt, errorText, notify } from './feedback.svelte';
   import Icon from './Icon.svelte';
-  import { attempt, errorText, isProtected, notify, ui } from './state.svelte';
+  import Modal from './Modal.svelte';
+  import { isProtected, ui, type PodSession } from './state.svelte';
   import type { FileContent, FileEntry, Listing } from './types';
 
-  // Die Ansicht deckt alles andere ab; solange sie offen ist, bleibt der Pod derselbe.
-  const session = untrack(() => ui.files!);
+  let { session }: { session: PodSession } = $props();
 
-  let container = $state(session.containers[0] ?? '');
+  // Der Pod bleibt, solange der Dialog offen ist; gewechselt wird nur der Container.
+  let container = $state(untrack(() => session.containers[0] ?? ''));
   const target = $derived<FileTarget>({ context: session.context, namespace: session.namespace, name: session.pod, container });
   const locked = $derived(isProtected(session.context));
 
@@ -369,7 +371,7 @@
   }
 
   function close() {
-    ui.files = null;
+    ui.dialog = null;
   }
 
   function onKey(e: KeyboardEvent) {
@@ -442,7 +444,8 @@
   </nav>
 {/snippet}
 
-<div class="backdrop">
+<!-- Escape und Schließen regelt `onKey`: erst Rückfragen schließen, und Ungespeichertes nicht verwerfen. -->
+<Modal>
   <div class="filewin" role="dialog" aria-label="Dateien">
     <header class="row">
       <Icon name="folder" />
@@ -653,4 +656,4 @@
       </div>
     {/if}
   </div>
-</div>
+</Modal>

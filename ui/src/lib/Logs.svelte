@@ -2,10 +2,12 @@
   // Live-Logs: alle Pods, ein Dienst oder ein einzelner Pod in einem Strom, mit Filter.
   // Die Zeilen werden direkt ins Dokument gehängt; bei tausenden Zeilen wäre jede andere Art zu träge.
   import { untrack } from 'svelte';
-  import { api, followLogs } from './api';
+  import { api, followLogs, workloadRef } from './api';
   import DebugLine from './DebugLine.svelte';
+  import { errorText } from './feedback.svelte';
   import Icon from './Icon.svelte';
-  import { debugForward, debugSession, errorText, ui } from './state.svelte';
+  import { latest } from './latest';
+  import { debugForward, debugSession, ui } from './state.svelte';
   import type { LogLine, LogMessage, PodInfo, WorkloadInfo } from './types';
 
   let { context, namespace, pods, workloads }: { context: string; namespace: string; pods: PodInfo[]; workloads: WorkloadInfo[] } =
@@ -33,13 +35,11 @@
   );
   // Läuft für den gewählten Dienst ein Debugger, steht seine Zeile über den Logs.
   const debugged = $derived(
-    workloads.find(
-      (w) => w.name === ui.logScope && (w.debug || debugSession({ context, namespace, kind: w.kind, name: w.name })),
-    ),
+    workloads.find((w) => w.name === ui.logScope && (w.debug || debugSession(workloadRef(context, namespace, w)))),
   );
   // Beim Debuggen nur der Pod, an dem der Debugger hängt. `null`: Er startet noch.
   const debugPod = $derived.by(() => {
-    const session = debugged && debugSession({ context, namespace, kind: debugged.kind, name: debugged.name });
+    const session = debugged && debugSession(workloadRef(context, namespace, debugged));
     return session ? (debugForward(session)?.pod ?? null) : undefined;
   });
   const targets = $derived(
@@ -144,16 +144,14 @@
   $effect(() => {
     const [c, n, previous, key] = [context, namespace, ui.logPrevious, targetKey];
     if (previous) {
-      let current = true;
-      api.previousLogs(c, n, previous).then(
+      return latest(
+        () => api.previousLogs(c, n, previous),
         (r) => {
-          if (!current) return;
           r.lines.forEach(add);
           if (r.lines.length === 0) note = 'Der vorherige Lauf hat nichts ausgegeben.';
         },
-        (e) => current && (note = errorText(e)),
+        (e) => (note = errorText(e)),
       );
-      return () => (current = false);
     }
     if (!key) return;
     const names = key.split(',');
