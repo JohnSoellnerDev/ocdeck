@@ -202,15 +202,13 @@ impl Scope {
         };
         Ok(format!("{resource}/{}", self.name()?))
     }
-    /// Der Container, wenn einer genannt ist.
     fn container(&self) -> Result<Option<&str>, ApiError> {
         match self.container.as_deref().filter(|c| !c.is_empty()) {
             Some(c) if !valid_resource_name(c) => Err(ApiError::bad_request("Ungültiger Container.")),
             container => Ok(container),
         }
     }
-    /// Pod und Container, in deren Dateien gelesen oder geschrieben wird.
-    fn files(&self) -> Result<files::Target, ApiError> {
+    fn pod_target(&self) -> Result<files::Target, ApiError> {
         let (context, namespace, pod, container) = (self.context()?, self.namespace()?, self.name()?, self.container()?);
         Ok(files::Target {
             context: context.to_string(),
@@ -373,7 +371,8 @@ async fn delete_pod(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
 async fn services(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let (context, namespace) = (q.context()?, q.namespace()?);
     let services = cluster::services(&app.oc, context, namespace).await?;
-    // Routes gibt es nur auf OpenShift. Fehlt das Recht dafür, bleibt die Liste leer.
+    // Routes gibt es nur auf OpenShift. Lassen sie sich nicht lesen (etwa ohne Recht dazu), bleibt die
+    // Liste leer: Die Services sollen trotzdem kommen.
     let routes = if is_openshift(&app, context) {
         cluster::routes(&app.oc, context, namespace).await.unwrap_or_default()
     } else {
@@ -648,19 +647,16 @@ async fn local_setup(State(app): State<AppState>, Json(input): Json<LocalInput>)
     })))
 }
 
-/// Vor dem Start (auch aus `ocdeck local`): Werte frisch holen, Forwards öffnen, umleiten.
 async fn local_prepare(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let run = localrun::prepare(&app, local_id(&id)?).await.map_err(local_error)?;
     Ok(Json(json!(run)))
 }
 
-/// „Zurück in den Cluster“: die Umleitung beenden.
 async fn local_back(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     localrun::back(&app, local_id(&id)?).await.map_err(local_error)?;
     Ok(Json(json!({"ok": true})))
 }
 
-/// Beendet einen lokalen Start: Umleitung zurück, Forwards zu.
 async fn local_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     localrun::stop(&app, local_id(&id)?).await.map_err(local_error)?;
     Ok(Json(json!({"ok": true})))
@@ -868,8 +864,7 @@ async fn previous_logs(State(app): State<AppState>, Query(q): Query<Scope>) -> A
 
 /// Die letzten Zeilen eines Containers, für die Diagnose eines Pods.
 async fn log_tail(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    // Pod und Container werden wie bei den Dateien angegeben und geprüft.
-    let target = q.files()?;
+    let target = q.pod_target()?;
     let container = target.container.as_deref().ok_or_else(|| ApiError::bad_request("Container fehlt."))?;
     let lines = logs::tail(&app.oc, &target.context, &target.namespace, &target.pod, container, q.previous.unwrap_or(false), q.tail(20))
         .await?;
@@ -901,7 +896,7 @@ async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Quer
 }
 
 async fn list_files(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let target = q.files()?;
+    let target = q.pod_target()?;
     let paths: Vec<&str> = q.paths.as_deref().unwrap_or_default().split('\n').filter(|p| !p.is_empty()).collect();
     // `.` steht für das Arbeitsverzeichnis des Containers.
     if paths.len() > 64 || !paths.iter().all(|p| *p == "." || files::valid_path(p)) {
@@ -911,28 +906,28 @@ async fn list_files(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiR
 }
 
 async fn read_file(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let (target, path) = (q.files()?, q.path()?);
+    let (target, path) = (q.pod_target()?, q.path()?);
     Ok(Json(json!(files::read(&app.oc, &target, path).await?)))
 }
 
 /// Schreibt den Körper der Anfrage in eine Datei. Für Speichern im Editor und Hochladen; große
 /// Dateien fließen durch, ohne ganz im Speicher zu landen.
 async fn write_file(State(app): State<AppState>, Query(q): Query<Scope>, body: Body) -> ApiResult {
-    let (target, path) = (q.files()?, q.changeable_path()?);
+    let (target, path) = (q.pod_target()?, q.changeable_path()?);
     writable(&app, &target.context)?;
     let new = q.new.unwrap_or(false);
     Ok(Json(json!(files::write(&app.oc, &target, path, q.expect, new, body.into_data_stream()).await?)))
 }
 
 async fn delete_file(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let (target, path) = (q.files()?, q.changeable_path()?);
+    let (target, path) = (q.pod_target()?, q.changeable_path()?);
     writable(&app, &target.context)?;
     files::delete(&app.oc, &target, path, q.recursive.unwrap_or(false)).await?;
     Ok(Json(json!({"ok": true})))
 }
 
 async fn make_dir(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let (target, path) = (q.files()?, q.changeable_path()?);
+    let (target, path) = (q.pod_target()?, q.changeable_path()?);
     writable(&app, &target.context)?;
     files::mkdir(&app.oc, &target, path).await?;
     Ok(Json(json!({"ok": true})))
@@ -942,7 +937,7 @@ async fn make_dir(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResul
 async fn download_link(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let dir = q.dir.unwrap_or(false);
     let path = if dir { q.changeable_path()? } else { q.path()? };
-    let download = files::Download { target: q.files()?, path: path.to_string(), dir };
+    let download = files::Download { target: q.pod_target()?, path: path.to_string(), dir };
     files::check_download(&app.oc, &download).await?;
     let name = download.file_name();
     let ticket = app.downloads.issue(download);
@@ -1046,7 +1041,8 @@ async fn create_profile(State(app): State<AppState>, Json(input): Json<ProfileIn
 async fn update_profile(State(app): State<AppState>, Path(id): Path<String>, Json(input): Json<ProfileInput>) -> ApiResult {
     let was_running = app.forwards.is_profile_running(&id);
     let profile = app.store.update(&id, input).map_err(ApiError::bad_request)?.ok_or_else(ApiError::not_found)?;
-    // Laufende Forwards mit den neuen Einstellungen neu aufbauen.
+    // Laufende Forwards mit den neuen Einstellungen neu aufbauen. Die Zustände auch sonst vergessen:
+    // Gelöschte Forwards sollen nicht als „gestoppt“ stehen bleiben.
     if was_running {
         app.forwards.stop_profile(&id).await;
     }

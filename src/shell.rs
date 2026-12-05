@@ -73,6 +73,7 @@ pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, args: Vec<String>) {
                             break;
                         }
                     }
+                    // Die Größe kommt vom Browser; mehr Zeilen oder Spalten hat kein echtes Fenster.
                     Ok(Input::Resize { c, r }) => writer.resize(r.clamp(2, 500), c.clamp(2, 1000)),
                     Err(_) => {}
                 },
@@ -87,7 +88,6 @@ pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, args: Vec<String>) {
     let _ = to_browser.send(Message::Close(None)).await;
 }
 
-/// Unix: `pty-process`, direkt mit tokio.
 #[cfg(unix)]
 mod unix_pty {
     use std::io;
@@ -168,7 +168,8 @@ mod threaded_pty {
 
     pub struct Writer {
         input: mpsc::UnboundedSender<Vec<u8>>,
-        /// Hält die Pseudo-Konsole offen; nur für die Größe gebraucht.
+        /// Die Pseudo-Konsole, für die Größe; `Option`, damit `Drop` sie in einem eigenen Thread
+        /// schließen kann.
         master: Option<Box<dyn MasterPty + Send>>,
     }
 

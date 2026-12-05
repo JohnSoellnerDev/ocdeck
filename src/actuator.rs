@@ -42,7 +42,7 @@ const TUNNEL_TIMEOUT: Duration = Duration::from_secs(15);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Die Liste aller Logger kann groß werden; mehr ist sicher keine Antwort des Actuators.
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
-/// Mehr Ports werden nicht ausprobiert.
+/// Jeder Port bekommt beim Suchen einen eigenen Forward, alle zugleich; mehr probiert ocdeck nicht aus.
 const MAX_CANDIDATES: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -63,7 +63,7 @@ pub struct Endpoint {
     pub base: String,
 }
 
-/// Was die Liste der Logger liefert.
+/// Die Antwort von `GET …/loggers`.
 #[derive(Debug)]
 pub struct Loggers {
     pub levels: Vec<String>,
@@ -73,7 +73,8 @@ pub struct Loggers {
 /// Was der Actuator eines Pods bietet.
 pub enum Actuator {
     Loggers(Endpoint, Loggers),
-    /// Den Actuator gibt es auf `port`, `/loggers` ist aber nicht freigegeben. `exposed`: was es ist.
+    /// Den Actuator gibt es auf `port`, `/loggers` ist aber nicht freigegeben. `exposed`: die Endpunkte,
+    /// die er sonst freigibt.
     Hidden { port: u16, exposed: Vec<String> },
 }
 
@@ -149,7 +150,8 @@ pub fn container_for(workload: &Value, port: u16) -> Option<&Value> {
         .or_else(|| crate::cluster::app_container(workload))
 }
 
-/// Der Container im Pod-Template, an dem ocdeck die Variable gesetzt hat.
+/// Der Container im Pod-Template, der `/loggers` über `EXPOSURE_VAR` freigibt; nach einer Freigabe
+/// durch ocdeck der, an dem es die Variable gesetzt hat.
 pub fn exposing_container(workload: &Value) -> Option<&Value> {
     list(workload, "/spec/template/spec/containers").find(|c| container_exposes(c))
 }
@@ -257,6 +259,7 @@ pub fn candidates(pod: &Value) -> Vec<Endpoint> {
         };
         ports.push((rank, number));
     }
+    // 8080 ist der Standardport von Spring Boot; 8081 und 9090 sind verbreitete Management-Ports.
     ports.extend([8080, 8081, 9090].map(|p| (4, p)));
     ports.sort_by_key(|(rank, _)| *rank);
     let mut seen = Vec::new();
@@ -380,7 +383,8 @@ fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
     Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
-/// Setzt einen in Stücken übertragenen Körper zusammen. Mit HTTP/1.0 sollte das nicht vorkommen.
+/// Setzt einen in Stücken übertragenen Körper zusammen. Auf eine Anfrage nach HTTP/1.0 darf ein Server
+/// so nicht antworten; ocdeck verlässt sich nicht darauf.
 fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
     let broken = || "Die Antwort ist unvollständig.".to_string();
     let mut out = Vec::new();

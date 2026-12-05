@@ -1,7 +1,7 @@
 //! Wie die Befehlszeile ein schon laufendes ocdeck findet und anspricht.
 //!
 //! Beim Start schreibt ocdeck Port und Token in `runtime.json` im Einstellungsordner
-//! (nur für den eigenen Nutzer lesbar). `ocdeck up`, `down`, `status` lesen sie.
+//! (nur für den eigenen Nutzer lesbar). Alle Befehle und die Tauri-Hülle lesen sie.
 
 use std::{
     fs, io,

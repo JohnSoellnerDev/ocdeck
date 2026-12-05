@@ -20,7 +20,8 @@ pub struct Favorite {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Cluster, in denen ocdeck nichts verändern darf (kein Löschen, Skalieren, Neustarten, keine Shell).
+    /// Cluster, in denen ocdeck nichts verändern darf: Jeder ändernde Aufruf scheitert dort (siehe
+    /// `server::writable`), lesen bleibt erlaubt.
     pub protected_contexts: Vec<String>,
     /// Gemerkte Namespaces; in ihnen wird auch auf abstürzende Pods geachtet.
     pub favorites: Vec<Favorite>,

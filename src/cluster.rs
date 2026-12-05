@@ -99,7 +99,6 @@ pub struct PodDetail {
     pub containers: Vec<ContainerDetail>,
 }
 
-/// Ein Pod mit allem, was zur Fehlersuche hilft.
 #[derive(Debug, Serialize)]
 pub struct PodReport {
     pub pod: PodDetail,
@@ -124,7 +123,7 @@ pub struct WorkloadInfo {
     pub replicas: u64,
     pub ready: u64,
     pub images: Vec<String>,
-    /// Läuft der Debug-Agent von ocdeck in den Pods?
+    /// Steht der Debug-Agent von ocdeck im Pod-Template? Die laufenden Pods können noch die alten sein.
     pub debug: bool,
     /// Hat ocdeck `/actuator/loggers` freigegeben?
     pub loggers_exposed: bool,
@@ -269,6 +268,7 @@ fn pod_status(pod: &Value) -> (String, String, u64) {
     let mut ready = 0;
     let mut restarts = 0;
     let mut has_running = false;
+    // Rückwärts wie `kubectl get pods`: Der Grund des ersten Containers überschreibt die der übrigen.
     for c in containers.iter().rev() {
         restarts += c.get("restartCount").and_then(Value::as_u64).unwrap_or(0);
         let is_ready = c.get("ready").and_then(Value::as_bool) == Some(true);
@@ -415,7 +415,8 @@ fn container_state(c: &Value) -> String {
     }
 }
 
-/// Einzelner Pod (Ausgabe von `oc get pod NAME -o json`) mit allem, was zur Fehlersuche hilft.
+/// Ein Pod (Ausgabe von `oc get pod NAME -o json`) mit seinen Containern, auch denen, die noch nicht
+/// gestartet sind.
 fn pod_detail(p: &Value) -> PodDetail {
     let (status, ready, restarts) = pod_status(p);
     let mut containers = Vec::new();
@@ -449,7 +450,7 @@ fn pod_detail(p: &Value) -> PodDetail {
     }
 }
 
-/// Ereignisse, neueste zuerst.
+/// Ereignisse, neueste zuerst, höchstens 40.
 pub fn parse_events(json: &str) -> Result<Vec<EventInfo>, OcError> {
     let v = parse(json)?;
     let mut out: Vec<EventInfo> = items(&v)
@@ -759,7 +760,8 @@ pub async fn services(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<Ser
     parse_services(&oc.run(Some(context), &["get", "services", &ns, "-o", "json"]).await?)
 }
 
-/// Details, Ereignisse und Diagnose eines Pods. Ohne Recht auf Ereignisse bleibt deren Liste leer.
+/// Details, Ereignisse und Diagnose eines Pods. Lassen sich die Ereignisse nicht lesen (etwa ohne
+/// Recht dazu), bleibt deren Liste leer.
 pub async fn pod_report(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<PodReport, OcError> {
     let ns = format!("--namespace={namespace}");
     let raw = parse(&oc.run(Some(context), &["get", "pod", name, &ns, "-o", "json"]).await?)?;
@@ -773,6 +775,7 @@ pub async fn pod_report(oc: &Oc, context: &str, namespace: &str, name: &str) -> 
 async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str, uid: &str) -> Result<Vec<EventInfo>, OcError> {
     let ns = format!("--namespace={namespace}");
     let mut field = format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={name}");
+    // Die UID steht im Field-Selector: Ein Komma oder `=` darin hängte eine weitere Bedingung an.
     if !uid.is_empty() && uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         field.push_str(&format!(",involvedObject.uid={uid}"));
     }
