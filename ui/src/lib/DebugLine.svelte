@@ -22,28 +22,28 @@
     text: string;
     /** Der Forward läuft nicht und lässt sich neu öffnen. */
     connect: boolean;
-    /** Darunter steht, wie IntelliJ warten muss. */
-    setup: boolean;
+    /** Der Port, auf dem IntelliJ lauschen soll, solange der Pod auf den Debugger wartet; darunter steht, wie man das einrichtet. */
+    listen: number | null;
   };
 
   const line = $derived.by((): Line => {
-    if (!session) return { tone: 'warn', text: 'Debug-Agent an', connect: true, setup: false };
+    if (!session) return { tone: 'warn', text: 'Debug-Agent an', connect: true, listen: null };
     const fw = debugForward(session);
     switch (fw?.state) {
       case 'active':
-        if (session.ide === 'connected') return { tone: 'ok', text: 'Debugger verbunden', connect: false, setup: false };
+        if (session.ide === 'connected') return { tone: 'ok', text: 'Debugger verbunden', connect: false, listen: null };
         if (session.ide === 'foreign')
-          return { tone: 'err', text: `Auf Port ${session.port} lauscht ein anderes Programm`, connect: false, setup: false };
-        return { tone: 'warn', text: `Warte auf IntelliJ auf Port ${session.port}`, connect: false, setup: true };
+          return { tone: 'err', text: `Auf Port ${session.port} lauscht ein anderes Programm`, connect: false, listen: null };
+        return { tone: 'warn', text: `Warte auf IntelliJ auf Port ${session.port}`, connect: false, listen: session.port };
       case 'port_busy':
-        return { tone: 'err', text: fw.detail ?? 'Port belegt', connect: false, setup: false };
+        return { tone: 'err', text: fw.detail ?? 'Port belegt', connect: false, listen: null };
       case 'failed':
       case 'stopped':
-        return { tone: 'err', text: fw.detail ?? 'Der Forward steht nicht', connect: true, setup: false };
+        return { tone: 'err', text: fw.detail ?? 'Der Forward steht nicht', connect: true, listen: null };
       default:
         return w.debug
-          ? { tone: 'warn', text: 'Pod startet mit Debug-Agent …', connect: false, setup: true }
-          : { tone: 'warn', text: 'Debug-Agent fehlt in den Pods', connect: false, setup: false };
+          ? { tone: 'warn', text: 'Pod startet mit Debug-Agent …', connect: false, listen: session.port }
+          : { tone: 'warn', text: 'Debug-Agent fehlt in den Pods', connect: false, listen: null };
     }
   });
 
@@ -76,10 +76,10 @@
       <button class="btn sm" disabled={busy} onclick={() => act('disconnect')}>Trennen</button>
     {/if}
   </div>
-  {#if line.setup}
+  {#if line.listen !== null}
     <span class="faint">
       Die App startet, sobald IntelliJ verbunden ist. IntelliJ: Run › Edit Configurations › + › Remote JVM Debug, „Listen to
-      remote JVM“, Port {session?.port ?? 5005}, „Auto restart“ an, dann Debug.
+      remote JVM“, Port {line.listen}, „Auto restart“ an, dann Debug.
     </span>
   {/if}
 </div>
