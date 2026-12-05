@@ -114,16 +114,16 @@ pub fn is_target(pod: &Value) -> bool {
 }
 
 /// Der Wert mit dem Agenten. `Ok(None)`: Er steht schon so drin.
-pub fn with_agent(current: &ToolOptions) -> Result<Option<String>, String> {
+pub fn with_agent(current: &ToolOptions) -> Result<Option<String>, Error> {
     let value = match current {
         ToolOptions::FromSource => {
-            return Err(format!("{VAR} kommt in diesem Container aus einer ConfigMap oder einem Secret. ocdeck ändert es dort nicht."))
+            return Err(Error::invalid(format!("{VAR} kommt in diesem Container aus einer ConfigMap oder einem Secret. ocdeck ändert es dort nicht.")))
         }
         ToolOptions::Value(v) => v.as_str(),
         ToolOptions::Unset => "",
     };
     if value.split_whitespace().any(|o| o.contains("jdwp") && !is_ours(o)) {
-        return Err(format!("In {VAR} steht schon ein anderer Debug-Agent. Den bitte zuerst entfernen."));
+        return Err(Error::invalid(format!("In {VAR} steht schon ein anderer Debug-Agent. Den bitte zuerst entfernen.")));
     }
     let mut options: Vec<&str> = value.split_whitespace().filter(|o| !is_ours(o)).collect();
     options.push(AGENT);
@@ -351,7 +351,7 @@ impl Sessions {
         context: &str,
         namespace: &str,
         target: &str,
-    ) -> Result<Session, String> {
+    ) -> Result<Session, Error> {
         let id = cluster::workload_key(context, namespace, target);
         let key: Key = (FORWARD_PROFILE.into(), id.clone());
         // Der Forward zeigt auf den jüngsten Pod mit Agent, auch wenn der noch nicht bereit ist.
@@ -366,7 +366,7 @@ impl Sessions {
             return Ok(entry.session.clone());
         }
         let in_use: Vec<u16> = open.values().map(|e| e.session.port).collect();
-        let port = ide_port(&id, &settings.get().debug_ports, &in_use).ok_or("Zu viele Debug-Sitzungen.")?;
+        let port = ide_port(&id, &settings.get().debug_ports, &in_use).ok_or_else(|| Error::invalid("Zu viele Debug-Sitzungen."))?;
         if settings.get().debug_ports.get(&id) != Some(&port) {
             settings.update(|s| {
                 s.debug_ports.insert(id.clone(), port);
@@ -374,7 +374,7 @@ impl Sessions {
         }
         let tunnel = TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
-            .map_err(|e| format!("Kein freier lokaler Port: {e}"))?
+            .map_err(|e| Error::io(format!("Kein freier lokaler Port: {e}")))?
             .port();
         let session = Session {
             context: context.into(),

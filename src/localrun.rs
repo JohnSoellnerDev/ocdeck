@@ -190,8 +190,8 @@ fn link_forward_id(context: &str, link: &Link) -> String {
     format!("{context}|{}|{}:{}", link.namespace, link.target(), link.port)
 }
 
-fn free_port() -> Result<u16, String> {
-    TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| format!("Kein freier lokaler Port: {e}"))
+fn free_port() -> Result<u16, Error> {
+    TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::io(format!("Kein freier lokaler Port: {e}")))
 }
 
 /// Pfad der Env-Datei eines lokalen Starts.
@@ -312,11 +312,11 @@ pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target
 }
 
 /// Schreibt Env-Datei und Dateien aus dem Pod.
-pub fn write(computed: &Computed, context: &str, namespace: &str, target: &str) -> Result<(), String> {
+pub fn write(computed: &Computed, context: &str, namespace: &str, target: &str) -> Result<(), Error> {
     let header = format!(
         "ocdeck: {target} in {namespace} ({context})\nVon ocdeck geschrieben und bei jedem Start neu erzeugt. Änderungen gehen verloren.\nNur für dich lesbar: Sie enthält Werte aus Secrets."
     );
-    let err = |e: std::io::Error| format!("Die Dateien für den lokalen Start lassen sich nicht schreiben: {e}");
+    let err = |e: std::io::Error| Error::io(format!("Die Dateien für den lokalen Start lassen sich nicht schreiben: {e}"));
     disk::write_private(&computed.env_file, local::env_file(&header, &computed.plan.vars).as_bytes()).map_err(err)?;
     if !computed.plan.hosts.is_empty() {
         let (jar, list) = local::agent_paths(&local::slash_path(&computed.files_dir));
@@ -340,8 +340,8 @@ fn sync_routers(app: &App) -> Vec<String> {
 }
 
 /// Der Befehl, den IntelliJ vor dem Start ausführt.
-pub fn prepare_command(app: &App, id: &str) -> Result<String, String> {
-    let exe = cli_path().ok_or("Für IntelliJ braucht es den Befehl ocdeck (cargo install …); er ist nicht zu finden.")?;
+pub fn prepare_command(app: &App, id: &str) -> Result<String, Error> {
+    let exe = cli_path().ok_or_else(|| Error::invalid("Für IntelliJ braucht es den Befehl ocdeck (cargo install …); er ist nicht zu finden."))?;
     let mut parts = vec![intellij::shell_word(&exe.display().to_string())];
     parts.push("--config-dir".into());
     parts.push(intellij::shell_word(&app.config_dir.display().to_string()));
@@ -382,14 +382,14 @@ fn resolve_program(name: &str) -> Option<PathBuf> {
 }
 
 /// Vorbereiten vor dem Start: Werte frisch holen, Forwards öffnen, auf Wunsch umleiten.
-pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, String> {
+pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
     let _busy = app.local.busy.lock().await;
     if app.local.closing.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err("ocdeck wird gerade beendet.".into());
+        return Err(Error::invalid("ocdeck wird gerade beendet."));
     }
-    let setup = app.settings.get().local.get(id).cloned().ok_or_else(|| format!("Einen lokalen Start „{id}“ gibt es nicht."))?;
+    let setup = app.settings.get().local.get(id).cloned().ok_or_else(|| Error::missing(format!("Einen lokalen Start „{id}“ gibt es nicht.")))?;
     let (context, namespace, target) = (setup.context.as_str(), setup.namespace.as_str(), setup.target.as_str());
-    let computed = compute(app, id, context, namespace, target, &setup.ports).await.map_err(|e| e.message)?;
+    let computed = compute(app, id, context, namespace, target, &setup.ports).await?;
     write(&computed, context, namespace, target)?;
 
     let links: Vec<LinkState> = computed
@@ -427,7 +427,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, String> {
     let problems = sync_routers(app);
     stop_unused_links(app).await;
     if !problems.is_empty() {
-        return Err(format!("Kafka aus dem Cluster ist so nicht erreichbar: {}", problems.join(" ")));
+        return Err(Error::io(format!("Kafka aus dem Cluster ist so nicht erreichbar: {}", problems.join(" "))));
     }
     let run = match (setup.intercept, run.redirect.is_some()) {
         (true, false) => start_redirect(app, id, &setup, &computed.workload).await?,
@@ -443,21 +443,19 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, String> {
 }
 
 /// Leitet den Verkehr aus dem Cluster zur lokalen App um.
-async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: &Value) -> Result<Run, String> {
+async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: &Value) -> Result<Run, Error> {
     let (context, namespace, target) = (setup.context.as_str(), setup.namespace.as_str(), setup.target.as_str());
-    if app.settings.is_protected(context) {
-        return Err("Dieser Cluster ist schreibgeschützt; umleiten geht hier nicht.".into());
-    }
-    let user = cluster::whoami(&app.oc, context).await.map_err(|e| e.message)?;
+    app.settings.ensure_writable(context)?;
+    let user = cluster::whoami(&app.oc, context).await?;
     let (patch, old) = takeover::start_patch(workload, &user, now_ms())?;
     // Vor dem Patch: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
     let tunnel = free_port()?;
     if let Some(patch) = patch {
         if !old.ports.is_empty() {
             let scratch = app.config_dir.join("local");
-            takeover::put_configmap(&app.oc, context, namespace, workload, &scratch).await.map_err(|e| e.message)?;
+            takeover::put_configmap(&app.oc, context, namespace, workload, &scratch).await?;
         }
-        debug::apply(&app.oc, context, namespace, target, &patch).await.map_err(|e| e.message)?;
+        debug::apply(&app.oc, context, namespace, target, &patch).await?;
     }
     let ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, setup.ports.get(p).copied().unwrap_or(*p))).collect();
     let forward_id = format!("{}|tunnel", cluster::workload_key(context, namespace, target));
@@ -506,7 +504,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: 
             if let Err(e) = restore_own(app, context, namespace, target, &redirect).await {
                 alert(app, format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", workload_name(target)));
             }
-            Err("Der lokale Start wurde inzwischen beendet.".into())
+            Err(Error::invalid("Der lokale Start wurde inzwischen beendet."))
         }
     }
 }
@@ -648,18 +646,18 @@ pub async fn restore_workload(app: &App, context: &str, namespace: &str, target:
 }
 
 /// Holt den Workload aus der eigenen Umleitung zurück in den Cluster.
-async fn restore_own(app: &App, context: &str, namespace: &str, target: &str, r: &Redirect) -> Result<(), String> {
+async fn restore_own(app: &App, context: &str, namespace: &str, target: &str, r: &Redirect) -> Result<(), Error> {
     match restore_workload(app, context, namespace, target, Some((&r.user, r.since_ms))).await {
         // Den Workload gibt es nicht mehr: nichts zurückzuholen.
         Err(e) if e.kind == ErrorKind::NotFound => Ok(()),
-        other => other.map_err(|e| e.message),
+        other => other,
     }
 }
 
 /// Beendet die Umleitung in diesem ocdeck; mit `restore` holt es den Workload vorher zurück. Das
 /// geschieht, solange der Tunnel noch steht: Bis die Pods der App bereit sind, kommt weiter alles an.
 /// Scheitert das Zurückholen, bleibt die Umleitung bestehen.
-async fn finish(app: &Arc<App>, id: &str, restore: bool, notice: String) -> Result<(), String> {
+async fn finish(app: &Arc<App>, id: &str, restore: bool, notice: String) -> Result<(), Error> {
     let Some(run) = app.local.get(id) else { return Ok(()) };
     let Some(r) = run.redirect.clone() else { return Ok(()) };
     if restore {
@@ -698,8 +696,8 @@ async fn detach(app: &Arc<App>, id: &str, from_watch: bool) {
 /// Der Tunnel bleibt offen, bis die Pods der App bereit sind (siehe `watch`); so geht der Wechsel
 /// ohne Lücke, solange die App auf dem Rechner noch läuft. Scheitert das Zurückholen, bleibt die
 /// Umleitung bestehen.
-pub async fn back(app: &Arc<App>, id: &str) -> Result<(), String> {
-    let run = app.local.get(id).ok_or_else(|| format!("Der lokale Start „{id}“ läuft nicht."))?;
+pub async fn back(app: &Arc<App>, id: &str) -> Result<(), Error> {
+    let run = app.local.get(id).ok_or_else(|| Error::invalid(format!("Der lokale Start „{id}“ läuft nicht.")))?;
     let Some(r) = run.redirect.clone() else { return Ok(()) };
     if r.returning_ms.is_some() {
         return Ok(());
@@ -727,7 +725,7 @@ pub async fn back(app: &Arc<App>, id: &str) -> Result<(), String> {
 }
 
 /// Beendet einen lokalen Start ganz: Umleitung zurück, Forwards zu.
-pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), String> {
+pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), Error> {
     let redirected = app.local.get(id).is_some_and(|r| r.redirect.is_some());
     if redirected {
         back(app, id).await?;

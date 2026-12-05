@@ -60,23 +60,23 @@ pub struct Instance {
     app: Arc<server::App>,
     /// Start-Link für die Oberfläche, mit Token.
     pub url: String,
-    serve: JoinHandle<Result<(), String>>,
+    serve: JoinHandle<Result<(), Error>>,
 }
 
 /// Lädt Profile und Einstellungen, öffnet die lokale Schnittstelle und setzt die zuletzt
 /// laufenden Forwards fort.
-pub async fn launch(options: Options) -> Result<Instance, String> {
+pub async fn launch(options: Options) -> Result<Instance, Error> {
     let store = profiles::Store::load(&options.config_dir)?;
     let settings = settings::SettingsStore::load(&options.config_dir)?;
 
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], options.port))).await.map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AddrInUse {
+        Error::io(if e.kind() == std::io::ErrorKind::AddrInUse {
             format!("Port {} ist belegt. Mit --port einen anderen wählen.", options.port)
         } else {
             format!("Port {} lässt sich nicht öffnen: {e}", options.port)
-        }
+        })
     })?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let port = listener.local_addr().map_err(|e| Error::io(e.to_string()))?.port();
 
     // Fester Wert nur für automatische Tests; sonst bei jedem Start neu.
     let token = std::env::var("OCDECK_TOKEN")
@@ -106,7 +106,7 @@ pub async fn launch(options: Options) -> Result<Instance, String> {
     let remembered = app.settings.get();
     if remembered.restore {
         for (profile_id, forward_id) in &remembered.running {
-            let Some(profile) = app.store.get(profile_id) else { continue };
+            let Ok(profile) = app.store.get(profile_id) else { continue };
             if let Some(forward) = profile.forwards.iter().find(|f| &f.id == forward_id) {
                 app.forwards.start(&profile, forward);
             }
@@ -121,15 +121,15 @@ pub async fn launch(options: Options) -> Result<Instance, String> {
     watch::crash_watch(app.clone());
 
     let router = server::router(app.clone());
-    let serve = tokio::spawn(async move { axum::serve(listener, router).await.map_err(|e| e.to_string()) });
+    let serve = tokio::spawn(async move { axum::serve(listener, router).await.map_err(|e| Error::io(e.to_string())) });
     Ok(Instance { app, url: runtime.url(), serve })
 }
 
 impl Instance {
     /// Kehrt zurück, wenn ocdeck sich beenden soll: durch ein Signal, `ocdeck quit` oder einen Fehler der Schnittstelle.
-    pub async fn until_shutdown(&mut self) -> Result<(), String> {
+    pub async fn until_shutdown(&mut self) -> Result<(), Error> {
         tokio::select! {
-            served = &mut self.serve => served.map_err(|e| e.to_string())?,
+            served = &mut self.serve => served.map_err(|e| Error::io(e.to_string()))?,
             _ = shutdown_signal() => Ok(()),
             _ = self.app.quit.notified() => Ok(()),
         }

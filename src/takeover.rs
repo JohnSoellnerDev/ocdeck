@@ -191,17 +191,17 @@ fn java_of(container: &Value) -> &str {
 
 /// Der Patch (Strategic Merge) zum Umleiten und der alte Stand. `Ok(None)` als Patch: Es ist
 /// schon von diesem Nutzer umgeleitet.
-pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Value>, Before), String> {
+pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Value>, Before), Error> {
     if crate::debug::before(workload).is_some() || list(workload, "/spec/template/spec/containers").any(crate::debug::has_agent) {
-        return Err("Im Dienst läuft gerade der Debugger. Erst das Debuggen beenden.".into());
+        return Err(Error::invalid("Im Dienst läuft gerade der Debugger. Erst das Debuggen beenden."));
     }
     if let Some(b) = before(workload) {
         if b.user != user {
-            return Err(format!("Der Dienst läuft schon lokal bei {}.", b.user));
+            return Err(Error::invalid(format!("Der Dienst läuft schon lokal bei {}.", b.user)));
         }
         return Ok((None, b));
     }
-    let container = cluster::app_container(workload).ok_or("Der Workload hat keinen Container.")?;
+    let container = cluster::app_container(workload).ok_or_else(|| Error::invalid("Der Workload hat keinen Container."))?;
     let name = text(container, "/name").unwrap_or_default();
     let replicas = workload.pointer("/spec/replicas").and_then(Value::as_u64).or(Some(1));
     let ports = app_ports(container);
@@ -370,7 +370,7 @@ pub fn relay_problem(pods: &Value) -> Option<String> {
 pub async fn put_configmap(oc: &Oc, context: &str, namespace: &str, workload: &Value, scratch: &Path) -> Result<(), Error> {
     let file = scratch.join(format!("relay-{}.json", uuid::Uuid::new_v4().simple()));
     crate::disk::write_private(&file, configmap(workload).to_string().as_bytes())
-        .map_err(|e| Error::other(format!("{} lässt sich nicht schreiben: {e}", file.display())))?;
+        .map_err(|e| Error::io(format!("{} lässt sich nicht schreiben: {e}", file.display())))?;
     let ns = format!("--namespace={namespace}");
     let path = file.display().to_string();
     let result = oc.run(Some(context), &["apply", &ns, "-f", &path]).await;
@@ -624,7 +624,7 @@ mod tests {
         c.as_object_mut().unwrap().remove("livenessProbe");
         // Ein zweites Umleiten desselben Nutzers ändert nichts, ein anderer Nutzer wird abgewiesen.
         assert!(start_patch(&w, "anna", 43).unwrap().0.is_none());
-        assert_eq!(start_patch(&w, "ben", 43).unwrap_err(), "Der Dienst läuft schon lokal bei anna.");
+        assert_eq!(start_patch(&w, "ben", 43).unwrap_err().message, "Der Dienst läuft schon lokal bei anna.");
         let patch = stop_patch(&w).unwrap();
         let c = &patch["spec"]["template"]["spec"]["containers"][0];
         assert_eq!(c["command"], json!(["/opt/java/bin/java", "-jar", "/app.jar"]));
@@ -666,7 +666,7 @@ mod tests {
     fn the_debugger_and_the_relay_exclude_each_other() {
         let mut w = workload();
         w["spec"]["template"]["spec"]["containers"][0]["env"] = json!([{"name": "JAVA_TOOL_OPTIONS", "value": crate::debug::AGENT}]);
-        assert!(start_patch(&w, "anna", 1).unwrap_err().contains("Debugger"));
+        assert!(start_patch(&w, "anna", 1).unwrap_err().message.contains("Debugger"));
     }
 
     #[test]

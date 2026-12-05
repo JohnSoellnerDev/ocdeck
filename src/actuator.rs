@@ -172,11 +172,11 @@ fn container_exposes(container: &Value) -> bool {
 
 /// `EXPOSURE_VAR`, wie es am Container steht. Kommt der Wert aus einer ConfigMap oder einem Secret,
 /// ändert ocdeck ihn nicht: Zurückschreiben ließe sich nur der Wert, nicht die Quelle.
-pub fn exposure_var(container: &Value) -> Result<Option<String>, String> {
+pub fn exposure_var(container: &Value) -> Result<Option<String>, Error> {
     match list(container, "/env").find(|e| text(e, "/name").as_deref() == Some(EXPOSURE_VAR)) {
         None => Ok(None),
         Some(e) if e.get("valueFrom").is_some() => {
-            Err(format!("{EXPOSURE_VAR} kommt am Container aus einer ConfigMap oder einem Secret. Dort loggers ergänzen."))
+            Err(Error::invalid(format!("{EXPOSURE_VAR} kommt am Container aus einer ConfigMap oder einem Secret. Dort loggers ergänzen.")))
         }
         Some(e) => Ok(text(e, "/value").filter(|v| !v.is_empty())),
     }
@@ -499,14 +499,14 @@ pub async fn set_level(
     endpoint: &Endpoint,
     logger: &str,
     level: Option<&str>,
-) -> Result<(), String> {
-    let tunnel = open_tunnel(oc, context, namespace, pod, endpoint.port).await.map_err(|e| e.message)?;
+) -> Result<(), Error> {
+    let tunnel = open_tunnel(oc, context, namespace, pod, endpoint.port).await?;
     let body = json!({ "configuredLevel": level }).to_string();
     let result = http(tunnel.local, "POST", &format!("{}/loggers/{logger}", endpoint.base), Some(&body)).await;
     tunnel.close().await;
-    match result? {
+    match result.map_err(Error::other)? {
         (200 | 204, _) => Ok(()),
-        (status, _) => Err(format!("Der Actuator antwortete mit {status}.")),
+        (status, _) => Err(Error::other(format!("Der Actuator antwortete mit {status}."))),
     }
 }
 

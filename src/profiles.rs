@@ -13,7 +13,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::disk;
+use crate::{disk, Error};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Forward {
@@ -140,19 +140,19 @@ impl Profile {
     }
 }
 
-fn build(id: String, input: ProfileInput) -> Result<Profile, String> {
+fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
     let name = input.name.trim().to_string();
     if name.is_empty() {
-        return Err("Das Profil braucht einen Namen.".into());
+        return Err(Error::invalid("Das Profil braucht einen Namen."));
     }
     if name.chars().count() > 80 {
-        return Err("Der Name ist zu lang (höchstens 80 Zeichen).".into());
+        return Err(Error::invalid("Der Name ist zu lang (höchstens 80 Zeichen)."));
     }
     if !valid_context(&input.context) {
-        return Err("Bitte einen Cluster-Kontext wählen.".into());
+        return Err(Error::invalid("Bitte einen Cluster-Kontext wählen."));
     }
     if !valid_namespace(&input.namespace) {
-        return Err(format!("„{}“ ist kein gültiger Namespace.", input.namespace));
+        return Err(Error::invalid(format!("„{}“ ist kein gültiger Namespace.", input.namespace)));
     }
     let mut forwards = Vec::with_capacity(input.forwards.len());
     for f in input.forwards {
@@ -160,26 +160,26 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, String> {
         let host = f.host.trim().to_string();
         if !host.is_empty() {
             if host.contains(':') {
-                return Err(format!("„{host}“: Bitte nur die Adresse eintragen, der Port steht daneben. IPv6-Adressen gehen nicht."));
+                return Err(Error::invalid(format!("„{host}“: Bitte nur die Adresse eintragen, der Port steht daneben. IPv6-Adressen gehen nicht.")));
             }
             if !valid_host(&host) {
-                return Err(format!("„{host}“ ist keine gültige Adresse. Erwartet wird eine IP wie 10.20.30.40 oder ein Hostname."));
+                return Err(Error::invalid(format!("„{host}“ ist keine gültige Adresse. Erwartet wird eine IP wie 10.20.30.40 oder ein Hostname.")));
             }
             if !valid_target(&target) {
-                return Err(format!("{host}: Bitte angeben, über welchen Pod es läuft, z. B. deploy/payment-api."));
+                return Err(Error::invalid(format!("{host}: Bitte angeben, über welchen Pod es läuft, z. B. deploy/payment-api.")));
             }
         } else if !valid_target(&target) {
-            return Err(format!("„{target}“ ist kein gültiges Ziel. Erwartet wird z. B. svc/postgres oder deploy/payment-api."));
+            return Err(Error::invalid(format!("„{target}“ ist kein gültiges Ziel. Erwartet wird z. B. svc/postgres oder deploy/payment-api.")));
         }
         let target_label = if host.is_empty() { &target } else { &host };
         if f.remote_port == 0 || f.local_port == 0 {
-            return Err(format!("{target_label}: Ports müssen zwischen 1 und 65535 liegen."));
+            return Err(Error::invalid(format!("{target_label}: Ports müssen zwischen 1 und 65535 liegen.")));
         }
         if forwards.iter().any(|o: &Forward| o.local_port == f.local_port) {
-            return Err(format!("Der lokale Port {} kommt in diesem Profil doppelt vor.", f.local_port));
+            return Err(Error::invalid(format!("Der lokale Port {} kommt in diesem Profil doppelt vor.", f.local_port)));
         }
         if f.property.contains('\n') {
-            return Err(format!("{target_label}: Die Property muss in einer Zeile stehen."));
+            return Err(Error::invalid(format!("{target_label}: Die Property muss in einer Zeile stehen.")));
         }
         crate::props::lookups(&f.property)?;
         forwards.push(Forward {
@@ -194,7 +194,7 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, String> {
     let properties_file = input.properties_file.trim().to_string();
     if !properties_file.is_empty() {
         if properties_file.chars().count() > 1024 || properties_file.chars().any(char::is_control) {
-            return Err("Der Pfad der Properties-Datei ist ungültig.".into());
+            return Err(Error::invalid("Der Pfad der Properties-Datei ist ungültig."));
         }
         crate::props::expand_path(&properties_file)?;
     }
@@ -213,16 +213,16 @@ pub struct Store {
 impl Store {
     /// Lädt die Profile aus `dir`. Eine fehlende Datei bedeutet: noch keine Profile.
     /// Eine beschädigte Datei ist ein Fehler, damit sie nicht stillschweigend überschrieben wird.
-    pub fn load(dir: &Path) -> Result<Self, String> {
+    pub fn load(dir: &Path) -> Result<Self, Error> {
         let path = dir.join("profiles.json");
         let profiles = match fs::read_to_string(&path) {
             Ok(text) => {
                 serde_json::from_str::<FileFormat>(&text)
-                    .map_err(|e| format!("{} ist beschädigt: {e}", path.display()))?
+                    .map_err(|e| Error::io(format!("{} ist beschädigt: {e}", path.display())))?
                     .profiles
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("{} lässt sich nicht lesen: {e}", path.display())),
+            Err(e) => return Err(Error::io(format!("{} lässt sich nicht lesen: {e}", path.display()))),
         };
         Ok(Self { path, profiles: Mutex::new(profiles) })
     }
@@ -231,11 +231,11 @@ impl Store {
         self.profiles.lock().unwrap().clone()
     }
 
-    pub fn get(&self, id: &str) -> Option<Profile> {
-        self.profiles.lock().unwrap().iter().find(|p| p.id == id).cloned()
+    pub fn get(&self, id: &str) -> Result<Profile, Error> {
+        self.profiles.lock().unwrap().iter().find(|p| p.id == id).cloned().ok_or_else(missing)
     }
 
-    pub fn create(&self, input: ProfileInput) -> Result<Profile, String> {
+    pub fn create(&self, input: ProfileInput) -> Result<Profile, Error> {
         let profile = build(new_id(), input)?;
         let mut all = self.profiles.lock().unwrap();
         let mut next = all.clone();
@@ -245,38 +245,42 @@ impl Store {
         Ok(profile)
     }
 
-    /// `Ok(None)`, wenn es das Profil nicht gibt.
-    pub fn update(&self, id: &str, input: ProfileInput) -> Result<Option<Profile>, String> {
+    pub fn update(&self, id: &str, input: ProfileInput) -> Result<Profile, Error> {
         let mut all = self.profiles.lock().unwrap();
-        let Some(index) = all.iter().position(|p| p.id == id) else { return Ok(None) };
+        let index = all.iter().position(|p| p.id == id).ok_or_else(missing)?;
         let profile = build(id.to_string(), input)?;
         let mut next = all.clone();
         next[index] = profile.clone();
         self.write(&next)?;
         *all = next;
-        Ok(Some(profile))
+        Ok(profile)
     }
 
-    pub fn delete(&self, id: &str) -> Result<bool, String> {
+    pub fn delete(&self, id: &str) -> Result<(), Error> {
         let mut all = self.profiles.lock().unwrap();
         let next: Vec<Profile> = all.iter().filter(|p| p.id != id).cloned().collect();
         if next.len() == all.len() {
-            return Ok(false);
+            return Err(missing());
         }
         self.write(&next)?;
         *all = next;
-        Ok(true)
+        Ok(())
     }
 
-    fn write(&self, profiles: &[Profile]) -> Result<(), String> {
+    fn write(&self, profiles: &[Profile]) -> Result<(), Error> {
         disk::write_json(&self.path, &FileFormat { version: 1, profiles: profiles.to_vec() })
-            .map_err(|e| format!("Profile konnten nicht gespeichert werden ({}): {e}", self.path.display()))
+            .map_err(|e| Error::io(format!("Profile konnten nicht gespeichert werden ({}): {e}", self.path.display())))
     }
+}
+
+fn missing() -> Error {
+    Error::missing("Dieses Profil gibt es nicht (mehr).")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ErrorKind;
 
     fn input(forwards: Vec<ForwardInput>) -> ProfileInput {
         ProfileInput {
@@ -353,7 +357,7 @@ mod tests {
         assert!(build("p".into(), input(vec![fw("postgres", 5432, 5432, "")])).is_err());
         assert!(build("p".into(), input(vec![fw("svc/a", 80, 0, "")])).is_err());
         let dup = build("p".into(), input(vec![fw("svc/a", 80, 8080, ""), fw("svc/b", 80, 8080, "")]));
-        assert!(dup.unwrap_err().contains("8080"));
+        assert!(dup.unwrap_err().message.contains("8080"));
         assert!(build("p".into(), input(vec![fw("svc/a", 80, 8080, "pw={secret:kaputt}")])).is_err());
         assert!(build("p".into(), ProfileInput { properties_file: "relativ.properties".into(), ..input(vec![]) }).is_err());
         let with_file = build("p".into(), ProfileInput { properties_file: " ~/x/app.properties ".into(), ..input(vec![]) });
@@ -368,7 +372,7 @@ mod tests {
         assert_eq!(p.properties(), "db.url=jdbc:oracle:thin:@localhost:11521/X");
         assert!(build("p".into(), input(vec![ext("db.partner.example", "pod/toolbox-1", 5432, 15432)])).is_ok());
         // Ohne Pod geht es nicht, und die Adresse darf nichts enthalten, was eine Shell anders lesen könnte.
-        assert!(build("p".into(), input(vec![ext("10.20.30.40", "", 1521, 11521)])).unwrap_err().contains("über welchen Pod"));
+        assert!(build("p".into(), input(vec![ext("10.20.30.40", "", 1521, 11521)])).unwrap_err().message.contains("über welchen Pod"));
         for bad in ["10.0.0.1;id", "a b", "$(id)", "-x", "x-", "a..b", "host:1521", "[::1]", "a/b", "a'b"] {
             assert!(build("p".into(), input(vec![ext(bad, "deploy/x", 80, 8080)])).is_err(), "{bad}");
         }
@@ -388,15 +392,15 @@ mod tests {
 
         let mut edited = input(vec![fw("svc/postgres", 5432, 15432, ""), fw("svc/payment-api", 8080, 8081, "")]);
         edited.forwards[0].id = Some(forward_id.clone());
-        let updated = store.update(&created.id, edited).unwrap().unwrap();
+        let updated = store.update(&created.id, edited).unwrap();
         assert_eq!(updated.forwards[0].id, forward_id);
         assert_ne!(updated.forwards[1].id, forward_id);
 
         let reloaded = Store::load(&dir).unwrap();
         assert_eq!(reloaded.list(), vec![updated]);
-        assert!(reloaded.update("gibt-es-nicht", input(vec![])).unwrap().is_none());
-        assert!(reloaded.delete(&created.id).unwrap());
-        assert!(!reloaded.delete(&created.id).unwrap());
+        assert_eq!(reloaded.update("gibt-es-nicht", input(vec![])).unwrap_err().kind, ErrorKind::Missing);
+        reloaded.delete(&created.id).unwrap();
+        assert_eq!(reloaded.delete(&created.id).unwrap_err().kind, ErrorKind::Missing);
         assert!(Store::load(&dir).unwrap().list().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -415,7 +419,7 @@ mod tests {
     fn a_damaged_file_is_reported_instead_of_overwritten() {
         let dir = temp_dir("damaged");
         fs::write(dir.join("profiles.json"), "{ kaputt").unwrap();
-        assert!(Store::load(&dir).err().unwrap().contains("beschädigt"));
+        assert!(Store::load(&dir).err().unwrap().message.contains("beschädigt"));
         assert_eq!(fs::read_to_string(dir.join("profiles.json")).unwrap(), "{ kaputt");
         fs::remove_dir_all(dir).unwrap();
     }
