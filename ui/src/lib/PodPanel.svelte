@@ -2,6 +2,7 @@
   // Details zu einem Pod: oben die wahrscheinliche Ursache, wenn er nicht läuft, darunter die Container mit
   // Zustand und dem Ende des vorherigen Laufs, zuletzt die Ereignisse.
   import { api, ApiError } from './api';
+  import ConfirmButton from './ConfirmButton.svelte';
   import { attempt, errorText, notify } from './feedback.svelte';
   import { age, imageTag, SEVERITY_TONE } from './format';
   import Icon from './Icon.svelte';
@@ -18,7 +19,6 @@
   /** Letzte Log-Zeilen des Containers, den die Diagnose nennt. */
   let tail = $state<string[]>([]);
   let problem = $state<string | null>(null);
-  let confirmDelete = $state(false);
   let now = $state(Date.now());
 
   const locked = $derived(isProtected(context));
@@ -83,7 +83,6 @@
   }
 
   async function remove() {
-    confirmDelete = false;
     if (await attempt(() => api.deletePod(context, namespace, name))) {
       notify('Pod wird gelöscht');
       ui.pod = null;
@@ -124,13 +123,7 @@
       {#if !locked}
         <button class="btn sm" onclick={() => open('shell')}>Shell</button>
         <span class="sp"></span>
-        {#if confirmDelete}
-          <button class="btn sm danger" onclick={remove}>Wirklich löschen?</button>
-        {:else}
-          <button class="icon" aria-label="Pod löschen" title="Pod löschen" onclick={() => (confirmDelete = true)}>
-            <Icon name="trash" size={14} />
-          </button>
-        {/if}
+        <ConfirmButton icon="trash" label="Pod löschen" confirm="Wirklich löschen?" danger onconfirm={remove} />
       {/if}
     </div>
 
