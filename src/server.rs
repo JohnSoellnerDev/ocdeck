@@ -315,12 +315,8 @@ fn writable(app: &App, context: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn session(State(app): State<AppState>) -> ApiResult {
-    Ok(Json(json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "oc": app.oc.bin(),
-        "config_dir": app.config_dir.display().to_string(),
-    })))
+async fn session() -> ApiResult {
+    Ok(Json(json!({"version": env!("CARGO_PKG_VERSION")})))
 }
 
 async fn contexts(State(app): State<AppState>) -> ApiResult {
