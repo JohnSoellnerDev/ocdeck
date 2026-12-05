@@ -18,7 +18,7 @@ use std::{
 };
 
 use base64::Engine;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::cluster::{list, text};
@@ -61,6 +61,8 @@ const POD_ONLY_PROPS: &[&str] = &["user.dir", "user.home", "java.io.tmpdir"];
 const TEXT_FILES: &[&str] = &["properties", "yml", "yaml", "json", "xml", "conf", "cfg", "ini", "env", "txt", "toml"];
 /// Größere Dateien schreibt ocdeck nicht um.
 const MAX_REWRITE: usize = 1 << 20;
+/// Endungen von Variablen, die einen Host nennen; der Port dazu steht in `<PREFIX>_PORT` (siehe `host_var`).
+const HOST_SUFFIXES: &[&str] = &["_HOST", "_HOSTNAME", "_SERVER", "_ADDR", "_ADDRESS"];
 
 /// Eine Umgebungsvariable für den lokalen Start.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -88,7 +90,7 @@ pub struct LocalFile {
 }
 
 /// Ein Dienst im Cluster, den die App anspricht, und der lokale Port seines Forwards.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Link {
     pub namespace: String,
     pub service: String,
@@ -96,7 +98,7 @@ pub struct Link {
     pub local_port: u16,
     /// Ein einzelner Pod statt des Services, etwa ein Broker von Kafka; `service` ist dann der
     /// Headless-Service, über den der Pod seinen Namen hat.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pod: Option<String>,
 }
 
@@ -246,7 +248,7 @@ pub fn plan(
 ) -> Plan {
     let mut plan = Plan::default();
     let mut vars = env_vars(inputs, &mut plan.skipped, &mut plan.notes);
-    // Die Werte wie im Pod, um Angepasstes daneben zu zeigen.
+    // Die Werte wie im Pod: für `$(NAME)` in Befehl und Argumenten und um Angepasstes daneben zu zeigen.
     let in_pod: HashMap<String, String> = vars.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
 
     // Dateien aus ConfigMaps und Secrets, zuerst: Ein Pfad wird nur umgeschrieben, wenn es die Datei
@@ -264,7 +266,6 @@ pub fn plan(
     let mut referenced: BTreeSet<String> = BTreeSet::new();
 
     // Optionen der JVM und Spring-Argumente aus Variablen, Befehl und Argumenten.
-    let defined: HashMap<String, String> = vars.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
     let mut words: Vec<String> = Vec::new();
     for name in OPTION_VARS {
         if let Some(v) = vars.iter().find(|v| v.name == *name) {
@@ -273,7 +274,7 @@ pub fn plan(
     }
     for part in list(inputs.container, "/command").chain(list(inputs.container, "/args")) {
         if let Some(s) = part.as_str() {
-            let s = expand(s, &defined);
+            let s = expand(s, &in_pod);
             // `sh -c "java … --a=b"`: Ein Argument mit Leerzeichen ist ein Skript.
             if s.contains(char::is_whitespace) {
                 words.extend(split_words(&s));
@@ -421,8 +422,7 @@ pub fn plan(
 
     // Pfade in den Dateien selbst. In einer Spring-Konfiguration wird eine Zeile, deren Datei es auf
     // dem Rechner nicht gibt, auskommentiert: Sonst überdeckte sie den Wert aus den Ressourcen der App.
-    let mut contents: Vec<(usize, String)> = Vec::new();
-    for (i, f) in plan.files.iter().enumerate() {
+    for f in plan.files.iter_mut() {
         if let Some(text) = rewritable(&f.pod_path, &f.content) {
             let (mut out, missing) = paths.rewrite(&text, &mut referenced);
             if !missing.is_empty() {
@@ -438,12 +438,9 @@ pub fn plan(
                 }
             }
             if out != text {
-                contents.push((i, out));
+                f.content = out.into_bytes();
             }
         }
-    }
-    for (i, out) in contents {
-        plan.files[i].content = out.into_bytes();
     }
 
     // Eingebundene application.yml/.properties, auf die nichts verweist: Spring soll sie laden.
@@ -1107,7 +1104,7 @@ fn host_var(
     links: &mut BTreeSet<Link>,
     notes: &mut Vec<Note>,
 ) -> Option<String> {
-    let prefix = ["_HOST", "_HOSTNAME", "_SERVER", "_ADDR", "_ADDRESS"].iter().find_map(|s| v.name.strip_suffix(s))?;
+    let prefix = HOST_SUFFIXES.iter().find_map(|s| v.name.strip_suffix(s))?;
     let (ns, name, _) = index.resolve(v.value.trim(), true)?;
     let ports = index.ports(&ns, &name)?;
     let paired = all.iter().find(|p| p.name == format!("{prefix}_PORT")).and_then(|p| p.value.trim().parse::<u16>().ok());
@@ -1128,7 +1125,7 @@ fn host_var(
 fn paired_port(name: &str, all: &[Var], index: &ServiceIndex, local_port: &mut dyn FnMut(&str, &str, u16) -> u16) -> Option<u16> {
     let prefix = name.strip_suffix("_PORT")?;
     let port: u16 = all.iter().find(|v| v.name == name)?.value.trim().parse().ok()?;
-    ["_HOST", "_HOSTNAME", "_SERVER", "_ADDR", "_ADDRESS"].iter().find_map(|suffix| {
+    HOST_SUFFIXES.iter().find_map(|suffix| {
         let host = all.iter().find(|v| v.name == format!("{prefix}{suffix}"))?;
         let (ns, svc, _) = index.resolve(host.value.trim(), true)?;
         index.ports(&ns, &svc)?.contains(&port).then(|| local_port(&ns, &svc, port))
@@ -1149,11 +1146,14 @@ struct Paths<'a> {
 /// `optional:` davor) und nach `file://`. Nicht hinter einem anderen Schema: `classpath:/ssl/a.p12`
 /// meint eine Ressource in der App, keinen Pfad, auch wenn im Pod zufällig `/ssl` eingebunden ist.
 fn path_may_start(before: &str) -> bool {
-    let lower = before.to_ascii_lowercase();
+    // Nur das Ende ansehen: Der Aufruf kommt für jedes Zeichen einer Datei.
+    let ends = |suffix: &str| {
+        before.len() >= suffix.len() && before.as_bytes()[before.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+    };
     match before.chars().next_back() {
         None => true,
-        Some(':') => lower.ends_with("file:") || lower.ends_with("configtree:"),
-        Some('/') => lower.ends_with("file://"),
+        Some(':') => ends("file:") || ends("configtree:"),
+        Some('/') => ends("file://"),
         Some(p) => !(p.is_ascii_alphanumeric() || "._-~".contains(p)),
     }
 }
@@ -1220,7 +1220,6 @@ fn comment_out(text: &str, paths: &[String]) -> String {
     out
 }
 
-/// Hinweis zu einer Angabe, deren Datei ocdeck nicht hat.
 /// Warum ocdeck etwas weglässt, das auf eine Datei zeigt, die es nicht hat (etwa aus einem Secret,
 /// das der Nutzer nicht lesen darf): Dann gilt die Konfiguration der App.
 fn missing_file(path: &str) -> String {
@@ -1243,21 +1242,6 @@ pub fn env_file(header: &str, vars: &[Var]) -> String {
         out.push_str(&format!("{}=\"{}\"\n", v.name, v.value));
     }
     out
-}
-
-/// Liest eine Env-Datei so, wie IntelliJ es tut (für Tests und die Anzeige).
-pub fn parse_env_file(text: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for line in text.lines() {
-        if line.trim_start().starts_with('#') {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else { continue };
-        let v = v.trim();
-        let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v);
-        map.insert(k.trim().to_string(), v.to_string());
-    }
-    map
 }
 
 /// Schreibt eine Datei, die nur der eigene Nutzer lesen darf, über eine Zwischendatei.
@@ -1828,6 +1812,21 @@ mod tests {
         assert_eq!(spring_arg("--add-opens=java.base/java.lang=ALL-UNNAMED"), None);
         assert_eq!(quantity("1500m"), Some(1.5));
         assert_eq!(quantity("2Gi"), Some(2147483648.0));
+    }
+
+    /// Liest eine Env-Datei so, wie IntelliJ es tut.
+    fn parse_env_file(text: &str) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        for line in text.lines() {
+            if line.trim_start().starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let v = v.trim();
+            let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v);
+            map.insert(k.trim().to_string(), v.to_string());
+        }
+        map
     }
 
     #[test]

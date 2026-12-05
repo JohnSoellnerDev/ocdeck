@@ -17,8 +17,8 @@ use axum::body::Bytes;
 use futures_util::{stream, Stream, StreamExt};
 use serde::Serialize;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::{Child, ChildStdout},
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, ChildStderr, ChildStdout},
     task::JoinHandle,
 };
 
@@ -537,7 +537,7 @@ pub async fn check_download(oc: &Oc, download: &Download) -> Result<(), OcError>
 }
 
 /// Liest höchstens `cap` Bytes und verwirft den Rest, damit der Prozess nie an einer vollen Pipe hängt.
-fn drain<R: AsyncRead + Unpin + Send + 'static>(mut reader: R, cap: usize) -> JoinHandle<String> {
+fn drain(mut reader: ChildStderr, cap: usize) -> JoinHandle<String> {
     tokio::spawn(async move {
         let mut kept = Vec::new();
         let mut buffer = [0u8; 4096];

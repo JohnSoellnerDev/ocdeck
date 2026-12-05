@@ -182,7 +182,7 @@ async fn ensure_running(cli: &Cli, dir: &Path) -> Result<Runtime, String> {
 
 /// Eine Anfrage, bei der alles außer Status 200 ein Fehler ist.
 async fn call(rt: &Runtime, method: &str, path: &str) -> Result<Value, String> {
-    let (status, body) = runtime::request(rt, method, path, None).await?;
+    let (status, body) = runtime::request(rt, method, path).await?;
     if status == 200 {
         Ok(body)
     } else {
@@ -237,18 +237,27 @@ async fn states(rt: &Runtime, profile_id: &str) -> Result<Vec<(String, String, S
         .collect())
 }
 
+/// Zustand eines Forwards als Text; steht er nicht, mit der Meldung dazu.
+fn state_text(states: &[(String, String, String)], forward_id: &str) -> String {
+    let state = states.iter().find(|s| s.0 == forward_id);
+    let (name, detail) = state.map(|s| (s.1.as_str(), s.2.as_str())).unwrap_or(("stopped", ""));
+    if detail.is_empty() || name == "active" {
+        label(name).to_string()
+    } else {
+        format!("{} ({detail})", label(name))
+    }
+}
+
 fn print_forwards(profile: &Value, states: &[(String, String, String)]) {
     for f in profile.get("forwards").and_then(Value::as_array).into_iter().flatten() {
-        let state = states.iter().find(|s| s.0 == text(f, "id"));
-        let (name, detail) = state.map(|s| (s.1.as_str(), s.2.as_str())).unwrap_or(("stopped", ""));
-        let note = if detail.is_empty() || name == "active" { String::new() } else { format!(" ({detail})") };
         let remote = f.get("remote_port").and_then(Value::as_u64).unwrap_or(0);
         // Bei einer Adresse außerhalb steht dabei, über welchen Pod es läuft.
         let from = match text(f, "host") {
             "" => format!("{}:{remote}", text(f, "target")),
             host => format!("{host}:{remote} über {}", text(f, "target")),
         };
-        println!("  {from} -> localhost:{}  {}{note}", f.get("local_port").and_then(Value::as_u64).unwrap_or(0), label(name));
+        let local = f.get("local_port").and_then(Value::as_u64).unwrap_or(0);
+        println!("  {from} -> localhost:{local}  {}", state_text(states, text(f, "id")));
     }
 }
 
@@ -298,15 +307,8 @@ async fn local(cli: &Cli, dir: &Path, id: &str, stop: bool, timeout: Duration) -
     let wanted: Vec<String> = links.iter().map(|l| text(l, "forward_id").to_string()).collect();
     let deadline = Instant::now() + timeout;
     let last = loop {
-        let body = call(&rt, "GET", "/api/forwards").await?;
-        let now: Vec<(String, String, String)> = body
-            .get("forwards")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|f| text(f, "profile_id") == "local" && wanted.iter().any(|w| w == text(f, "forward_id")))
-            .map(|f| (text(f, "forward_id").to_string(), text(f, "state").to_string(), text(f, "detail").to_string()))
-            .collect();
+        let mut now = states(&rt, "local").await?;
+        now.retain(|s| wanted.contains(&s.0));
         let done = wanted.iter().all(|w| now.iter().any(|s| &s.0 == w && s.1 == "active"));
         let failed = now.iter().any(|s| s.1 == "failed");
         if done || failed || Instant::now() >= deadline {
@@ -317,16 +319,14 @@ async fn local(cli: &Cli, dir: &Path, id: &str, stop: bool, timeout: Duration) -
     println!("{} in {}: Start auf diesem Rechner", text(&run, "target"), text(&run, "namespace"));
     println!("  Env-Datei: {}", text(&run, "env_file"));
     for l in &links {
-        let state = last.iter().find(|s| s.0 == text(l, "forward_id"));
-        let (name, detail) = state.map(|s| (s.1.as_str(), s.2.as_str())).unwrap_or(("stopped", ""));
-        let note = if detail.is_empty() || name == "active" { String::new() } else { format!(" ({detail})") };
         let number = |k: &str| l.get(k).and_then(Value::as_u64).unwrap_or(0);
         // Ein Broker von Kafka: der Pod mit seinem Headless-Service.
         let service = match l.get("pod").and_then(Value::as_str) {
             Some(pod) => format!("{pod}.{}", text(l, "service")),
             None => text(l, "service").to_string(),
         };
-        println!("  {service}:{} -> localhost:{}  {}{note}", number("port"), number("local_port"), label(name));
+        let state = state_text(&last, text(l, "forward_id"));
+        println!("  {service}:{} -> localhost:{}  {state}", number("port"), number("local_port"));
     }
     let hosts = run.get("hosts").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
     if hosts > 0 {

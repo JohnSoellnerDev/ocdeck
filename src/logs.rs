@@ -92,7 +92,7 @@ pub fn follow(oc: Arc<Oc>, context: String, namespace: String, pods: Vec<String>
             loop {
                 let (error, got_lines) = follow_once(&oc, &args, &pod, &tx).await;
                 let starting = !got_lines && error.as_deref().is_some_and(is_still_starting);
-                if starting && !tx.is_closed() && waiting_since.elapsed() < START_WAIT {
+                if starting && waiting_since.elapsed() < START_WAIT {
                     tokio::select! {
                         _ = tokio::time::sleep(START_POLL) => continue,
                         _ = tx.closed() => return,

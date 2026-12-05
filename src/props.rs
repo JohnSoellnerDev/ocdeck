@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::{
     oc::{Oc, OcError},
-    profiles::Profile,
+    profiles::{valid_resource_name, Profile},
 };
 
 /// Erste Zeile jeder von ocdeck geschriebenen Datei. Daran erkennt ocdeck seine eigenen Dateien wieder.
@@ -35,11 +35,6 @@ pub struct Lookup {
     pub key: String,
     /// Der Platzhalter, wie er im Text steht.
     pub token: String,
-}
-
-fn is_dns_name(s: &str) -> bool {
-    let edge = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-    !s.is_empty() && s.len() <= 253 && s.starts_with(edge) && s.ends_with(edge) && s.chars().all(|c| edge(c) || c == '-' || c == '.')
 }
 
 fn is_key(s: &str) -> bool {
@@ -68,7 +63,7 @@ pub fn lookups(text: &str) -> Result<Vec<Lookup>, String> {
         let token = &after[..=end];
         let (name, key) = after[prefix..end]
             .split_once('/')
-            .filter(|(name, key)| is_dns_name(name) && is_key(key))
+            .filter(|(name, key)| valid_resource_name(name) && is_key(key))
             .ok_or_else(|| format!("Ungültiger Platzhalter {token}. Erwartet wird z. B. {{secret:postgres-credentials/password}}."))?;
         found.push(Lookup { source, name: name.to_string(), key: key.to_string(), token: token.to_string() });
         rest = &after[end + 1..];

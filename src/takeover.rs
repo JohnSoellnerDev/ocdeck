@@ -66,19 +66,19 @@ pub struct Before {
     pub user: String,
     /// Seit wann, in Millisekunden seit 1970.
     pub since: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub replicas: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub args: Option<Value>,
-    #[serde(default, rename = "readinessProbe", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "readinessProbe", skip_serializing_if = "Option::is_none")]
     pub readiness: Option<Value>,
-    #[serde(default, rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
     pub liveness: Option<Value>,
-    #[serde(default, rename = "startupProbe", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "startupProbe", skip_serializing_if = "Option::is_none")]
     pub startup: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<Value>,
     /// Die Einträge aus `env` für `JVM_VARS`, wie sie vorher waren.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -178,13 +178,12 @@ fn ready_port(container: &Value, ports: &[u16]) -> u16 {
 }
 
 /// Java aus dem Befehl der App, falls dort ein Pfad steht; sonst `java` aus dem PATH des Images.
-fn java_of(container: &Value) -> String {
+fn java_of(container: &Value) -> &str {
     list(container, "/command")
         .next()
         .and_then(Value::as_str)
         .filter(|c| *c == "java" || c.ends_with("/java"))
         .unwrap_or("java")
-        .to_string()
 }
 
 /// Der Patch (Strategic Merge) zum Umleiten und der alte Stand. `Ok(None)` als Patch: Es ist
@@ -219,12 +218,12 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
         old.startup = container.get("startupProbe").cloned();
         old.lifecycle = container.get("lifecycle").cloned();
         old.env = list(container, "/env").filter(|e| text(e, "/name").is_some_and(|n| JVM_VARS.contains(&n.as_str()))).cloned().collect();
-        let mut command: Vec<String> = [java_of(container).as_str(), "-XX:+UseSerialGC", "-Xmx32m", "-Xss512k", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData", "-cp", MOUNT, CLASS_NAME]
+        let mut command: Vec<String> = [java_of(container), "-XX:+UseSerialGC", "-Xmx32m", "-Xss512k", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData", "-cp", MOUNT, CLASS_NAME]
             .iter()
             .map(|s| s.to_string())
             .collect();
         command.extend([old.tunnel, old.health, old.ready].iter().chain(ports.iter()).map(u16::to_string));
-        let c = json!({
+        let mut c = json!({
             "name": name,
             "command": command,
             "args": null,
@@ -246,7 +245,6 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
         });
         // Ersetzen statt mischen: Bliebe etwa ein `tcpSocket` der alten Probe stehen, hätte sie zwei
         // Handler. Nur wo es eine gibt; an einem fehlenden Feld ließe der Cluster den Wert sonst weg.
-        let mut c = c;
         if container.get("readinessProbe").is_some_and(Value::is_object) {
             c["readinessProbe"]["$patch"] = json!("replace");
         }
@@ -346,10 +344,7 @@ pub fn original_container(workload: &Value) -> Option<Value> {
 /// Läuft in diesem Pod der Weiterleiter? Bereit muss er nicht sein: Das wird er erst, wenn ocdeck
 /// verbunden ist und die lokale App antwortet.
 pub fn is_relay_pod(pod: &Value) -> bool {
-    let relays: Vec<String> = list(pod, "/spec/containers")
-        .filter(|c| list(c, "/command").any(|a| a.as_str() == Some(CLASS_NAME)))
-        .filter_map(|c| text(c, "/name"))
-        .collect();
+    let relays: Vec<String> = relay_containers(pod).collect();
     pod.pointer("/metadata/deletionTimestamp").is_none()
         && text(pod, "/status/phase").as_deref() == Some("Running")
         && list(pod, "/status/containerStatuses").any(|c| text(c, "/name").is_some_and(|n| relays.contains(&n)) && c.pointer("/state/running").is_some())
@@ -358,10 +353,7 @@ pub fn is_relay_pod(pod: &Value) -> bool {
 /// Warum der Weiterleiter in den Pods nicht startet, etwa weil das Image kein Java hat.
 pub fn relay_problem(pods: &Value) -> Option<String> {
     for pod in cluster::items(pods) {
-        let relays: Vec<String> = list(pod, "/spec/containers")
-            .filter(|c| list(c, "/command").any(|a| a.as_str() == Some(CLASS_NAME)))
-            .filter_map(|c| text(c, "/name"))
-            .collect();
+        let relays: Vec<String> = relay_containers(pod).collect();
         for status in list(pod, "/status/containerStatuses").filter(|c| text(c, "/name").is_some_and(|n| relays.contains(&n))) {
             let waiting = text(status, "/state/waiting/reason").unwrap_or_default();
             let message = text(status, "/state/waiting/message").unwrap_or_default();
@@ -380,11 +372,6 @@ pub fn relay_problem(pods: &Value) -> Option<String> {
         }
     }
     None
-}
-
-/// Wendet einen Patch am Workload an.
-pub async fn apply(oc: &Oc, context: &str, namespace: &str, target: &str, patch: &Value) -> Result<(), OcError> {
-    crate::debug::apply(oc, context, namespace, target, patch).await
 }
 
 /// Legt die ConfigMap mit dem Weiterleiter an oder bringt sie auf den Stand dieser Version.
@@ -415,13 +402,13 @@ pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expe
         return Ok(false);
     }
     let Some(patch) = stop_patch(&workload) else { return Ok(false) };
-    apply(oc, context, namespace, target, &patch).await?;
+    crate::debug::apply(oc, context, namespace, target, &patch).await?;
     let name = text(&workload, "/metadata/name").unwrap_or_default();
     delete_configmap(oc, context, namespace, &name).await;
     // Ein StatefulSet ersetzt einen Pod, der nicht bereit ist, nicht von selbst durch das alte
     // Template; der Weiterleiter ist ohne ocdeck nie bereit. Also seine Pods löschen.
     if target.starts_with("statefulset/") && !old.ports.is_empty() {
-        let selector = cluster::parse_workload_selector(&workload.to_string());
+        let selector = cluster::workload_selector(&workload);
         if let Ok(json) = cluster::selected_pods(oc, context, namespace, &selector).await {
             let pods: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
             let ns = format!("--namespace={namespace}");
@@ -455,8 +442,6 @@ pub struct Pool {
     alive: AtomicUsize,
     /// Wie viele Verbindungen aus dem Cluster schon zur App gingen.
     pub served: AtomicU64,
-    /// Zuletzt kam etwas vom Weiterleiter (Millisekunden seit 1970).
-    pub heard_ms: AtomicU64,
     /// Zuletzt hat die lokale App eine Verbindung angenommen, für eine Anfrage oder eine Probe.
     pub app_ms: AtomicU64,
     wake: Notify,
@@ -482,12 +467,7 @@ pub fn spawn_pool(tunnel: u16, ports: BTreeMap<u16, u16>, pool: Arc<Pool>) -> Jo
                         let _ = stream.set_nodelay(true);
                         pool.idle.fetch_add(1, Ordering::SeqCst);
                         let (pool, ports) = (pool.clone(), ports.clone());
-                        tokio::spawn(async move {
-                            let healthy = serve_tunnel(stream, &ports, &pool).await;
-                            if !healthy {
-                                pool.heard_ms.store(0, Ordering::SeqCst);
-                            }
-                        });
+                        tokio::spawn(async move { serve_tunnel(stream, &ports, &pool).await });
                     }
                     Err(_) => break,
                 }
@@ -507,8 +487,7 @@ pub fn spawn_pool(tunnel: u16, ports: BTreeMap<u16, u16>, pool: Arc<Pool>) -> Jo
 }
 
 /// Eine Verbindung zum Weiterleiter, bis sie eine Verbindung zur App getragen hat oder abbricht.
-/// `false`: Sie brach ab, bevor sie stand.
-async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, pool: &Pool) -> bool {
+async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, pool: &Pool) {
     let mut idle = true;
     let mut alive = false;
     let opened = tokio::time::Instant::now();
@@ -535,21 +514,19 @@ async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, pool: &
             }
         };
         let Ok(kind) = read else {
-            let stood = alive;
             release(&mut idle, &mut alive);
-            return stood;
+            return;
         };
         if !alive {
             alive = true;
             pool.alive.fetch_add(1, Ordering::SeqCst);
         }
-        pool.heard_ms.store(now_ms(), Ordering::SeqCst);
         if kind == 0 {
             continue;
         }
         let Ok(port) = stream.read_u16().await else {
             release(&mut idle, &mut alive);
-            return true;
+            return;
         };
         let local = ports.get(&port).copied().unwrap_or(port);
         let app = tokio::time::timeout(CONNECT_LOCAL, TcpStream::connect(("127.0.0.1", local))).await.ok().and_then(Result::ok);
@@ -560,7 +537,7 @@ async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, pool: &
             (2, app) => {
                 if stream.write_u8(u8::from(app.is_some())).await.is_err() {
                     release(&mut idle, &mut alive);
-                    return true;
+                    return;
                 }
             }
             (1, Some(mut app)) => {
@@ -570,12 +547,12 @@ async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, pool: &
                 if stream.write_u8(1).await.is_ok() {
                     let _ = tokio::io::copy_bidirectional(&mut stream, &mut app).await;
                 }
-                return true;
+                return;
             }
             _ => {
                 release(&mut idle, &mut alive);
                 let _ = stream.write_u8(0).await;
-                return true;
+                return;
             }
         }
     }
