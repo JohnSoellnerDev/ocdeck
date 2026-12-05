@@ -81,9 +81,9 @@
   {#if it.prop}{it.prop[0]}<i> = </i>{@render value(it.prop[1], was)}{:else if it.text.startsWith('-D')}<i>-D</i>{@render value(it.text.slice(2), was?.slice(2))}{:else}{@render value(it.text, was)}{/if}
 {/snippet}
 
-<div class="lsvars" data-local-vars>
+<div class="box" data-local-vars>
   <div class="lsvtools">
-    <label class="lsfilter">
+    <label class="search sm">
       <Icon name="search" size={13} />
       <input bind:value={query} placeholder="Filtern …" aria-label="Variablen filtern" />
     </label>
@@ -176,12 +176,6 @@
 </div>
 
 <style>
-  .lsvars {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-  }
   .lsvtools {
     display: flex;
     flex-wrap: wrap;
@@ -190,34 +184,14 @@
     padding: 8px 10px;
     border-bottom: 1px solid var(--line);
   }
-  .lsfilter {
-    display: flex;
+  .lsvtools .search {
     flex: 1 1 160px;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 8px;
-    border-radius: 7px;
-    background: var(--code);
-    color: var(--fg3);
-  }
-  .lsfilter input {
-    flex: 1;
-    min-width: 0;
-    border: 0;
-    outline: 0;
-    background: none;
-    color: var(--fg);
-    font-size: 12.5px;
-  }
-  .lsfilter:focus-within {
-    box-shadow: inset 0 0 0 1px var(--accent);
   }
   .lsseg {
     display: flex;
     overflow: hidden;
     border: 1px solid var(--line);
-    border-radius: 7px;
+    border-radius: var(--r-md);
   }
   .lsseg button {
     height: 26px;
@@ -226,7 +200,7 @@
     border-right: 1px solid var(--line);
     background: none;
     color: var(--fg2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   .lsseg button:last-child {
@@ -257,14 +231,14 @@
     padding: 9px 12px 4px;
     background: var(--bg);
     color: var(--fg2);
-    font-size: 11px;
+    font-size: var(--fs-2xs);
     font-weight: 650;
     letter-spacing: 0.04em;
     text-transform: uppercase;
   }
   .lsgroup code {
     color: var(--fg);
-    font-size: 11px;
+    font-size: var(--fs-2xs);
     font-weight: 500;
     letter-spacing: 0;
     text-transform: none;
@@ -309,7 +283,7 @@
     min-width: 0;
     padding-top: 1px;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     overflow-wrap: anywhere;
   }
   .lsnew {
@@ -317,7 +291,7 @@
   }
   .lsold {
     color: var(--fg2);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
   .lsold s {
     text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
@@ -325,7 +299,7 @@
   /* Was ocdeck an einem Wert geändert hat */
   .lsins {
     padding: 0 2px;
-    border-radius: 3px;
+    border-radius: var(--r-2xs);
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--accent);
     text-decoration: none;
@@ -338,9 +312,9 @@
   .lsopt {
     padding: 1px 6px;
     border: 1px solid var(--line);
-    border-radius: 5px;
+    border-radius: var(--r-xs);
     background: var(--code);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
   .lsopt i {
     font-style: normal;
@@ -363,7 +337,7 @@
     align-items: flex-start;
     gap: 5px;
     color: var(--fg2);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
   .lsnote :global(svg) {
     flex: none;
@@ -371,7 +345,7 @@
   }
   /* Ein Hinweis ist Text, kein Wert: Er steht zwar im Wert (Monospace), aber in normaler Schrift. */
   .lsnote {
-    font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+    font-family: var(--sans);
   }
   .lscp {
     width: 24px;

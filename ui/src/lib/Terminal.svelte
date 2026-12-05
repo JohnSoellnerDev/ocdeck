@@ -54,12 +54,12 @@
 
 <!-- Schließt nur über den Knopf: Escape braucht das Terminal selbst (etwa für vi), und ein Klick daneben soll keine Sitzung beenden. -->
 <Modal>
-  <div class="termwin" role="dialog" aria-label="Terminal" tabindex="-1">
+  <div class="win termwin" role="dialog" aria-label="Terminal" tabindex="-1">
     <header class="row">
       <Icon name="terminal" />
       <code class="grow ell">{session.pod}</code>
       {#if session.containers.length > 1}
-        <select class="in" aria-label="Container" bind:value={container}>
+        <select class="in fit" aria-label="Container" bind:value={container}>
           {#each session.containers as c (c)}<option value={c}>{c}</option>{/each}
         </select>
       {/if}
@@ -74,19 +74,14 @@
     display: flex;
     flex-direction: column;
     width: min(1040px, calc(100vw - 48px));
-    height: min(660px, calc(100vh - 12vh));
-    border-radius: 12px;
+    height: min(660px, 88vh);
     background: var(--code);
-    box-shadow: var(--shadow);
     overflow: hidden;
   }
   .termwin header {
     padding: 8px 10px 8px 14px;
     border-bottom: 1px solid var(--line);
     background: var(--bg);
-  }
-  .termwin header .in {
-    width: auto;
   }
   .term {
     flex: 1;

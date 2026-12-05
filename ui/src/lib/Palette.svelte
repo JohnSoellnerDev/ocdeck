@@ -67,7 +67,7 @@
 </script>
 
 <Modal {onclose}>
-  <div class="palette" role="dialog" aria-label="Schnellsuche" tabindex="-1">
+  <div class="win palette" role="dialog" aria-label="Schnellsuche" tabindex="-1">
     <input
       bind:this={input}
       bind:value={query}
@@ -93,9 +93,6 @@
 <style>
   .palette {
     width: min(540px, calc(100vw - 32px));
-    border-radius: 12px;
-    background: var(--bg);
-    box-shadow: var(--shadow);
     overflow: hidden;
   }
   .palette input {
@@ -106,7 +103,7 @@
     border-bottom: 1px solid var(--line);
     outline: 0;
     background: none;
-    font-size: 15px;
+    font-size: var(--fs-xl);
   }
   .results {
     max-height: 330px;
@@ -121,7 +118,7 @@
     height: 34px;
     padding: 0 12px;
     border: 0;
-    border-radius: 7px;
+    border-radius: var(--r-md);
     background: none;
     text-align: left;
   }
@@ -129,7 +126,7 @@
     background: var(--active);
   }
   .hint {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--fg3);
   }
 </style>

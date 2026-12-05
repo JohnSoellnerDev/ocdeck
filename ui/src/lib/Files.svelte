@@ -277,13 +277,13 @@
 
 <!-- Escape und Schließen regelt `onKey`: erst Rückfragen schließen, und Ungespeichertes nicht verwerfen. -->
 <Modal>
-  <div class="filewin" role="dialog" aria-label="Dateien" tabindex="-1">
+  <div class="win filewin" role="dialog" aria-label="Dateien" tabindex="-1">
     <header class="row">
       <Icon name="folder" />
       <code class="grow ell">{session.pod}</code>
       {#if locked}<span class="lock" title="Schreibgeschützter Cluster: nur lesen"><Icon name="lock" size={13} /></span>{/if}
       {#if session.containers.length > 1}
-        <select class="in" aria-label="Container" value={container} onchange={changeContainer}>
+        <select class="in sm fit" aria-label="Container" value={container} onchange={changeContainer}>
           {#each session.containers as c (c)}<option value={c}>{c}</option>{/each}
         </select>
       {/if}
@@ -366,19 +366,12 @@
     display: flex;
     flex-direction: column;
     width: min(1180px, calc(100vw - 48px));
-    height: min(780px, calc(100vh - 10vh));
-    border-radius: 12px;
-    background: var(--bg);
-    box-shadow: var(--shadow);
+    height: min(780px, 90vh);
     overflow: hidden;
   }
   .filewin > header {
     padding: 8px 10px 8px 14px;
     border-bottom: 1px solid var(--line);
-  }
-  .filewin > header .in {
-    width: auto;
-    height: 28px;
   }
   .fbar {
     display: flex;
@@ -407,7 +400,7 @@
   .fjump .in {
     height: 30px;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .tree {
     flex: 1;
@@ -419,7 +412,7 @@
     display: flex;
     align-items: center;
     height: 26px;
-    border-radius: 6px;
+    border-radius: var(--r-sm);
   }
   .tnode:hover {
     background: var(--hover);
@@ -455,7 +448,7 @@
     padding: 0 6px 0 2px;
     border: 0;
     background: none;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     text-align: left;
   }
   .tnode.on .tname {
@@ -463,7 +456,7 @@
   }
   .tnote {
     padding: 3px 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .crumbs {
     display: flex;
@@ -471,12 +464,12 @@
     flex-wrap: wrap;
     min-width: 0;
     font-family: var(--mono);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .crumbs button {
     padding: 2px 4px;
     border: 0;
-    border-radius: 5px;
+    border-radius: var(--r-xs);
     background: none;
     color: var(--fg2);
   }

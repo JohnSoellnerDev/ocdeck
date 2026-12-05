@@ -39,7 +39,7 @@
 
 <Modal {onclose}>
   <div
-    class="importwin"
+    class="win importwin"
     class:drag={dragging}
     role="dialog"
     aria-label="Profil importieren"
@@ -90,9 +90,6 @@
     width: min(560px, calc(100vw - 32px));
     padding: 18px 20px;
     border: 1px dashed transparent;
-    border-radius: 12px;
-    background: var(--bg);
-    box-shadow: var(--shadow);
   }
   .importwin form {
     display: flex;
@@ -101,10 +98,6 @@
   }
   .importwin.drag {
     border-color: var(--accent);
-  }
-  .importwin h2 {
-    margin: 0;
-    font-size: 15px;
   }
   .importwin p {
     margin: 0;

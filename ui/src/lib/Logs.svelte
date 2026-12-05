@@ -40,7 +40,7 @@
       </button>
     </span>
   {:else}
-    <select class="in" aria-label="Pods auswählen" bind:value={ui.logScope}>
+    <select class="in fit" aria-label="Pods auswählen" bind:value={ui.logScope}>
       <option value="all">Alle Pods</option>
       {#each workloads as w (w.name)}<option value={w.name}>{w.name}</option>{/each}
       {#each pods as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
@@ -80,11 +80,7 @@
     margin: 12px 0 10px;
   }
   .logbar select.in {
-    width: auto;
     max-width: 260px;
-  }
-  .logbar .search {
-    margin: 0;
   }
   .chipnote {
     display: inline-flex;
@@ -92,12 +88,12 @@
     gap: 6px;
     height: 32px;
     padding: 0 4px 0 10px;
-    border-radius: 8px;
+    border-radius: var(--r-lg);
     background: var(--code);
     white-space: nowrap;
   }
   .lognote {
     margin-bottom: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

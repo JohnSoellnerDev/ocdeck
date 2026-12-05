@@ -103,7 +103,7 @@
 </script>
 
 <Modal {onclose}>
-  <div class="logwin" role="dialog" aria-label="Log-Level von {target.name}" tabindex="-1">
+  <div class="win logwin" role="dialog" aria-label="Log-Level von {target.name}" tabindex="-1">
     <header class="row">
       <h2 class="grow ell">Log-Level · {target.name}</h2>
       <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
@@ -146,7 +146,7 @@
             <code class="grow ell" title={l.name}>{l.name}</code>
             {#if l.group}<span class="faint">Gruppe</span>{/if}
             <select
-              class="in"
+              class="in sm"
               class:inherited={!l.configured}
               value={l.configured ?? ''}
               disabled={busy.on}
@@ -168,7 +168,7 @@
         {#if fresh}
           <div class="lgrow" data-logger={fresh}>
             <code class="grow ell" title={fresh}>{fresh}</code>
-            <select class="in inherited" value="" disabled={busy.on} aria-label="Level von {fresh}" onchange={(e) => set(fresh, e.currentTarget.value)}>
+            <select class="in sm inherited" value="" disabled={busy.on} aria-label="Level von {fresh}" onchange={(e) => set(fresh, e.currentTarget.value)}>
               <option value="" disabled>Level</option>
               {#each levels as level (level)}<option value={level}>{level}</option>{/each}
             </select>
@@ -185,7 +185,7 @@
     {/if}
     {#if reply?.exposed && !locked}
       <div class="row lgfoot">
-        <span class="grow"></span>
+        <span class="sp"></span>
         <button class="btn sm" disabled={busy.on} onclick={conceal}>Freigabe beenden</button>
       </div>
     {/if}
@@ -200,13 +200,6 @@
     width: min(560px, calc(100vw - 32px));
     max-height: 70vh;
     padding: 18px 20px;
-    border-radius: 12px;
-    background: var(--bg);
-    box-shadow: var(--shadow);
-  }
-  .logwin h2 {
-    margin: 0;
-    font-size: 15px;
   }
   .logwin .banner {
     margin: 0;
@@ -226,7 +219,6 @@
   }
   .lgrow select.in {
     width: 104px;
-    height: 28px;
     padding: 0 6px;
   }
   .lgrow select.inherited {

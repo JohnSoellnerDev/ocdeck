@@ -99,7 +99,7 @@
         </ul>
       </Info>
     {/if}
-    <span class="grow"></span>
+    <span class="sp"></span>
     {#if run?.redirect}
       {#if !locked && !run.redirect.returning_ms}
         <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.localBack(run.id), `${w.name} läuft wieder im Cluster`)}>Zurück in den Cluster</button>

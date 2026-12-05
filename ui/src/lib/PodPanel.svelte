@@ -179,7 +179,7 @@
     overflow: auto;
   }
   .wrap {
-    font-size: 13px;
+    font-size: var(--fs-base);
     font-weight: 600;
     overflow-wrap: anywhere;
   }
@@ -201,7 +201,7 @@
   }
   .panel .code {
     max-height: 170px;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
@@ -214,7 +214,7 @@
     gap: 6px;
     padding: 10px 12px;
     border-left: 3px solid currentColor;
-    border-radius: 0 8px 8px 0;
+    border-radius: 0 var(--r-lg) var(--r-lg) 0;
     background: color-mix(in srgb, currentColor 8%, transparent);
   }
   .why > * {
@@ -226,7 +226,7 @@
   .why > .faint {
     margin-top: 4px;
     color: var(--fg3);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .why .code {
     background: var(--bg);

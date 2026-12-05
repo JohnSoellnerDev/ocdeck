@@ -174,7 +174,7 @@
   }
   .phead {
     padding: 10px 8px 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--fg2);
   }
   .ghead {
@@ -195,7 +195,7 @@
     min-height: 34px;
     padding: 0 8px;
     border: 0;
-    border-radius: 7px;
+    border-radius: var(--r-md);
     background: none;
     text-align: left;
   }

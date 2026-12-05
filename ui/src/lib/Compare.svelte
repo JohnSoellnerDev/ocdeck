@@ -104,11 +104,11 @@
 <div class="row pick">
   <span class="mut">Vergleichen mit</span>
   {#if ui.contexts.length > 1}
-    <select class="in" aria-label="Cluster zum Vergleich" bind:value={otherContext}>
+    <select class="in fit" aria-label="Cluster zum Vergleich" bind:value={otherContext}>
       {#each ui.contexts as c (c.name)}<option value={c.name}>{c.name}</option>{/each}
     </select>
   {/if}
-  <select class="in" aria-label="Namespace zum Vergleich" bind:value={otherNamespace}>
+  <select class="in fit" aria-label="Namespace zum Vergleich" bind:value={otherNamespace}>
     {#each choices as n (n)}<option value={n}>{n}</option>{/each}
   </select>
 </div>
@@ -170,7 +170,6 @@
     margin: 12px 0 4px;
   }
   .pick .in {
-    width: auto;
     min-width: 180px;
     max-width: 320px;
   }
