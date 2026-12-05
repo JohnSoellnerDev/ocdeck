@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::{
     diagnose::{self, Diagnosis},
+    kube::{self, condition, i64_at, is_true, items, list, port_at, str_at, text, u64_at, PortRef},
     oc::Oc,
     Error, ErrorKind,
 };
@@ -154,54 +155,13 @@ pub struct SecretValue {
     pub bytes: usize,
 }
 
-/// Worauf ein Service zeigt: welche Pods und welcher Port darin.
-#[derive(Debug, PartialEq)]
-pub struct ServiceTarget {
-    pub selector: Vec<(String, String)>,
-    pub target_port: PortRef,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum PortRef {
-    Number(u16),
-    Name(String),
-}
-
-/// Ein Pod, auf den ein Forward zeigen kann.
-#[derive(Debug, PartialEq)]
-pub struct PodCandidate {
-    pub name: String,
-    /// Benannte Container-Ports.
-    pub ports: Vec<(String, u16)>,
-}
-
-pub(crate) fn parse(json: &str) -> Result<Value, Error> {
-    serde_json::from_str(json).map_err(|e| Error::other(format!("Unerwartete Ausgabe von oc: {e}")))
-}
-
-pub(crate) fn text(v: &Value, pointer: &str) -> Option<String> {
-    v.pointer(pointer).and_then(Value::as_str).map(str::to_string)
-}
-
-pub(crate) fn items(v: &Value) -> impl Iterator<Item = &Value> {
-    v.get("items").and_then(Value::as_array).into_iter().flatten()
-}
-
-pub(crate) fn list<'a>(v: &'a Value, pointer: &str) -> impl Iterator<Item = &'a Value> {
-    v.pointer(pointer).and_then(Value::as_array).into_iter().flatten()
-}
-
-pub fn parse_contexts(json: &str) -> Result<Vec<ContextInfo>, Error> {
-    let v = parse(json)?;
-    let current = text(&v, "/current-context").unwrap_or_default();
-    let mut out: Vec<ContextInfo> = list(&v, "/contexts")
+pub fn parse_contexts(v: &Value) -> Vec<ContextInfo> {
+    let current = str_at(v, "/current-context").unwrap_or_default();
+    let mut out: Vec<ContextInfo> = list(v, "/contexts")
         .filter_map(|c| {
             let name = text(c, "/name")?;
             let cluster = text(c, "/context/cluster").unwrap_or_default();
-            let server = list(&v, "/clusters")
-                .find(|k| k.get("name").and_then(Value::as_str) == Some(cluster.as_str()))
-                .and_then(|k| text(k, "/cluster/server"))
-                .unwrap_or_default();
+            let server = kube::named(v, "/clusters", &cluster).and_then(|k| text(k, "/cluster/server")).unwrap_or_default();
             Some(ContextInfo {
                 current: name == current,
                 user: text(c, "/context/user").unwrap_or_default(),
@@ -213,23 +173,22 @@ pub fn parse_contexts(json: &str) -> Result<Vec<ContextInfo>, Error> {
         })
         .collect();
     out.sort_by(|a, b| b.current.cmp(&a.current).then_with(|| a.name.cmp(&b.name)));
-    Ok(out)
+    out
 }
 
 /// Funktioniert für Projekte (OpenShift) und für Namespaces, beide haben dieselbe Form.
-pub fn parse_namespaces(json: &str) -> Result<Vec<NamespaceInfo>, Error> {
-    let v = parse(json)?;
-    let mut out: Vec<NamespaceInfo> = items(&v)
+pub fn parse_namespaces(v: &Value) -> Vec<NamespaceInfo> {
+    let mut out: Vec<NamespaceInfo> = items(v)
         .filter_map(|i| {
             Some(NamespaceInfo {
                 name: text(i, "/metadata/name")?,
-                display_name: text(i, "/metadata/annotations/openshift.io~1display-name").filter(|s| !s.is_empty()),
+                display_name: kube::annotation(i, "openshift.io/display-name").filter(|s| !s.is_empty()).map(str::to_string),
                 phase: text(i, "/status/phase").unwrap_or_else(|| "Active".into()),
             })
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    out
 }
 
 /// Bildet die STATUS-Spalte von `oc get pods` nach.
@@ -242,21 +201,21 @@ fn pod_status(pod: &Value) -> (String, String, u64) {
     let init: Vec<&Value> = list(pod, "/status/initContainerStatuses").collect();
     let mut initializing = false;
     for (i, c) in init.iter().enumerate() {
-        if c.pointer("/state/terminated/exitCode").and_then(Value::as_i64) == Some(0) {
+        if i64_at(c, "/state/terminated/exitCode") == Some(0) {
             continue;
         }
         // Sidecars (restartPolicy Always) laufen dauerhaft weiter und zählen nicht als "noch am Initialisieren".
-        if c.pointer("/state/running").is_some() && c.get("started").and_then(Value::as_bool) == Some(true) {
+        if c.pointer("/state/running").is_some() && is_true(c, "/started") {
             continue;
         }
         initializing = true;
         reason = if let Some(t) = c.pointer("/state/terminated") {
-            match text(t, "/reason").filter(|s| !s.is_empty()) {
+            match str_at(t, "/reason").filter(|s| !s.is_empty()) {
                 Some(r) => format!("Init:{r}"),
-                None => format!("Init:ExitCode:{}", t.get("exitCode").and_then(Value::as_i64).unwrap_or(-1)),
+                None => format!("Init:ExitCode:{}", i64_at(t, "/exitCode").unwrap_or(-1)),
             }
         } else {
-            match text(c, "/state/waiting/reason").filter(|r| !r.is_empty() && r != "PodInitializing") {
+            match str_at(c, "/state/waiting/reason").filter(|r| !r.is_empty() && *r != "PodInitializing") {
                 Some(r) => format!("Init:{r}"),
                 None => format!("Init:{i}/{}", init.len()),
             }
@@ -271,8 +230,8 @@ fn pod_status(pod: &Value) -> (String, String, u64) {
     let mut has_running = false;
     // Rückwärts wie `kubectl get pods`: Der Grund des ersten Containers überschreibt die der übrigen.
     for c in containers.iter().rev() {
-        restarts += c.get("restartCount").and_then(Value::as_u64).unwrap_or(0);
-        let is_ready = c.get("ready").and_then(Value::as_bool) == Some(true);
+        restarts += u64_at(c, "/restartCount").unwrap_or(0);
+        let is_ready = is_true(c, "/ready");
         if is_ready {
             ready += 1;
         }
@@ -284,17 +243,13 @@ fn pod_status(pod: &Value) -> (String, String, u64) {
         } else if let Some(t) = c.pointer("/state/terminated") {
             reason = text(t, "/reason")
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("ExitCode:{}", t.get("exitCode").and_then(Value::as_i64).unwrap_or(-1)));
+                .unwrap_or_else(|| format!("ExitCode:{}", i64_at(t, "/exitCode").unwrap_or(-1)));
         } else if is_ready && c.pointer("/state/running").is_some() {
             has_running = true;
         }
     }
     if !initializing && reason == "Completed" && has_running {
-        let pod_ready = list(pod, "/status/conditions").any(|c| {
-            c.get("type").and_then(Value::as_str) == Some("Ready")
-                && c.get("status").and_then(Value::as_str) == Some("True")
-        });
-        reason = if pod_ready { "Running".into() } else { "NotReady".into() };
+        reason = if condition(pod, "Ready", "True").is_some() { "Running".into() } else { "NotReady".into() };
     }
     if pod.pointer("/metadata/deletionTimestamp").is_some() {
         reason = "Terminating".into();
@@ -316,21 +271,18 @@ fn severity(status: &str, ready: &str) -> &'static str {
 }
 
 /// Aus dem Besitzer des Pods den Namen des Deployments/StatefulSets ableiten.
-fn workload(pod: &Value) -> Option<String> {
+fn owner_workload(pod: &Value) -> Option<String> {
     let owner = list(pod, "/metadata/ownerReferences").next()?;
     let name = text(owner, "/name")?;
-    match owner.get("kind").and_then(Value::as_str) {
+    match str_at(owner, "/kind") {
         // ReplicaSets heißen "<deployment>-<hash>".
-        Some("ReplicaSet") | Some("ReplicationController") => {
-            Some(name.rsplit_once('-').map(|(base, _)| base.to_string()).unwrap_or(name))
-        }
+        Some("ReplicaSet" | "ReplicationController") => Some(name.rsplit_once('-').map(|(base, _)| base.to_string()).unwrap_or(name)),
         _ => Some(name),
     }
 }
 
-pub fn parse_pods(json: &str) -> Result<Vec<PodInfo>, Error> {
-    let v = parse(json)?;
-    let mut out: Vec<PodInfo> = items(&v)
+pub fn parse_pods(v: &Value) -> Vec<PodInfo> {
+    let mut out: Vec<PodInfo> = items(v)
         .filter_map(|p| {
             let (status, ready, restarts) = pod_status(p);
             Some(PodInfo {
@@ -341,17 +293,16 @@ pub fn parse_pods(json: &str) -> Result<Vec<PodInfo>, Error> {
                 restarts,
                 created: text(p, "/metadata/creationTimestamp"),
                 images: list(p, "/spec/containers").filter_map(|c| text(c, "/image")).collect(),
-                workload: workload(p),
+                workload: owner_workload(p),
             })
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    out
 }
 
-pub fn parse_services(json: &str) -> Result<Vec<ServiceInfo>, Error> {
-    let v = parse(json)?;
-    let mut out: Vec<ServiceInfo> = items(&v)
+pub fn parse_services(v: &Value) -> Vec<ServiceInfo> {
+    let mut out: Vec<ServiceInfo> = items(v)
         .filter_map(|s| {
             Some(ServiceInfo {
                 name: text(s, "/metadata/name")?,
@@ -360,12 +311,8 @@ pub fn parse_services(json: &str) -> Result<Vec<ServiceInfo>, Error> {
                     .filter_map(|p| {
                         Some(ServicePort {
                             name: text(p, "/name").filter(|n| !n.is_empty()),
-                            port: u16::try_from(p.get("port")?.as_u64()?).ok()?,
-                            target_port: match p.get("targetPort") {
-                                Some(Value::String(s)) => s.clone(),
-                                Some(Value::Number(n)) => n.to_string(),
-                                _ => String::new(),
-                            },
+                            port: port_at(p, "/port")?,
+                            target_port: PortRef::at(p, "/targetPort").map(|t| t.to_string()).unwrap_or_default(),
                             protocol: text(p, "/protocol").unwrap_or_else(|| "TCP".into()),
                         })
                     })
@@ -374,16 +321,15 @@ pub fn parse_services(json: &str) -> Result<Vec<ServiceInfo>, Error> {
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    out
 }
 
-pub fn parse_routes(json: &str) -> Result<Vec<RouteInfo>, Error> {
-    let v = parse(json)?;
-    let mut out: Vec<RouteInfo> = items(&v)
+pub fn parse_routes(v: &Value) -> Vec<RouteInfo> {
+    let mut out: Vec<RouteInfo> = items(v)
         .filter_map(|r| {
-            let host = text(r, "/spec/host").filter(|h| !h.is_empty())?;
+            let host = str_at(r, "/spec/host").filter(|h| !h.is_empty())?;
             let scheme = if r.pointer("/spec/tls").is_some_and(|t| !t.is_null()) { "https" } else { "http" };
-            let path = text(r, "/spec/path").unwrap_or_default();
+            let path = str_at(r, "/spec/path").unwrap_or_default();
             Some(RouteInfo {
                 name: text(r, "/metadata/name")?,
                 url: format!("{scheme}://{host}{path}"),
@@ -392,15 +338,15 @@ pub fn parse_routes(json: &str) -> Result<Vec<RouteInfo>, Error> {
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    out
 }
 
 fn termination(t: &Value) -> Termination {
     Termination {
         reason: text(t, "/reason").filter(|r| !r.is_empty()).unwrap_or_else(|| "Beendet".into()),
-        exit_code: t.get("exitCode").and_then(Value::as_i64),
+        exit_code: i64_at(t, "/exitCode"),
         finished: text(t, "/finishedAt"),
-        message: text(t, "/message").map(|m| m.trim().to_string()).filter(|m| !m.is_empty()),
+        message: str_at(t, "/message").map(str::trim).filter(|m| !m.is_empty()).map(str::to_string),
     }
 }
 
@@ -408,7 +354,7 @@ fn container_state(c: &Value) -> String {
     if c.pointer("/state/running").is_some() {
         "läuft".into()
     } else if let Some(w) = c.pointer("/state/waiting") {
-        format!("wartet: {}", text(w, "/reason").unwrap_or_else(|| "unbekannt".into()))
+        format!("wartet: {}", str_at(w, "/reason").unwrap_or("unbekannt"))
     } else if let Some(t) = c.pointer("/state/terminated") {
         format!("beendet: {}", termination(t).reason)
     } else {
@@ -420,24 +366,17 @@ fn container_state(c: &Value) -> String {
 /// gestartet sind.
 fn pod_detail(p: &Value) -> PodDetail {
     let (status, ready, restarts) = pod_status(p);
-    let mut containers = Vec::new();
-    for (init, spec_path, status_path) in
-        [(true, "/spec/initContainers", "/status/initContainerStatuses"), (false, "/spec/containers", "/status/containerStatuses")]
-    {
-        for spec in list(p, spec_path) {
-            let name = text(spec, "/name").unwrap_or_default();
-            let st = list(p, status_path).find(|s| s.get("name").and_then(Value::as_str) == Some(name.as_str()));
-            containers.push(ContainerDetail {
-                image: text(spec, "/image").unwrap_or_default(),
-                init,
-                ready: st.and_then(|s| s.get("ready")).and_then(Value::as_bool) == Some(true),
-                restarts: st.and_then(|s| s.get("restartCount")).and_then(Value::as_u64).unwrap_or(0),
-                state: st.map(container_state).unwrap_or_else(|| "noch nicht gestartet".into()),
-                last: st.and_then(|s| s.pointer("/lastState/terminated")).map(termination),
-                name,
-            });
-        }
-    }
+    let containers = kube::containers(p)
+        .map(|c| ContainerDetail {
+            name: c.name.to_string(),
+            image: text(c.spec, "/image").unwrap_or_default(),
+            init: c.init,
+            ready: c.status.is_some_and(|s| is_true(s, "/ready")),
+            restarts: c.status.and_then(|s| u64_at(s, "/restartCount")).unwrap_or(0),
+            state: c.status.map_or_else(|| "noch nicht gestartet".into(), container_state),
+            last: c.status.and_then(|s| s.pointer("/lastState/terminated")).map(termination),
+        })
+        .collect();
     PodDetail {
         name: text(p, "/metadata/name").unwrap_or_default(),
         severity: severity(&status, &ready),
@@ -446,20 +385,19 @@ fn pod_detail(p: &Value) -> PodDetail {
         restarts,
         created: text(p, "/metadata/creationTimestamp"),
         node: text(p, "/spec/nodeName"),
-        workload: workload(p),
+        workload: owner_workload(p),
         containers,
     }
 }
 
 /// Ereignisse, neueste zuerst, höchstens 40.
-pub fn parse_events(json: &str) -> Result<Vec<EventInfo>, Error> {
-    let v = parse(json)?;
-    let mut out: Vec<EventInfo> = items(&v)
+pub fn parse_events(v: &Value) -> Vec<EventInfo> {
+    let mut out: Vec<EventInfo> = items(v)
         .map(|e| EventInfo {
-            warning: e.get("type").and_then(Value::as_str) == Some("Warning"),
+            warning: str_at(e, "/type") == Some("Warning"),
             reason: text(e, "/reason").unwrap_or_default(),
-            message: text(e, "/message").unwrap_or_default().trim().to_string(),
-            count: e.get("count").and_then(Value::as_u64).or_else(|| e.pointer("/series/count").and_then(Value::as_u64)).unwrap_or(1),
+            message: str_at(e, "/message").unwrap_or_default().trim().to_string(),
+            count: u64_at(e, "/count").or_else(|| u64_at(e, "/series/count")).unwrap_or(1),
             time: text(e, "/lastTimestamp")
                 .or_else(|| text(e, "/series/lastObservedTime"))
                 .or_else(|| text(e, "/eventTime"))
@@ -468,18 +406,17 @@ pub fn parse_events(json: &str) -> Result<Vec<EventInfo>, Error> {
         .collect();
     out.sort_by(|a, b| b.time.cmp(&a.time));
     out.truncate(40);
-    Ok(out)
+    out
 }
 
-pub fn parse_workloads(json: &str, kind: &'static str) -> Result<Vec<WorkloadInfo>, Error> {
-    let v = parse(json)?;
-    let mut out: Vec<WorkloadInfo> = items(&v)
+pub fn parse_workloads(v: &Value, kind: &'static str) -> Vec<WorkloadInfo> {
+    let mut out: Vec<WorkloadInfo> = items(v)
         .filter_map(|w| {
             Some(WorkloadInfo {
                 kind,
                 name: text(w, "/metadata/name")?,
-                replicas: w.pointer("/spec/replicas").and_then(Value::as_u64).unwrap_or(1),
-                ready: w.pointer("/status/readyReplicas").and_then(Value::as_u64).unwrap_or(0),
+                replicas: u64_at(w, "/spec/replicas").unwrap_or(1),
+                ready: u64_at(w, "/status/readyReplicas").unwrap_or(0),
                 images: list(w, "/spec/template/spec/containers").filter_map(|c| text(c, "/image")).collect(),
                 debug: list(w, "/spec/template/spec/containers").any(crate::debug::has_agent),
                 loggers_exposed: crate::actuator::exposed(w),
@@ -489,13 +426,12 @@ pub fn parse_workloads(json: &str, kind: &'static str) -> Result<Vec<WorkloadInf
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    out
 }
 
 /// ConfigMaps ohne die vom Cluster selbst eingespielten Zertifikatsbündel.
-pub fn parse_configmaps(json: &str) -> Result<Vec<ConfigMapInfo>, Error> {
-    let v = parse(json)?;
-    let mut out: Vec<ConfigMapInfo> = items(&v)
+pub fn parse_configmaps(v: &Value) -> Vec<ConfigMapInfo> {
+    let mut out: Vec<ConfigMapInfo> = items(v)
         .filter_map(|c| {
             let name = text(c, "/metadata/name")?;
             if name == "kube-root-ca.crt" || name == "openshift-service-ca.crt" {
@@ -515,13 +451,12 @@ pub fn parse_configmaps(json: &str) -> Result<Vec<ConfigMapInfo>, Error> {
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    out
 }
 
 /// Secrets nur mit Namen und Schlüsseln, ohne Werte. Vom Cluster erzeugte Konto-Tokens bleiben draußen.
-pub fn parse_secrets(json: &str) -> Result<Vec<SecretInfo>, Error> {
-    let v = parse(json)?;
-    let mut out: Vec<SecretInfo> = items(&v)
+pub fn parse_secrets(v: &Value) -> Vec<SecretInfo> {
+    let mut out: Vec<SecretInfo> = items(v)
         .filter_map(|s| {
             let kind = text(s, "/type").unwrap_or_else(|| "Opaque".into());
             if kind == "kubernetes.io/service-account-token" || kind == "kubernetes.io/dockercfg" {
@@ -535,13 +470,12 @@ pub fn parse_secrets(json: &str) -> Result<Vec<SecretInfo>, Error> {
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    out
 }
 
 /// Einzelner Wert aus `oc get secret NAME -o json`.
-pub fn secret_value(json: &str, key: &str) -> Result<SecretValue, Error> {
-    let v = parse(json)?;
-    let raw = v
+pub fn secret_value(secret: &Value, key: &str) -> Result<SecretValue, Error> {
+    let raw = secret
         .get("data")
         .and_then(|d| d.get(key))
         .and_then(Value::as_str)
@@ -553,119 +487,66 @@ pub fn secret_value(json: &str, key: &str) -> Result<SecretValue, Error> {
     Ok(SecretValue { text: String::from_utf8(bytes).ok(), bytes: size })
 }
 
-fn label_map(v: &Value, pointer: &str) -> Vec<(String, String)> {
-    v.pointer(pointer)
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
-        .collect()
-}
-
-/// Selector und Zielport eines Service für den Port `port`. `None`, wenn der Service den Port
-/// nicht kennt oder keine Pods auswählt.
-pub fn parse_service_target(json: &str, port: u16) -> Option<ServiceTarget> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    let selector = label_map(&v, "/spec/selector");
-    if selector.is_empty() {
-        return None;
-    }
-    let entry = list(&v, "/spec/ports").find(|p| p.get("port").and_then(Value::as_u64) == Some(u64::from(port)))?;
-    let target_port = match entry.get("targetPort") {
-        Some(Value::String(name)) => PortRef::Name(name.clone()),
-        Some(Value::Number(n)) => PortRef::Number(u16::try_from(n.as_u64()?).ok()?),
-        _ => PortRef::Number(port),
-    };
-    Some(ServiceTarget { selector, target_port })
-}
-
-/// Labels, mit denen ein Service seine Pods auswählt.
-pub fn parse_service_selector(json: &str) -> Vec<(String, String)> {
-    serde_json::from_str::<Value>(json).map(|v| service_selector(&v)).unwrap_or_default()
-}
-
-pub fn service_selector(service: &Value) -> Vec<(String, String)> {
-    label_map(service, "/spec/selector")
-}
-
-/// Labels, mit denen ein Deployment, StatefulSet oder eine DeploymentConfig seine Pods auswählt.
-pub fn parse_workload_selector(json: &str) -> Vec<(String, String)> {
-    serde_json::from_str::<Value>(json).map(|v| workload_selector(&v)).unwrap_or_default()
-}
-
-pub fn workload_selector(v: &Value) -> Vec<(String, String)> {
-    let labels = label_map(v, "/spec/selector/matchLabels");
-    if labels.is_empty() { label_map(v, "/spec/selector") } else { labels }
-}
-
-/// Der erste Container im Pod-Template eines Workloads (`oc get deployment/NAME -o json`). Dort
-/// läuft die App; Sidecars hängt der Cluster erst an die Pods selbst.
-pub fn app_container(workload: &Value) -> Option<&Value> {
-    list(workload, "/spec/template/spec/containers").next()
+/// Ein Port eines Service, der auf den gefragten Port im Pod zeigt.
+struct ServiceHit<'a> {
+    service: &'a str,
+    port: u16,
+    name: Option<&'a str>,
 }
 
 /// Über welche Routes und Ingresses `port` eines Pods von außerhalb des Clusters erreichbar ist,
 /// etwa `Route orders-api`. Die Listen sind die JSON-Antworten von `oc get … -o json`.
 pub fn outside_paths(pod: &Value, port: u16, services: &Value, routes: &Value, ingresses: &Value) -> Vec<String> {
-    let labels = label_map(pod, "/metadata/labels");
-    let port_name = list(pod, "/spec/containers")
-        .flat_map(|c| list(c, "/ports"))
-        .find(|p| p.get("containerPort").and_then(Value::as_u64) == Some(u64::from(port)))
-        .and_then(|p| text(p, "/name"));
-    // (Service, Port des Service, Name des Ports), die auf den Port im Pod zeigen.
-    let mut targets: Vec<(String, u64, Option<String>)> = Vec::new();
+    let labels = kube::labels(pod, "/metadata/labels");
+    let mut hits: Vec<ServiceHit> = Vec::new();
     for svc in items(services) {
-        let selector = label_map(svc, "/spec/selector");
+        let selector = kube::labels(svc, "/spec/selector");
         if selector.is_empty() || !selector.iter().all(|pair| labels.contains(pair)) {
             continue;
         }
-        let Some(name) = text(svc, "/metadata/name") else { continue };
+        let Some(service) = str_at(svc, "/metadata/name") else { continue };
         for sp in list(svc, "/spec/ports") {
-            let Some(number) = sp.get("port").and_then(Value::as_u64) else { continue };
-            let hits = match sp.get("targetPort") {
-                Some(Value::Number(n)) => n.as_u64() == Some(u64::from(port)),
-                Some(Value::String(s)) => s.parse::<u16>().ok() == Some(port) || port_name.as_deref() == Some(s.as_str()),
-                _ => number == u64::from(port),
-            };
-            if hits {
-                targets.push((name.clone(), number, text(sp, "/name")));
+            let Some(number) = port_at(sp, "/port") else { continue };
+            let target = PortRef::at(sp, "/targetPort").unwrap_or(PortRef::Number(number));
+            if target.resolve(kube::pod_ports(pod)) == Some(port) {
+                hits.push(ServiceHit { service, port: number, name: str_at(sp, "/name") });
             }
         }
     }
     let mut out = Vec::new();
     for route in items(routes) {
-        let backends: Vec<String> = route
+        let backends: Vec<&str> = route
             .pointer("/spec/to")
             .into_iter()
             .chain(list(route, "/spec/alternateBackends"))
-            .filter_map(|b| text(b, "/name"))
+            .filter_map(|b| str_at(b, "/name"))
             .collect();
         // Ohne Port geht die Route auf alle Ports des Service.
-        let hits = targets.iter().any(|(svc, number, name)| {
-            backends.contains(svc)
-                && match route.pointer("/spec/port/targetPort") {
-                    Some(Value::Number(n)) => n.as_u64() == Some(u64::from(port)) || n.as_u64() == Some(*number),
-                    Some(Value::String(s)) => name.as_deref() == Some(s.as_str()) || s.parse::<u16>().ok() == Some(port),
-                    _ => true,
+        let wanted = PortRef::at(route, "/spec/port/targetPort");
+        let reached = hits.iter().any(|hit| {
+            backends.contains(&hit.service)
+                && match &wanted {
+                    Some(PortRef::Number(n)) => *n == port || *n == hit.port,
+                    Some(PortRef::Name(name)) => hit.name == Some(name.as_str()),
+                    None => true,
                 }
         });
-        if let Some(name) = text(route, "/metadata/name").filter(|_| hits) {
+        if let Some(name) = str_at(route, "/metadata/name").filter(|_| reached) {
             out.push(format!("Route {name}"));
         }
     }
     for ingress in items(ingresses) {
-        let backends = list(ingress, "/spec/rules")
+        let mut backends = list(ingress, "/spec/rules")
             .flat_map(|r| list(r, "/http/paths"))
             .filter_map(|p| p.pointer("/backend/service"))
             .chain(ingress.pointer("/spec/defaultBackend/service"));
-        let hits = backends.into_iter().any(|b| {
-            targets.iter().any(|(svc, number, name)| {
-                text(b, "/name").as_deref() == Some(svc.as_str())
-                    && (b.pointer("/port/number").and_then(Value::as_u64) == Some(*number)
-                        || (name.is_some() && text(b, "/port/name") == *name))
+        let reached = backends.any(|b| {
+            hits.iter().any(|hit| {
+                str_at(b, "/name") == Some(hit.service)
+                    && (port_at(b, "/port/number") == Some(hit.port) || (hit.name.is_some() && str_at(b, "/port/name") == hit.name))
             })
         });
-        if let Some(name) = text(ingress, "/metadata/name").filter(|_| hits) {
+        if let Some(name) = str_at(ingress, "/metadata/name").filter(|_| reached) {
             out.push(format!("Ingress {name}"));
         }
     }
@@ -675,56 +556,14 @@ pub fn outside_paths(pod: &Value, port: u16, services: &Value, routes: &Value, i
 /// Wie `outside_paths`, mit den Listen aus dem Cluster. Fehlt eine (kein OpenShift, kein Recht),
 /// zählt sie als leer.
 pub async fn outside(oc: &Oc, context: &str, namespace: &str, pod: &Value, port: u16) -> Vec<String> {
-    let ns = format!("--namespace={namespace}");
-    let get = |kind: &'static str| {
-        let ns = ns.clone();
-        async move { oc.run(Some(context), &["get", kind, &ns, "-o", "json"]).await.ok().and_then(|j| parse(&j).ok()).unwrap_or(Value::Null) }
-    };
+    let get = |kind: &'static str| async move { kube::get_json(oc, context, namespace, &[kind]).await.unwrap_or(Value::Null) };
     let (services, routes, ingresses) =
         tokio::join!(get("services"), get("routes.route.openshift.io"), get("ingresses.networking.k8s.io"));
     outside_paths(pod, port, &services, &routes, &ingresses)
 }
 
-/// Kennung eines Workloads über Cluster und Namespace hinweg, etwa für Zwischenspeicher.
-pub fn workload_key(context: &str, namespace: &str, target: &str) -> String {
-    format!("{context}|{namespace}|{target}")
-}
-
-/// Läuft der Pod, ist bereit und wird nicht gerade beendet?
-pub(crate) fn is_ready(p: &Value) -> bool {
-    p.pointer("/metadata/deletionTimestamp").is_none()
-        && p.pointer("/status/phase").and_then(Value::as_str) == Some("Running")
-        && list(p, "/status/conditions").any(|c| {
-            c.get("type").and_then(Value::as_str) == Some("Ready") && c.get("status").and_then(Value::as_str) == Some("True")
-        })
-}
-
-/// Wählt aus einer Pod-Liste den jüngsten, der bereit ist und nicht gerade beendet wird.
-pub fn pick_pod(json: &str) -> Option<PodCandidate> {
-    pick_pod_choosing(json, is_ready)
-}
-
-/// Der jüngste Pod, für den `choose` gilt, bereit oder nicht.
-pub fn pick_pod_choosing(json: &str, choose: fn(&Value) -> bool) -> Option<PodCandidate> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    items(&v)
-        .filter(|p| choose(p))
-        .max_by_key(|p| text(p, "/metadata/creationTimestamp"))
-        .and_then(|p| {
-            Some(PodCandidate {
-                name: text(p, "/metadata/name")?,
-                ports: list(p, "/spec/containers")
-                    .flat_map(|c| list(c, "/ports"))
-                    .filter_map(|port| {
-                        Some((text(port, "/name")?, u16::try_from(port.get("containerPort")?.as_u64()?).ok()?))
-                    })
-                    .collect(),
-            })
-        })
-}
-
 pub async fn contexts(oc: &Oc) -> Result<Vec<ContextInfo>, Error> {
-    parse_contexts(&oc.run(None, &["config", "view", "-o", "json"]).await?)
+    Ok(parse_contexts(&kube::parse(&oc.run(None, &["config", "view", "-o", "json"]).await?)?))
 }
 
 /// Name des angemeldeten Nutzers; dient zugleich als Prüfung, ob die Anmeldung noch gilt.
@@ -742,107 +581,72 @@ pub async fn namespaces(
 ) -> Result<(Vec<NamespaceInfo>, bool), Error> {
     if openshift != Some(false) {
         match oc.run(Some(context), &["get", "projects.project.openshift.io", "-o", "json"]).await {
-            Ok(json) => return Ok((parse_namespaces(&json)?, true)),
+            Ok(json) => return Ok((parse_namespaces(&kube::parse(&json)?), true)),
             Err(e) if e.kind == ErrorKind::UnknownResource => {}
             Err(e) => return Err(e),
         }
     }
     let json = oc.run(Some(context), &["get", "namespaces", "-o", "json"]).await?;
-    Ok((parse_namespaces(&json)?, false))
+    Ok((parse_namespaces(&kube::parse(&json)?), false))
 }
 
 pub async fn pods(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<PodInfo>, Error> {
-    let ns = format!("--namespace={namespace}");
-    parse_pods(&oc.run(Some(context), &["get", "pods", &ns, "-o", "json"]).await?)
+    Ok(parse_pods(&kube::get_json(oc, context, namespace, &["pods"]).await?))
 }
 
 pub async fn services(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ServiceInfo>, Error> {
-    let ns = format!("--namespace={namespace}");
-    parse_services(&oc.run(Some(context), &["get", "services", &ns, "-o", "json"]).await?)
+    Ok(parse_services(&kube::get_json(oc, context, namespace, &["services"]).await?))
 }
 
 /// Details, Ereignisse und Diagnose eines Pods. Lassen sich die Ereignisse nicht lesen (etwa ohne
 /// Recht dazu), bleibt deren Liste leer.
 pub async fn pod_report(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<PodReport, Error> {
-    let ns = format!("--namespace={namespace}");
-    let raw = parse(&oc.run(Some(context), &["get", "pod", name, &ns, "-o", "json"]).await?)?;
-    let uid = text(&raw, "/metadata/uid").unwrap_or_default();
-    let events = pod_events(oc, context, namespace, name, &uid).await.unwrap_or_default();
+    let raw = kube::get_json(oc, context, namespace, &["pod", name]).await?;
+    let events = pod_events(oc, context, namespace, name, str_at(&raw, "/metadata/uid")).await.unwrap_or_default();
     Ok(PodReport { pod: pod_detail(&raw), diagnosis: diagnose::pod(&raw, &events), events })
 }
 
 /// Ereignisse eines Pods. Mit `uid` nur die dieses Pods, nicht die eines gleichnamigen Vorgängers
 /// (StatefulSet-Pods heißen nach einem Neustart wieder gleich).
-async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str, uid: &str) -> Result<Vec<EventInfo>, Error> {
-    let ns = format!("--namespace={namespace}");
+async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str, uid: Option<&str>) -> Result<Vec<EventInfo>, Error> {
     let mut field = format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={name}");
     // Die UID steht im Field-Selector: Ein Komma oder `=` darin hängte eine weitere Bedingung an.
-    if !uid.is_empty() && uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    if let Some(uid) = uid.filter(|u| !u.is_empty() && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
         field.push_str(&format!(",involvedObject.uid={uid}"));
     }
-    parse_events(&oc.run(Some(context), &["get", "events", &ns, &field, "-o", "json"]).await?)
+    Ok(parse_events(&kube::get_json(oc, context, namespace, &["events", &field]).await?))
 }
 
 /// Deployments und StatefulSets, auf OpenShift zusätzlich DeploymentConfigs.
 /// Fehlt für eine der Arten das Recht, bleibt sie einfach weg.
 pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool) -> Result<Vec<WorkloadInfo>, Error> {
-    let ns = format!("--namespace={namespace}");
-    let mut out = parse_workloads(&oc.run(Some(context), &["get", "deployments.apps", &ns, "-o", "json"]).await?, "deploy")?;
-    if let Ok(json) = oc.run(Some(context), &["get", "statefulsets.apps", &ns, "-o", "json"]).await {
-        out.extend(parse_workloads(&json, "sts")?);
+    let mut out = parse_workloads(&kube::get_json(oc, context, namespace, &["deployments.apps"]).await?, "deploy");
+    if let Ok(v) = kube::get_json(oc, context, namespace, &["statefulsets.apps"]).await {
+        out.extend(parse_workloads(&v, "sts"));
     }
     if openshift {
-        if let Ok(json) = oc.run(Some(context), &["get", "deploymentconfigs.apps.openshift.io", &ns, "-o", "json"]).await {
-            out.extend(parse_workloads(&json, "dc")?);
+        if let Ok(v) = kube::get_json(oc, context, namespace, &["deploymentconfigs.apps.openshift.io"]).await {
+            out.extend(parse_workloads(&v, "dc"));
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
 }
 
-/// Die Pods zu einem Selector, als Ausgabe von `oc get pods -o json`.
-pub async fn selected_pods(oc: &Oc, context: &str, namespace: &str, selector: &[(String, String)]) -> Result<String, Error> {
-    let ns = format!("--namespace={namespace}");
-    let labels = selector.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",");
-    oc.run(Some(context), &["get", "pods", &ns, &format!("--selector={labels}"), "-o", "json"]).await
-}
-
-/// Ein Workload als JSON, etwa `deployment/payment-api`.
-pub async fn workload_json(oc: &Oc, context: &str, namespace: &str, target: &str) -> Result<Value, Error> {
-    let ns = format!("--namespace={namespace}");
-    parse(&oc.run(Some(context), &["get", target, &ns, "-o", "json"]).await?)
-}
-
-/// Die bereiten Pods eines Workloads (JSON von `workload_json`), neueste zuerst.
-pub async fn ready_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, Error> {
-    let selector = workload_selector(workload);
-    if selector.is_empty() {
-        return Err(Error::other("Der Workload wählt keine Pods aus."));
-    }
-    let v = parse(&selected_pods(oc, context, namespace, &selector).await?)?;
-    let mut pods: Vec<Value> = items(&v).filter(|p| is_ready(p)).cloned().collect();
-    pods.sort_by_key(|p| std::cmp::Reverse(text(p, "/metadata/creationTimestamp")));
-    Ok(pods)
-}
-
 pub async fn configmaps(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ConfigMapInfo>, Error> {
-    let ns = format!("--namespace={namespace}");
-    parse_configmaps(&oc.run(Some(context), &["get", "configmaps", &ns, "-o", "json"]).await?)
+    Ok(parse_configmaps(&kube::get_json(oc, context, namespace, &["configmaps"]).await?))
 }
 
 pub async fn secrets(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<SecretInfo>, Error> {
-    let ns = format!("--namespace={namespace}");
-    parse_secrets(&oc.run(Some(context), &["get", "secrets", &ns, "-o", "json"]).await?)
+    Ok(parse_secrets(&kube::get_json(oc, context, namespace, &["secrets"]).await?))
 }
 
 pub async fn secret(oc: &Oc, context: &str, namespace: &str, name: &str, key: &str) -> Result<SecretValue, Error> {
-    let ns = format!("--namespace={namespace}");
-    secret_value(&oc.run(Some(context), &["get", "secret", name, &ns, "-o", "json"]).await?, key)
+    secret_value(&kube::get_json(oc, context, namespace, &["secret", name]).await?, key)
 }
 
 pub async fn routes(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<RouteInfo>, Error> {
-    let ns = format!("--namespace={namespace}");
-    parse_routes(&oc.run(Some(context), &["get", "routes.route.openshift.io", &ns, "-o", "json"]).await?)
+    Ok(parse_routes(&kube::get_json(oc, context, namespace, &["routes.route.openshift.io"]).await?))
 }
 
 #[cfg(test)]
@@ -861,7 +665,7 @@ mod tests {
                  "context": {"cluster": "api-dev:6443", "user": "me/api-dev:6443", "namespace": "payments-dev"}}
             ]
         });
-        let ctx = parse_contexts(&cfg.to_string()).unwrap();
+        let ctx = parse_contexts(&cfg);
         assert_eq!(ctx.len(), 2);
         assert!(ctx[0].current);
         assert_eq!(ctx[0].server, "https://api.dev.example.internal:6443");
@@ -872,7 +676,7 @@ mod tests {
     #[test]
     fn an_empty_kubeconfig_has_no_contexts() {
         let cfg = json!({"clusters": null, "contexts": null, "current-context": ""});
-        assert!(parse_contexts(&cfg.to_string()).unwrap().is_empty());
+        assert!(parse_contexts(&cfg).is_empty());
     }
 
     #[test]
@@ -883,7 +687,7 @@ mod tests {
             {"kind": "Project", "metadata": {"name": "orders-dev", "annotations": {"openshift.io/display-name": ""}},
                 "status": {"phase": "Terminating"}}
         ]});
-        let ns = parse_namespaces(&projects.to_string()).unwrap();
+        let ns = parse_namespaces(&projects);
         assert_eq!(ns[0].name, "orders-dev");
         assert_eq!(ns[0].display_name, None);
         assert_eq!(ns[0].phase, "Terminating");
@@ -900,7 +704,7 @@ mod tests {
     }
 
     fn only(pod: Value) -> PodInfo {
-        parse_pods(&json!({"items": [pod]}).to_string()).unwrap().remove(0)
+        parse_pods(&json!({"items": [pod]})).remove(0)
     }
 
     #[test]
@@ -984,7 +788,7 @@ mod tests {
                 "lastTimestamp": "2026-11-13T11:45:00Z"},
             {"type": "Normal", "reason": "Scheduled", "message": "ok", "eventTime": "2026-11-13T10:00:00.000000Z"}
         ]});
-        let e = parse_events(&json.to_string()).unwrap();
+        let e = parse_events(&json);
         assert_eq!(e.iter().map(|x| x.reason.as_str()).collect::<Vec<_>>(), vec!["BackOff", "Started", "Scheduled"]);
         assert!(e[0].warning && e[0].count == 12 && e[2].count == 1);
     }
@@ -994,7 +798,7 @@ mod tests {
         let json = json!({"items": [{"metadata": {"name": "payment-api"}, "spec": {"replicas": 2,
             "template": {"spec": {"containers": [{"image": "registry.example/payment-api:1.42.0"}]}}},
             "status": {"readyReplicas": 1}}]});
-        let w = parse_workloads(&json.to_string(), "deploy").unwrap().remove(0);
+        let w = parse_workloads(&json, "deploy").remove(0);
         assert_eq!((w.kind, w.replicas, w.ready), ("deploy", 2, 1));
         assert_eq!(w.images, vec!["registry.example/payment-api:1.42.0"]);
     }
@@ -1005,7 +809,7 @@ mod tests {
             {"metadata": {"name": "kube-root-ca.crt"}, "data": {"ca.crt": "..."}},
             {"metadata": {"name": "payment-api-config"}, "data": {"LOG_LEVEL": "INFO"}, "binaryData": {"logo.png": "AAAA"}}
         ]});
-        let c = parse_configmaps(&cms.to_string()).unwrap();
+        let c = parse_configmaps(&cms);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].data["LOG_LEVEL"], "INFO");
         assert_eq!(c[0].data["logo.png"], "(binär)");
@@ -1014,52 +818,15 @@ mod tests {
             {"metadata": {"name": "default-token-abc"}, "type": "kubernetes.io/service-account-token", "data": {"token": "eA=="}},
             {"metadata": {"name": "postgres-credentials"}, "type": "Opaque", "data": {"password": "czNjcjN0", "username": "YXBw"}}
         ]});
-        let s = parse_secrets(&secrets.to_string()).unwrap();
+        let s = parse_secrets(&secrets);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].keys, vec!["password", "username"]);
         assert!(!serde_json::to_string(&s).unwrap().contains("czNjcjN0"));
 
-        let one = json!({"data": {"password": "czNjcjN0", "keystore": "//79/A=="}}).to_string();
+        let one = json!({"data": {"password": "czNjcjN0", "keystore": "//79/A=="}});
         assert_eq!(secret_value(&one, "password").unwrap(), SecretValue { text: Some("s3cr3t".into()), bytes: 6 });
         assert_eq!(secret_value(&one, "keystore").unwrap(), SecretValue { text: None, bytes: 4 });
         assert!(secret_value(&one, "fehlt").is_err());
-    }
-
-    #[test]
-    fn a_service_resolves_to_selector_and_target_port() {
-        let svc = json!({"spec": {"selector": {"app": "payment-api"}, "ports": [
-            {"name": "http", "port": 8080, "targetPort": "web"}, {"port": 9090, "targetPort": 9091}, {"port": 7000}]}}).to_string();
-        let named = parse_service_target(&svc, 8080).unwrap();
-        assert_eq!(named.selector, vec![("app".to_string(), "payment-api".to_string())]);
-        assert_eq!(named.target_port, PortRef::Name("web".into()));
-        assert_eq!(parse_service_target(&svc, 9090).unwrap().target_port, PortRef::Number(9091));
-        assert_eq!(parse_service_target(&svc, 7000).unwrap().target_port, PortRef::Number(7000));
-        assert_eq!(parse_service_target(&svc, 1234), None);
-        let headless = json!({"spec": {"ports": [{"port": 8080}]}}).to_string();
-        assert_eq!(parse_service_target(&headless, 8080), None);
-
-        let deploy = json!({"spec": {"selector": {"matchLabels": {"app": "x"}}}}).to_string();
-        assert_eq!(parse_workload_selector(&deploy), vec![("app".to_string(), "x".to_string())]);
-        let dc = json!({"spec": {"selector": {"deploymentconfig": "x"}}}).to_string();
-        assert_eq!(parse_workload_selector(&dc), vec![("deploymentconfig".to_string(), "x".to_string())]);
-    }
-
-    #[test]
-    fn the_newest_ready_pod_is_picked() {
-        let ready = |name: &str, created: &str| json!({
-            "metadata": {"name": name, "creationTimestamp": created},
-            "spec": {"containers": [{"ports": [{"name": "web", "containerPort": 8443}, {"containerPort": 9000}]}]},
-            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
-        });
-        let mut terminating = ready("neu-aber-endet", "2026-11-13T12:00:00Z");
-        terminating["metadata"]["deletionTimestamp"] = json!("2026-11-13T12:05:00Z");
-        let mut starting = ready("startet-noch", "2026-11-13T12:10:00Z");
-        starting["status"]["conditions"] = json!([{"type": "Ready", "status": "False"}]);
-        let pods = json!({"items": [ready("alt", "2026-11-13T09:00:00Z"), ready("neu", "2026-11-13T11:00:00Z"), terminating, starting]});
-        let pick = pick_pod(&pods.to_string()).unwrap();
-        assert_eq!(pick.name, "neu");
-        assert_eq!(pick.ports, vec![("web".to_string(), 8443)]);
-        assert_eq!(pick_pod(&json!({"items": []}).to_string()), None);
     }
 
     #[test]
@@ -1067,7 +834,7 @@ mod tests {
         let svc = json!({"items": [{"metadata": {"name": "postgres"}, "spec": {"type": "ClusterIP", "ports": [
             {"name": "pg", "port": 5432, "targetPort": "postgres", "protocol": "TCP"},
             {"port": 9187, "targetPort": 9187}]}}]});
-        let s = parse_services(&svc.to_string()).unwrap().remove(0);
+        let s = parse_services(&svc).remove(0);
         assert_eq!(s.ports.len(), 2);
         assert_eq!((s.ports[0].port, s.ports[0].target_port.as_str()), (5432, "postgres"));
         assert_eq!((s.ports[1].name.clone(), s.ports[1].target_port.as_str(), s.ports[1].protocol.as_str()), (None, "9187", "TCP"));
@@ -1080,7 +847,7 @@ mod tests {
                 "path": "/api", "tls": {"termination": "edge"}, "to": {"name": "payment-api"}}},
             {"metadata": {"name": "plain"}, "spec": {"host": "plain.apps.dev.example.internal", "to": {"name": "plain"}}}
         ]});
-        let r = parse_routes(&routes.to_string()).unwrap();
+        let r = parse_routes(&routes);
         assert_eq!(r[0].url, "https://payment-api-payments-dev.apps.dev.example.internal/api");
         assert_eq!(r[1].url, "http://plain.apps.dev.example.internal");
     }

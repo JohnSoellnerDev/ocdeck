@@ -23,8 +23,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    cluster::{list, text},
     disk,
+    kube::{self, is_true, list, port_at, str_at, text},
 };
 
 /// Variablen, die auf dem Rechner etwas anderes bedeuten als im Pod; ocdeck übernimmt sie nicht.
@@ -232,13 +232,8 @@ pub fn sources(workload: &Value, container: &Value) -> (BTreeSet<String>, BTreeS
 
 /// Die eingebundenen Volumes des Containers als (Mount, Volume).
 fn mounted_volumes<'a>(workload: &'a Value, container: &'a Value) -> Vec<(&'a Value, &'a Value)> {
-    let volumes: Vec<&Value> = list(workload, "/spec/template/spec/volumes").collect();
     list(container, "/volumeMounts")
-        .filter_map(|m| {
-            let name = text(m, "/name")?;
-            let volume = volumes.iter().find(|v| text(v, "/name").as_deref() == Some(name.as_str()))?;
-            Some((m, *volume))
-        })
+        .filter_map(|m| Some((m, kube::named(workload, "/spec/template/spec/volumes", str_at(m, "/name")?)?)))
         .collect()
 }
 
@@ -566,7 +561,7 @@ fn env_vars(inputs: &Inputs, skipped: &mut Vec<Skipped>, notes: &mut Vec<Note>) 
     };
     for source in list(inputs.container, "/envFrom") {
         let prefix = text(source, "/prefix").unwrap_or_default();
-        let optional = |kind: &str| source.pointer(&format!("/{kind}/optional")).and_then(Value::as_bool).unwrap_or(false);
+        let optional = |kind: &str| is_true(source, &format!("/{kind}/optional"));
         if let Some(name) = text(source, "/configMapRef/name") {
             match inputs.configmaps.get(&name) {
                 Some(cm) => {
@@ -595,7 +590,7 @@ fn env_vars(inputs: &Inputs, skipped: &mut Vec<Skipped>, notes: &mut Vec<Note>) 
     }
     for e in list(inputs.container, "/env") {
         let Some(name) = text(e, "/name") else { continue };
-        if let Some(raw) = e.get("value").and_then(Value::as_str) {
+        if let Some(raw) = str_at(e, "/value") {
             let defined: HashMap<String, String> = vars.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
             put(&mut vars, Var { name, value: expand(raw, &defined), source: "Wert im Deployment".into(), ..Default::default() });
             continue;
@@ -616,7 +611,7 @@ fn env_vars(inputs: &Inputs, skipped: &mut Vec<Skipped>, notes: &mut Vec<Note>) 
 /// Der Wert aus `valueFrom`. `Ok(None)`: optional und nicht vorhanden.
 fn value_from(inputs: &Inputs, e: &Value) -> Result<Option<Var>, String> {
     let from = &e["valueFrom"];
-    let optional = |kind: &str| from.pointer(&format!("/{kind}/optional")).and_then(Value::as_bool).unwrap_or(false);
+    let optional = |kind: &str| is_true(from, &format!("/{kind}/optional"));
     let var = |value: String, source: String, secret: bool| Var { name: String::new(), value, source, secret, ..Default::default() };
     if let (Some(name), Some(key)) = (text(from, "/configMapKeyRef/name"), text(from, "/configMapKeyRef/key")) {
         let found = inputs.configmaps.get(&name).and_then(|cm| configmap_entries(cm).into_iter().find(|(k, _)| *k == key));
@@ -670,12 +665,12 @@ fn field_value(inputs: &Inputs, path: &str) -> Result<String, String> {
 fn resource_value(inputs: &Inputs, from: &Value) -> Result<String, String> {
     let resource = text(from, "/resourceFieldRef/resource").unwrap_or_default();
     let container = match text(from, "/resourceFieldRef/containerName") {
-        Some(n) => list(inputs.workload, "/spec/template/spec/containers").find(|c| text(c, "/name").as_deref() == Some(n.as_str())),
+        Some(n) => kube::named(inputs.workload, "/spec/template/spec/containers", &n),
         None => Some(inputs.container),
     }
     .ok_or("Den Container gibt es nicht.")?;
     let (section, kind) = resource.split_once('.').ok_or("Unbekannte Ressource.")?;
-    let raw = container.pointer(&format!("/resources/{section}/{kind}")).and_then(Value::as_str).ok_or_else(|| {
+    let raw = str_at(container, &format!("/resources/{section}/{kind}")).ok_or_else(|| {
         format!("{resource} ist im Deployment nicht gesetzt; im Pod gilt dann ein Wert des Knotens.")
     })?;
     let value = quantity(raw).ok_or("Unlesbare Menge.")?;
@@ -849,7 +844,7 @@ fn mounted_files(inputs: &Inputs, notes: &mut Vec<Note>) -> (Vec<LocalFile>, Vec
             for (key, bytes) in data {
                 if items.is_empty() {
                     entries.push((key, bytes, secret));
-                } else if let Some(item) = items.iter().find(|i| text(i, "/key").as_deref() == Some(key.as_str())) {
+                } else if let Some(item) = items.iter().find(|i| str_at(i, "/key") == Some(key.as_str())) {
                     entries.push((text(item, "/path").unwrap_or(key), bytes, secret));
                 }
             }
@@ -938,7 +933,7 @@ struct ServiceIndex<'a> {
 impl ServiceIndex<'_> {
     fn ports(&self, namespace: &str, name: &str) -> Option<Vec<u16>> {
         let svc = self.services.get(&(namespace.to_string(), name.to_string()))?;
-        Some(list(svc, "/spec/ports").filter_map(|p| p.get("port").and_then(Value::as_u64)).filter_map(|p| u16::try_from(p).ok()).collect())
+        Some(list(svc, "/spec/ports").filter_map(|p| port_at(p, "/port")).collect())
     }
 
     /// Ein Hostname als (Namespace, Service), falls er auf einen Service im Cluster zeigt.
@@ -1033,21 +1028,9 @@ fn kafka_routes(
     routes.into_iter().collect()
 }
 
-/// Der Port der Broker: der Zielport des Services, benannte Ports über den Container des Pods.
+/// Der Port der Broker: der Zielport des Services, benannte Ports über die Container des Pods.
 fn broker_port(service: Option<&Value>, port: u16, pod: &Value) -> u16 {
-    let Some(entry) = service.and_then(|s| list(s, "/spec/ports").find(|p| p.get("port").and_then(Value::as_u64) == Some(u64::from(port)))) else {
-        return port;
-    };
-    match entry.get("targetPort") {
-        Some(Value::Number(n)) => n.as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(port),
-        Some(Value::String(name)) => list(pod, "/spec/containers")
-            .flat_map(|c| list(c, "/ports"))
-            .find(|p| text(p, "/name").as_deref() == Some(name.as_str()))
-            .and_then(|p| p.get("containerPort").and_then(Value::as_u64))
-            .and_then(|n| u16::try_from(n).ok())
-            .unwrap_or(port),
-        _ => port,
-    }
+    service.and_then(|s| kube::target_port(s, port)).and_then(|t| t.resolve(kube::pod_ports(pod))).unwrap_or(port)
 }
 
 /// Schreibt Adressen von Services auf `localhost:<Port des Forwards>` um. Adressen von Kafka

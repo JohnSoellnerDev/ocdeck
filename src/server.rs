@@ -38,7 +38,7 @@ use crate::{
     events::Event,
     files,
     forward::ForwardManager,
-    intellij, local, localrun, logs,
+    intellij, kube, local, localrun, logs,
     oc::Oc,
     profiles::{valid_context, valid_namespace, valid_resource_name, Profile, ProfileInput, Store},
     props,
@@ -374,14 +374,14 @@ async fn debug_sessions(State(app): State<AppState>) -> ApiResult {
 async fn start_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     app.settings.ensure_writable(context)?;
-    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let workload = kube::get_json(&app.oc, context, namespace, &[&target]).await?;
     if takeover::before(&workload).is_some() {
         return Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
     }
-    let container = cluster::app_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
+    let container = kube::app_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
     let current = debug::tool_options(container);
     if current == debug::ToolOptions::Unset {
-        let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await.unwrap_or_default();
+        let pods = kube::ready_pods(&app.oc, context, namespace, &workload).await.unwrap_or_default();
         if debug::set_elsewhere(&app.oc, context, namespace, container, pods.first()).await {
             return Err(Error::invalid(
                 "JAVA_TOOL_OPTIONS kommt im Container aus dem Image oder über envFrom. Ein eigener Wert würde ihn verdecken, deshalb ändert ocdeck nichts.",
@@ -413,7 +413,7 @@ async fn stop_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     app.settings.ensure_writable(context)?;
     app.debug.disconnect(&app.forwards, context, namespace, &target).await;
-    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let workload = kube::get_json(&app.oc, context, namespace, &[&target]).await?;
     if let Some(patch) = debug::stop_patch(&workload) {
         debug::apply(&app.oc, context, namespace, &target, &patch).await?;
     }
@@ -479,12 +479,11 @@ async fn local_preview(State(app): State<AppState>, Json(input): Json<LocalInput
     let ports = if input.ports.is_empty() { setup.as_ref().map(|s| s.ports.clone()).unwrap_or_default() } else { input.ports.clone() };
     let computed = localrun::compute(&app, &id, context, namespace, &target, &ports).await?;
     let container = takeover::original_container(&computed.workload).unwrap_or(Value::Null);
-    let named: HashMap<u64, String> = cluster::list(&container, "/ports")
-        .filter_map(|p| Some((p.get("containerPort")?.as_u64()?, cluster::text(p, "/name")?)))
-        .collect();
+    let named: HashMap<u16, &str> =
+        kube::list(&container, "/ports").filter_map(|p| Some((kube::port_at(p, "/containerPort")?, kube::str_at(p, "/name")?))).collect();
     let app_ports: Vec<Value> = takeover::app_ports(&container)
         .into_iter()
-        .map(|p| json!({"port": p, "name": named.get(&u64::from(p)), "local": ports.get(&p).copied().unwrap_or(p)}))
+        .map(|p| json!({"port": p, "name": named.get(&p), "local": ports.get(&p).copied().unwrap_or(p)}))
         .collect();
     let vars: Vec<Value> = computed
         .plan
@@ -501,7 +500,7 @@ async fn local_preview(State(app): State<AppState>, Json(input): Json<LocalInput
             out
         })
         .collect();
-    let debugging = debug::before(&computed.workload).is_some() || cluster::list(&computed.workload, "/spec/template/spec/containers").any(debug::has_agent);
+    let debugging = debug::before(&computed.workload).is_some() || kube::list(&computed.workload, "/spec/template/spec/containers").any(debug::has_agent);
     Ok(Json(json!({
         "id": id,
         "setup": setup,
@@ -648,7 +647,7 @@ async fn local_restore(State(app): State<AppState>, Json(q): Json<Scope>) -> Api
 /// Die bereiten Pods, deren Logger ocdeck ändern kann. Hat ocdeck `/loggers` freigegeben, nur die
 /// mit der Freigabe; die übrigen gehen mit dem Neustart.
 async fn logger_pods(app: &App, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, Error> {
-    let mut pods = cluster::ready_pods(&app.oc, context, namespace, workload).await?;
+    let mut pods = kube::ready_pods(&app.oc, context, namespace, workload).await?;
     if actuator::exposed(workload) {
         pods.retain(actuator::pod_exposes);
     }
@@ -665,12 +664,12 @@ async fn logger_pods(app: &App, context: &str, namespace: &str, workload: &Value
 /// `exposed`: Die Freigabe von ocdeck gilt.
 async fn loggers(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let workload = kube::get_json(&app.oc, context, namespace, &[&target]).await?;
     let exposed = actuator::exposed(&workload);
     let failed = |message: String| Ok(Json(json!({"state": "error", "exposed": true, "message": message})));
     let pods = logger_pods(&app, context, namespace, &workload).await?;
     let Some(pod) = pods.first() else {
-        let wanted = workload.pointer("/spec/replicas").and_then(Value::as_u64).unwrap_or(1);
+        let wanted = kube::u64_at(&workload, "/spec/replicas").unwrap_or(1);
         return match (exposed, wanted) {
             (true, 0) => failed("Der Dienst hat keine Pods.".into()),
             (true, _) => Ok(Json(json!({"state": "starting", "exposed": true}))),
@@ -679,7 +678,7 @@ async fn loggers(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResu
     };
     match actuator::find(&app.oc, context, namespace, pod).await {
         Ok(actuator::Actuator::Loggers(endpoint, list)) => {
-            app.actuators.lock().unwrap().insert(cluster::workload_key(context, namespace, &target), endpoint);
+            app.actuators.lock().unwrap().insert(kube::workload_key(context, namespace, &target), endpoint);
             Ok(Json(json!({
                 "state": "ready", "exposed": exposed, "pods": pods.len(), "levels": list.levels, "loggers": list.loggers
             })))
@@ -697,11 +696,11 @@ async fn loggers(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResu
 async fn expose_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     app.settings.ensure_writable(context)?;
-    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let workload = kube::get_json(&app.oc, context, namespace, &[&target]).await?;
     if actuator::exposed(&workload) {
         return Ok(Json(json!({"ok": true})));
     }
-    let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await?;
+    let pods = kube::ready_pods(&app.oc, context, namespace, &workload).await?;
     let pod = pods.first().ok_or_else(|| Error::new(ErrorKind::NoPod, "Gerade ist kein Pod bereit."))?;
     let (port, exposed) = match actuator::find(&app.oc, context, namespace, pod).await? {
         actuator::Actuator::Hidden { port, exposed } => (port, exposed),
@@ -710,7 +709,7 @@ async fn expose_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> Ap
     };
     let container = actuator::container_for(&workload, port).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
     let before = actuator::exposure_var(container)?;
-    let name = cluster::text(container, "/name").unwrap_or_default();
+    let name = kube::text(container, "/name").unwrap_or_default();
     actuator::expose(&app.oc, context, namespace, &target, &name, &exposed, before.as_deref()).await?;
     Ok(Json(json!({"ok": true})))
 }
@@ -720,10 +719,10 @@ async fn expose_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> Ap
 async fn conceal_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     app.settings.ensure_writable(context)?;
-    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let workload = kube::get_json(&app.oc, context, namespace, &[&target]).await?;
     let Some(before) = actuator::marked(&workload) else { return Ok(Json(json!({"ok": true}))) };
-    let container = actuator::exposing_container(&workload).and_then(|c| cluster::text(c, "/name"));
-    actuator::conceal(&app.oc, context, namespace, &target, container.as_deref(), &before).await?;
+    let container = actuator::exposing_container(&workload).and_then(|c| kube::str_at(c, "/name"));
+    actuator::conceal(&app.oc, context, namespace, &target, container, &before).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -736,10 +735,10 @@ async fn set_logger(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
         return Err(Error::invalid("Ungültiger Log-Level."));
     }
     app.settings.ensure_writable(context)?;
-    let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
+    let workload = kube::get_json(&app.oc, context, namespace, &[&target]).await?;
     let pods = logger_pods(&app, context, namespace, &workload).await?;
     let first = pods.first().ok_or_else(|| Error::new(ErrorKind::NoPod, "Gerade ist kein Pod bereit."))?;
-    let key = cluster::workload_key(context, namespace, &target);
+    let key = kube::workload_key(context, namespace, &target);
     let known = app.actuators.lock().unwrap().get(&key).cloned();
     let endpoint = match known {
         Some(e) => e,
@@ -751,7 +750,7 @@ async fn set_logger(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
             actuator::Actuator::Hidden { .. } => return Err(Error::invalid("Der Dienst gibt /actuator/loggers nicht frei.")),
         },
     };
-    let names: Vec<String> = pods.iter().filter_map(|p| cluster::text(p, "/metadata/name")).collect();
+    let names: Vec<String> = pods.iter().filter_map(|p| kube::text(p, "/metadata/name")).collect();
     // Je Pod ein kurzer Forward, höchstens fünf auf einmal.
     let mut results = Vec::with_capacity(names.len());
     for batch in names.chunks(5) {

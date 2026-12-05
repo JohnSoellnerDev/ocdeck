@@ -11,6 +11,7 @@ mod files;
 mod forward;
 mod hosts;
 mod intellij;
+mod kube;
 mod local;
 mod localrun;
 mod logs;
