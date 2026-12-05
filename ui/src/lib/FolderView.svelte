@@ -2,15 +2,16 @@
   // Ein Ordner in der Dateiansicht: seine Einträge, dazu Hochladen (auch per Ziehen), neuer Ordner und
   // Löschen. Für jeden gewählten Ordner entsteht eine neue Instanz.
   import type { Snippet } from 'svelte';
-  import { ApiError, files, type FileTarget } from './api';
+  import { files, type FileTarget } from './api';
   import ConfirmButton from './ConfirmButton.svelte';
   import { dropzone } from './dropzone';
-  import { attempt, errorText, notify } from './feedback.svelte';
+  import { attempt, notify } from './feedback.svelte';
   import FileEntryLabel from './FileEntryLabel.svelte';
   import { join, validName } from './filepath';
   import { byteSize, dateTime } from './format';
   import Icon from './Icon.svelte';
   import type { FileEntry, Listing } from './types';
+  import type { Uploads } from './uploads.svelte';
 
   type Props = {
     target: FileTarget;
@@ -22,16 +23,14 @@
     onpick: (path: string, entry: FileEntry) => void;
     ondownload: (path: string, dir: boolean) => void;
     onremove: (path: string, dir: boolean) => void;
+    uploads: Uploads;
     /** Einen Ordner neu lesen, nachdem sich darin etwas geändert hat. */
     onchanged: (dir: string) => Promise<void>;
   };
 
-  let { target, path, listing, loading, locked, crumbs, onpick, ondownload, onremove, onchanged }: Props = $props();
+  let { target, path, listing, loading, locked, crumbs, onpick, ondownload, onremove, uploads, onchanged }: Props = $props();
 
   let newFolder = $state<string | null>(null);
-  let uploading = $state(0);
-  /** Hochgeladene Dateien, deren Namen es im Ordner schon gab. */
-  let clashes = $state<{ dir: string; files: File[] } | null>(null);
   let dragging = $state(false);
   let picker = $state<HTMLInputElement>();
 
@@ -53,37 +52,9 @@
     }
   }
 
-  async function upload(list: File[], dir: string, replace = false) {
-    if (list.length === 0) return;
-    const clashed: File[] = [];
-    let done = 0;
-    uploading += list.length;
-    for (const f of list) {
-      try {
-        await files.write(target, join(dir, f.name), f, { create: !replace });
-        done += 1;
-      } catch (e) {
-        if (e instanceof ApiError && e.kind === 'conflict' && !replace) clashed.push(f);
-        else notify(`${f.name}: ${errorText(e)}`, 'err');
-      } finally {
-        uploading -= 1;
-      }
-    }
-    if (done > 0) notify(done === 1 ? 'Hochgeladen' : `${done} Dateien hochgeladen`);
-    clashes = clashed.length > 0 ? { dir, files: clashed } : null;
-    await onchanged(dir);
-  }
-
-  function replaceClashes() {
-    if (!clashes) return;
-    const { dir, files: list } = clashes;
-    clashes = null;
-    void upload(list, dir, true);
-  }
-
   function pickFiles(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
-    void upload([...(input.files ?? [])], path);
+    void uploads.put(target, path, [...(input.files ?? [])]);
     input.value = '';
   }
 
@@ -92,7 +63,7 @@
       notify('Ordner lassen sich nicht hochladen, nur einzelne Dateien', 'err');
       return;
     }
-    void upload([...data.files], path);
+    void uploads.put(target, path, [...data.files]);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -114,7 +85,7 @@
   <div class="fhead">
     {@render crumbs(path)}
     <span class="sp"></span>
-    {#if uploading > 0}<span class="fmeta">lädt hoch …</span>{/if}
+    {#if uploads.running > 0}<span class="fmeta">lädt hoch …</span>{/if}
     {#if !locked}
       <input bind:this={picker} type="file" multiple hidden onchange={pickFiles} />
       <button class="btn sm" disabled={!!listing?.error} onclick={() => picker?.click()}><Icon name="up" size={13} />Hochladen</button>
@@ -140,11 +111,12 @@
       <button type="button" class="lnk" onclick={() => (newFolder = null)}>Abbrechen</button>
     </form>
   {/if}
-  {#if clashes}
+  {#if uploads.clashes}
+    {@const clashed = uploads.clashes.files}
     <div class="banner warn">
-      {clashes.files.length === 1 ? `„${clashes.files[0].name}“ gibt es` : `${clashes.files.length} Dateien gibt es`} in diesem Ordner schon.
-      <button class="btn sm" onclick={replaceClashes}>Ersetzen</button>
-      <button class="lnk" onclick={() => (clashes = null)}>Überspringen</button>
+      {clashed.length === 1 ? `„${clashed[0].name}“ gibt es` : `${clashed.length} Dateien gibt es`} in diesem Ordner schon.
+      <button class="btn sm" onclick={() => uploads.replaceClashes()}>Ersetzen</button>
+      <button class="lnk" onclick={() => uploads.skipClashes()}>Überspringen</button>
     </div>
   {/if}
   {#if listing?.error}<div class="banner err">{listing.error}</div>{/if}
