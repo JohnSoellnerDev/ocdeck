@@ -191,13 +191,12 @@ pub async fn expose(
     exposed: &[String],
     before: Option<&str>,
 ) -> Result<(), Error> {
-    let ns = format!("--namespace={namespace}");
     let mark = format!("{MARK}={}", before.unwrap_or_default());
-    oc.run(Some(context), &["annotate", target, &ns, "--overwrite", &mark]).await?;
+    oc.run(&Oc::in_namespace(context, namespace, &["annotate", target], &["--overwrite", &mark])).await?;
     let assignment = format!("{EXPOSURE_VAR}={}", exposure_with_loggers(exposed));
     let containers = format!("--containers={container}");
-    if let Err(e) = oc.run(Some(context), &["set", "env", target, &ns, &containers, &assignment]).await {
-        let _ = oc.run(Some(context), &["annotate", target, &ns, &format!("{MARK}-")]).await;
+    if let Err(e) = oc.run(&Oc::in_namespace(context, namespace, &["set", "env", target], &[&containers, &assignment])).await {
+        let _ = oc.run(&Oc::in_namespace(context, namespace, &["annotate", target], &[&format!("{MARK}-")])).await;
         return Err(e);
     }
     Ok(())
@@ -213,13 +212,12 @@ pub async fn conceal(
     container: Option<&str>,
     before: &str,
 ) -> Result<(), Error> {
-    let ns = format!("--namespace={namespace}");
     if let Some(container) = container {
         let containers = format!("--containers={container}");
         let assignment = if before.is_empty() { format!("{EXPOSURE_VAR}-") } else { format!("{EXPOSURE_VAR}={before}") };
-        oc.run(Some(context), &["set", "env", target, &ns, &containers, &assignment]).await?;
+        oc.run(&Oc::in_namespace(context, namespace, &["set", "env", target], &[&containers, &assignment])).await?;
     }
-    oc.run(Some(context), &["annotate", target, &ns, &format!("{MARK}-")]).await.map(|_| ())
+    oc.run(&Oc::in_namespace(context, namespace, &["annotate", target], &[&format!("{MARK}-")])).await.map(|_| ())
 }
 
 /// Ports und Pfade, unter denen der Actuator liegen kann, die wahrscheinlichsten zuerst.
@@ -289,8 +287,8 @@ fn forwarded_port(line: &str) -> Option<u16> {
 }
 
 async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote: u16) -> Result<Tunnel, Error> {
-    let (ns, target, ports) = (format!("--namespace={namespace}"), format!("pod/{pod}"), format!(":{remote}"));
-    let args = Oc::full_args(Some(context), &["port-forward", &ns, "--address=127.0.0.1", &target, &ports]);
+    let (target, ports) = (format!("pod/{pod}"), format!(":{remote}"));
+    let args = Oc::in_namespace(context, namespace, &["port-forward"], &["--address=127.0.0.1", &target, &ports]);
     let (mut child, mut entry) = oc.start(&args, |_| {})?;
     // Beide Ausgaben müssen gelesen werden, solange oc läuft: Schreibt es in eine geschlossene Leitung, endet es.
     let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();

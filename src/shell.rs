@@ -33,15 +33,14 @@ enum Input {
 }
 
 pub fn exec_args(context: &str, namespace: &str, pod: &str, container: Option<&str>) -> Vec<String> {
-    let ns = format!("--namespace={namespace}");
     let target = format!("pod/{pod}");
     let container = container.map(|c| format!("--container={c}"));
-    let mut args = vec!["exec", "--stdin", "--tty", &ns, &target];
+    let mut args = vec![target.as_str()];
     if let Some(c) = &container {
         args.push(c);
     }
     args.extend_from_slice(&["--", "sh", "-c", LOGIN]);
-    Oc::full_args(Some(context), &args)
+    Oc::in_namespace(context, namespace, &["exec", "--stdin", "--tty"], &args)
 }
 
 pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, args: Vec<String>) {

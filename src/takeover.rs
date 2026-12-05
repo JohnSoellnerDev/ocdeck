@@ -352,17 +352,15 @@ pub async fn put_configmap(oc: &Oc, context: &str, namespace: &str, workload: &V
     let file = scratch.join(format!("relay-{}.json", uuid::Uuid::new_v4().simple()));
     crate::disk::write_private(&file, configmap(workload).to_string().as_bytes())
         .map_err(|e| Error::io(format!("{} lässt sich nicht schreiben: {e}", file.display())))?;
-    let ns = format!("--namespace={namespace}");
     let path = file.display().to_string();
-    let result = oc.run(Some(context), &["apply", &ns, "-f", &path]).await;
+    let result = oc.run(&Oc::in_namespace(context, namespace, &["apply"], &["-f", &path])).await;
     let _ = std::fs::remove_file(&file);
     result.map(|_| ())
 }
 
 pub async fn delete_configmap(oc: &Oc, context: &str, namespace: &str, workload_name: &str) {
-    let ns = format!("--namespace={namespace}");
     let name = configmap_name(workload_name);
-    let _ = oc.run(Some(context), &["delete", "configmap", &name, &ns, "--ignore-not-found", "--wait=false"]).await;
+    let _ = oc.run(&Oc::in_namespace(context, namespace, &["delete", "configmap", &name], &["--ignore-not-found", "--wait=false"])).await;
 }
 
 /// Holt einen Workload zurück in den Cluster: Patch und ConfigMap. Mit `expected` (Nutzer,
@@ -396,10 +394,9 @@ pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expe
 /// Löscht alle Pods mit dem Weiterleiter, auch wenn einer scheitert; der Fehler ist der erste.
 async fn delete_relay_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<(), Error> {
     let pods = kube::pods_of(oc, context, namespace, workload).await?;
-    let ns = format!("--namespace={namespace}");
     let mut result = Ok(());
     for name in pods.iter().filter(|p| carries_relay(p)).filter_map(|p| str_at(p, "/metadata/name")) {
-        let deleted = oc.run(Some(context), &["delete", "pod", name, &ns, "--ignore-not-found", "--wait=false"]).await;
+        let deleted = oc.run(&Oc::in_namespace(context, namespace, &["delete", "pod", name], &["--ignore-not-found", "--wait=false"])).await;
         result = result.and(deleted.map(|_| ()));
     }
     result
