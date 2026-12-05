@@ -35,7 +35,7 @@
     return latest(
       () => api.namespaces(context),
       (r) => (namespaces = r.namespaces),
-      () => (namespaces = []),
+      { fail: () => (namespaces = []) },
     );
   });
 
@@ -56,8 +56,7 @@
         draft.forwards.forEach(targetChosen);
       },
       // Ohne Vorschläge lässt sich das Ziel weiter von Hand eintragen.
-      () => (services = []),
-      delay,
+      { fail: () => (services = []), delay },
     );
   });
 
@@ -71,8 +70,7 @@
     return latest(
       () => api.workloads(context, namespace),
       (r) => (workloads = r.workloads),
-      () => (workloads = []),
-      350,
+      { fail: () => (workloads = []), delay: 350 },
     );
   });
 

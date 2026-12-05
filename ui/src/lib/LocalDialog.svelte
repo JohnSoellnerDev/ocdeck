@@ -7,13 +7,13 @@
   import { Busy, copyText, errorText, notify } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
-  import { latest } from './latest';
+  import { Newest } from './latest';
   import LocalVars, { type VarFilter } from './LocalVars.svelte';
   import Modal from './Modal.svelte';
   import { loadLocalRuns, ui } from './state.svelte';
   import type { LocalLink, LocalPreview, LocalProject, LocalSetupResult } from './types';
 
-  let { target }: { target: WorkloadRef } = $props();
+  let { target, onclose }: { target: WorkloadRef; onclose: () => void } = $props();
 
   let preview = $state<LocalPreview | null>(null);
   let problem = $state<string | null>(null);
@@ -30,11 +30,10 @@
   let varFilter = $state<VarFilter>('all');
   /** Eingerichtet für IntelliJ (sonst gleich vorbereitet, ohne IDE). */
   let viaIde = $state(true);
-  /** Sagen den laufenden Abruf ab; es zählt nur die Antwort auf die letzte Eingabe. */
-  let cancelPreview = () => {};
-  let cancelProject = () => {};
+  // Es zählt nur die Antwort auf die letzte Eingabe.
+  const previewRequest = new Newest();
+  const projectRequest = new Newest();
 
-  const close = () => (ui.dialog = null);
   /** Zum Vergleich von Ordner- und Dienstnamen: `Payment_API` passt zu `payment-api`. */
   const simple = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   /** Nur die Ports, die lokal anders liegen. */
@@ -74,8 +73,7 @@
 
   /** Die Vorschau holen; beim ersten Mal übernimmt sie auch, was schon eingerichtet ist. */
   function load(delay: number, first = false) {
-    cancelPreview();
-    cancelPreview = latest(
+    previewRequest.run(
       () => api.localPreview(target, moved),
       (p) => {
         preview = p;
@@ -86,23 +84,21 @@
         project = p.setup?.project || p.projects.find((dir) => simple(dir.split('/').pop() ?? '') === simple(target.name)) || '';
         if (project) checkProject();
       },
-      (e) => (problem = errorText(e)),
-      delay,
+      { fail: (e) => (problem = errorText(e)), delay },
     );
   }
 
-  /** Wartet beim Tippen kurz, damit nicht jeder Buchstabe eine Anfrage wird. */
   function checkProject() {
-    cancelProject();
+    projectRequest.cancel();
     found = null;
     projectProblem = null;
     const path = project.trim();
     if (!path) return;
-    cancelProject = latest(
+    // Beim Tippen kurz warten, damit nicht jeder Buchstabe eine Anfrage wird.
+    projectRequest.run(
       () => api.localProject(path, target.name),
       (f) => (found = f),
-      (e) => (projectProblem = errorText(e)),
-      350,
+      { fail: (e) => (projectProblem = errorText(e)), delay: 350 },
     );
   }
 
@@ -143,14 +139,14 @@
       await api.localRemove(id);
       await loadLocalRuns();
     }, `Lokaler Start von ${target.name} entfernt`);
-    if (removed) close();
+    if (removed) onclose();
   }
 
   onMount(() => {
     load(0, true);
     return () => {
-      cancelPreview();
-      cancelProject();
+      previewRequest.cancel();
+      projectRequest.cancel();
     };
   });
 </script>
@@ -163,11 +159,11 @@
   </div>
 {/snippet}
 
-<Modal onclose={close}>
-  <div class="localwin" role="dialog" aria-label="{target.name} lokal starten">
+<Modal {onclose}>
+  <div class="localwin" role="dialog" aria-label="{target.name} lokal starten" tabindex="-1">
     <header class="row">
       <h2 class="grow ell">{target.name} lokal starten</h2>
-      <button class="icon" aria-label="Schließen" onclick={close}><Icon name="x" /></button>
+      <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
     </header>
 
     {#if problem}
@@ -210,7 +206,7 @@
       </div>
       <div class="row lgfoot">
         <span class="grow"></span>
-        <button class="btn sm pri" onclick={close}>Fertig</button>
+        <button class="btn sm pri" onclick={onclose}>Fertig</button>
       </div>
     {:else}
       {#if otherUser}

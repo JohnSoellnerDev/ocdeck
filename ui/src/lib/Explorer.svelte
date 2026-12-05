@@ -133,11 +133,12 @@
     if (ui.namespace) void load(ui.context, ui.namespace);
   }
 
-  // Cluster gewechselt: Namespaces neu laden. Ein Namespace aus der Schnellsuche bleibt gewählt.
+  // Beim Öffnen und nach jedem Clusterwechsel die Namespaces laden; ein schon gewählter, etwa aus der
+  // Schnellsuche, bleibt, wenn es ihn gibt.
   $effect(() => {
     const context = ui.context;
     namespaces = [];
-    if (context) untrack(() => void loadNamespaces(context));
+    if (context) void loadNamespaces(context);
   });
 
   // Namespace gewählt: Inhalt laden und regelmäßig auffrischen.

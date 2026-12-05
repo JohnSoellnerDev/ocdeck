@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Der abgedunkelte Hintergrund unter einem Dialog. Das Fenster mit `role="dialog"` gibt der Aufrufer
-  // selbst als Inhalt, damit dessen eigene Stile darauf greifen.
+  // Der abgedunkelte Hintergrund unter einem Dialog. Das Fenster mit `role="dialog"` und `tabindex="-1"`
+  // gibt der Aufrufer selbst als Inhalt, damit dessen eigene Stile darauf greifen.
   import type { Snippet } from 'svelte';
 
   type Props = {
@@ -17,8 +17,9 @@
   $effect(() => {
     const own = backdrop;
     if (!own) return;
-    // Tab soll im Dialog weitergehen, nicht auf der Seite dahinter.
-    if (!own.contains(document.activeElement)) own.focus();
+    // Der Fokus kommt ins Fenster: Screenreader sagen es an, und Tab beginnt darin.
+    const box = own.querySelector<HTMLElement>('[role="dialog"]');
+    if (box && !box.contains(document.activeElement)) box.focus();
     return () => {
       // Zurück zu dem, was den Dialog geöffnet hat, außer der Fokus ist inzwischen woanders hingegangen.
       const now = document.activeElement;
@@ -31,12 +32,13 @@
 <svelte:window onkeydown={(e) => e.key === 'Escape' && onclose?.()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" tabindex="-1" bind:this={backdrop} onclick={(e) => e.target === e.currentTarget && onclose?.()}>
+<div class="backdrop" bind:this={backdrop} onclick={(e) => e.target === e.currentTarget && onclose?.()}>
   {@render children()}
 </div>
 
 <style>
-  .backdrop:focus {
+  /* Den Rahmen braucht nur, was man mit Tab erreicht; das Fenster selbst bekommt den Fokus nur beim Öffnen. */
+  .backdrop > :global([role='dialog']:focus) {
     outline: none;
   }
 </style>

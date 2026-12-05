@@ -1,13 +1,19 @@
+type Options = {
+  /** Ohne `fail` darf die Anfrage nicht scheitern. */
+  fail?: (e: unknown) => void;
+  /** So lange warten, bevor gefragt wird, etwa damit nicht jeder Tastendruck eine Anfrage wird. */
+  delay?: number;
+};
+
 /**
  * Holt etwas, wovon nur die neueste Antwort zählt. Die Rückgabe sagt den Abruf ab: Eine Antwort, die
- * danach noch kommt, fällt weg, und ein verzögerter Abruf (`delay`, etwa gegen eine Abfrage je
- * Tastendruck) beginnt gar nicht erst. Aus einem `$effect` zurückgegeben, geschieht das, sobald sich
- * etwas ändert, das der Effekt liest. Ohne `fail` darf `fetch` nicht scheitern.
+ * danach noch kommt, fällt weg, und ein verzögerter Abruf beginnt gar nicht erst. Aus einem `$effect`
+ * zurückgegeben, geschieht das, sobald sich etwas ändert, das der Effekt liest.
  */
-export function latest<T>(fetch: () => Promise<T>, apply: (value: T) => void, fail?: (e: unknown) => void, delay = 0): () => void {
+export function latest<T>(request: () => Promise<T>, apply: (value: T) => void, { fail, delay = 0 }: Options = {}): () => void {
   let current = true;
   const start = () => {
-    void fetch().then(
+    void request().then(
       (value) => current && apply(value),
       fail && ((e: unknown) => current && fail(e)),
     );
@@ -19,4 +25,18 @@ export function latest<T>(fetch: () => Promise<T>, apply: (value: T) => void, fa
     current = false;
     clearTimeout(timer);
   };
+}
+
+/** Wie `latest`, für Abrufe außerhalb eines Effekts: Jeder neue sagt den vorigen ab. */
+export class Newest {
+  #cancel = () => {};
+
+  run<T>(request: () => Promise<T>, apply: (value: T) => void, options?: Options) {
+    this.#cancel();
+    this.#cancel = latest(request, apply, options);
+  }
+
+  cancel() {
+    this.#cancel();
+  }
 }

@@ -17,6 +17,7 @@
   import {
     activeCount,
     checkLogin,
+    closeDialog,
     isProtected,
     login as signIn,
     profileRunning,
@@ -168,18 +169,19 @@
 
   {#if ui.dialog}
     {@const d = ui.dialog}
+    {@const close = () => closeDialog(d)}
     {#if d.kind === 'palette'}
-      <Palette />
+      <Palette onclose={close} />
     {:else if d.kind === 'import'}
-      <ImportProfile />
+      <ImportProfile onclose={close} />
     {:else if d.kind === 'shell'}
-      <Terminal session={d.pod} />
+      <Terminal session={d.session} onclose={close} />
     {:else if d.kind === 'files'}
-      <Files session={d.pod} />
+      <Files session={d.session} onclose={close} />
     {:else if d.kind === 'loggers'}
-      <Loggers target={d.target} />
+      <Loggers target={d.target} onclose={close} />
     {:else if d.kind === 'local'}
-      <LocalDialog target={d.target} />
+      <LocalDialog target={d.target} onclose={close} />
     {/if}
   {/if}
 {/if}

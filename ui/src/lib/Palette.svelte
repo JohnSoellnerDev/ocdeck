@@ -7,6 +7,8 @@
   import Modal from './Modal.svelte';
   import { openNamespace, profileRunning, selectContext, selectProfile, toggleProfile, ui } from './state.svelte';
 
+  let { onclose }: { onclose: () => void } = $props();
+
   type Item = { key: string; label: string; hint: string; run: () => void };
 
   let query = $state('');
@@ -47,11 +49,9 @@
     return needle ? all.filter((i) => `${i.label} ${i.hint}`.toLowerCase().includes(needle)) : all;
   });
 
-  const close = () => (ui.dialog = null);
-
   function choose(item: Item | undefined) {
     if (!item) return;
-    close();
+    onclose();
     item.run();
   }
 
@@ -66,8 +66,8 @@
   }
 </script>
 
-<Modal onclose={close}>
-  <div class="palette" role="dialog" aria-label="Schnellsuche">
+<Modal {onclose}>
+  <div class="palette" role="dialog" aria-label="Schnellsuche" tabindex="-1">
     <input
       bind:this={input}
       bind:value={query}

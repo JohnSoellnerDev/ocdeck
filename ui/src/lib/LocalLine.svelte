@@ -3,6 +3,7 @@
   // gerade an die App auf dem Rechner gehen. Zeigt auch, wenn ein anderer den Dienst umgeleitet hat.
   import { api, workloadRef } from './api';
   import { Busy } from './feedback.svelte';
+  import type { Tone } from './format';
   import Info from './Info.svelte';
   import { forwardState, isProtected, loadLocalRuns, localRun, localSetupId, ui } from './state.svelte';
   import type { WorkloadInfo } from './types';
@@ -22,7 +23,7 @@
   const clock = (ms: number) => new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
   /** `label`: der Zustand in wenigen Worten, `detail`: Ports oder Zeit, `hint`: die Erklärung hinter ⓘ. */
-  type Line = { tone: 'ok' | 'warn' | 'err'; label: string; detail: string | null; hint: string | null };
+  type Line = { tone: Exclude<Tone, 'off'>; label: string; detail: string | null; hint: string | null };
 
   const linksUp = $derived(run ? run.links.filter((l) => forwardState('local', l.forward_id)?.state === 'active').length : 0);
 
