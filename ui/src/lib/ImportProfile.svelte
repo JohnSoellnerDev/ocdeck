@@ -2,6 +2,7 @@
   // Nimmt ein geteiltes Profil an: die Zeile aus dem Chat oder die Profildatei.
   // Danach öffnet sich der Editor; gespeichert wird erst, wenn der Empfänger das Profil gesehen hat.
   import { onMount } from 'svelte';
+  import { dropzone } from './dropzone';
   import { parseShared } from './share';
   import { importShared, ui } from './state.svelte';
 
@@ -45,22 +46,7 @@
     role="dialog"
     aria-label="Profil importieren"
     tabindex="-1"
-    ondragover={(e) => {
-      e.preventDefault();
-      dragging = true;
-    }}
-    ondragleave={(e) => {
-      // Auch der Wechsel auf ein Element im Fenster meldet sich hier; weg ist die Datei erst
-      // außerhalb. Gemessen an der Position, denn wohin es geht, nennt nicht jeder Browser.
-      const box = e.currentTarget.getBoundingClientRect();
-      const inside = e.clientX > box.left && e.clientX < box.right && e.clientY > box.top && e.clientY < box.bottom;
-      if (!inside) dragging = false;
-    }}
-    ondrop={(e) => {
-      e.preventDefault();
-      dragging = false;
-      void fromFile(e.dataTransfer?.files[0]);
-    }}
+    {@attach dropzone({ over: (on) => (dragging = on), drop: (data) => void fromFile(data.files[0]) })}
   >
     <form
       onsubmit={(e) => {
