@@ -378,7 +378,7 @@ async fn start_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRe
     if takeover::before(&workload).is_some() {
         return Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
     }
-    let container = cluster::app_container(&workload).ok_or_else(|| Error::invalid("Der Workload hat keinen Container."))?;
+    let container = cluster::app_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
     let current = debug::tool_options(container);
     if current == debug::ToolOptions::Unset {
         let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await.unwrap_or_default();
@@ -674,7 +674,7 @@ async fn loggers(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResu
         return match (exposed, wanted) {
             (true, 0) => failed("Der Dienst hat keine Pods.".into()),
             (true, _) => Ok(Json(json!({"state": "starting", "exposed": true}))),
-            _ => Err(Error::invalid("Gerade ist kein Pod bereit.")),
+            _ => Err(Error::new(ErrorKind::NoPod, "Gerade ist kein Pod bereit.")),
         };
     };
     match actuator::find(&app.oc, context, namespace, pod).await {
@@ -702,13 +702,13 @@ async fn expose_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> Ap
         return Ok(Json(json!({"ok": true})));
     }
     let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await?;
-    let pod = pods.first().ok_or_else(|| Error::invalid("Gerade ist kein Pod bereit."))?;
+    let pod = pods.first().ok_or_else(|| Error::new(ErrorKind::NoPod, "Gerade ist kein Pod bereit."))?;
     let (port, exposed) = match actuator::find(&app.oc, context, namespace, pod).await? {
         actuator::Actuator::Hidden { port, exposed } => (port, exposed),
         // Schon freigegeben; nichts zu tun.
         actuator::Actuator::Loggers(..) => return Ok(Json(json!({"ok": true}))),
     };
-    let container = actuator::container_for(&workload, port).ok_or_else(|| Error::invalid("Der Workload hat keinen Container."))?;
+    let container = actuator::container_for(&workload, port).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
     let before = actuator::exposure_var(container)?;
     let name = cluster::text(container, "/name").unwrap_or_default();
     actuator::expose(&app.oc, context, namespace, &target, &name, &exposed, before.as_deref()).await?;
@@ -738,7 +738,7 @@ async fn set_logger(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
     app.settings.ensure_writable(context)?;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
     let pods = logger_pods(&app, context, namespace, &workload).await?;
-    let first = pods.first().ok_or_else(|| Error::invalid("Gerade ist kein Pod bereit."))?;
+    let first = pods.first().ok_or_else(|| Error::new(ErrorKind::NoPod, "Gerade ist kein Pod bereit."))?;
     let key = cluster::workload_key(context, namespace, &target);
     let known = app.actuators.lock().unwrap().get(&key).cloned();
     let endpoint = match known {

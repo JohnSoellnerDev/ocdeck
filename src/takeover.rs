@@ -201,7 +201,7 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
         }
         return Ok((None, b));
     }
-    let container = cluster::app_container(workload).ok_or_else(|| Error::invalid("Der Workload hat keinen Container."))?;
+    let container = cluster::app_container(workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
     let name = text(container, "/name").unwrap_or_default();
     let replicas = workload.pointer("/spec/replicas").and_then(Value::as_u64).or(Some(1));
     let ports = app_ports(container);

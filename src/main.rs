@@ -9,9 +9,8 @@ use std::{
 use clap::{Parser, Subcommand};
 use ocdeck::{
     runtime::{self, Runtime},
-    Error, ErrorKind,
+    Error,
 };
-use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Parser)]
@@ -188,12 +187,10 @@ async fn ensure_running(cli: &Cli, dir: &Path) -> Result<Runtime, Error> {
 async fn call(rt: &Runtime, method: &str, path: &str) -> Result<Value, Error> {
     let (status, body) = runtime::request(rt, method, path).await?;
     if status == 200 {
-        return Ok(body);
+        Ok(body)
+    } else {
+        Err(Error::other(body.pointer("/error/message").and_then(Value::as_str).unwrap_or("Unerwartete Antwort von ocdeck")))
     }
-    let error = &body["error"];
-    // Ein ocdeck anderer Version kennt vielleicht Arten, die dieses nicht kennt; die Meldung zählt.
-    let kind = ErrorKind::deserialize(&error["kind"]).unwrap_or(ErrorKind::Other);
-    Err(Error::new(kind, error["message"].as_str().unwrap_or("Unerwartete Antwort von ocdeck")))
 }
 
 /// Sucht ein Profil nach Kennung oder Name (Groß- und Kleinschreibung egal).
