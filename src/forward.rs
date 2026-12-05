@@ -13,7 +13,7 @@ use std::{
     net::TcpListener,
     process::Stdio,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -28,7 +28,7 @@ use tokio::{
 use crate::{
     cluster::{self, PortRef},
     events::Event,
-    oc::{classify, now_ms, tidy_line, tidy_stderr, Oc, OcError, OcErrorKind},
+    oc::{classify, now_ms, tidy_line, tidy_stderr, with_stdin, LogEntry, Oc, OcError, OcErrorKind},
     profiles::{valid_host, Forward, Profile},
     relay::{self, Tool},
 };
@@ -400,27 +400,22 @@ async fn watch_pod(shared: Shared, context: String, namespace: String, pod: Stri
     let args = Oc::full_args(Some(&context), &["get", "pod", &pod, &ns, "--watch", "--output-watch-events", "-o", template]);
     let mut silent_runs = 0;
     loop {
-        let log_id = shared.oc.log_start(&args);
-        let started = Instant::now();
-        let mut cmd = shared.oc.command(&args);
-        cmd.stderr(Stdio::null());
-        let Ok(mut child) = cmd.spawn() else {
-            shared.oc.log_finish(log_id, None, started.elapsed(), Some("ließ sich nicht starten".into()));
-            return;
+        let quiet = |cmd: &mut Command| {
+            cmd.stderr(Stdio::null());
         };
+        let Ok((mut child, mut entry)) = shared.oc.start(&args, quiet) else { return };
         let mut lines = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
         let mut saw_output = false;
         while let Ok(Some(line)) = lines.next_line().await {
             saw_output = true;
             if pod_is_gone(&line, drain) {
                 let _ = child.kill().await;
-                shared.oc.log_finish(log_id, None, started.elapsed(), None);
                 gone.notify_one();
                 return;
             }
         }
         let code = child.wait().await.ok().and_then(|s| s.code());
-        shared.oc.log_finish(log_id, code, started.elapsed(), None);
+        entry.finish(code, None);
         // Der Cluster beendet Beobachtungen von Zeit zu Zeit; dann neu aufsetzen.
         // Kommt dagegen gar nichts, fehlt wohl das Recht dazu, und der Forward läuft ohne Beobachter weiter.
         if !saw_output {
@@ -544,15 +539,9 @@ async fn port_forward(run: &mut Run<'_>, target: &str, remote: u16, mut listener
     let ns = format!("--namespace={}", spec.namespace);
     let ports = format!("{}:{remote}", spec.local_port);
     let args = Oc::full_args(Some(&spec.context), &["port-forward", &ns, target, &ports]);
-    let log_id = shared.oc.log_start(&args);
-    let started = Instant::now();
-    let mut child = match shared.oc.command(&args).spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let message = format!("`{}` ließ sich nicht starten: {e}", shared.oc.bin());
-            shared.oc.log_finish(log_id, None, started.elapsed(), Some(message.clone()));
-            return Ended::Hopeless(message);
-        }
+    let (mut child, mut entry) = match shared.oc.start(&args, |_| {}) {
+        Ok(started) => started,
+        Err(e) => return Ended::Hopeless(e.message),
     };
     let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
     let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
@@ -608,17 +597,14 @@ async fn port_forward(run: &mut Run<'_>, target: &str, remote: u16, mut listener
     match why {
         Why::Stopped => {
             let _ = child.kill().await;
-            shared.oc.log_finish(log_id, None, started.elapsed(), None);
             Ended::Stopped
         }
         Why::PodGone => {
             let _ = child.kill().await;
-            shared.oc.log_finish(log_id, None, started.elapsed(), None);
             Ended::PodGone
         }
         Why::ListenerEnded => {
             let _ = child.kill().await;
-            shared.oc.log_finish(log_id, None, started.elapsed(), None);
             Ended::Broken { message: "socat im Pod wurde beendet".to_string(), ran: true }
         }
         Why::Exited(code) => {
@@ -631,7 +617,7 @@ async fn port_forward(run: &mut Run<'_>, target: &str, remote: u16, mut listener
                 }
             }
             let message = run_error.unwrap_or_else(|| "oc port-forward wurde beendet".to_string());
-            shared.oc.log_finish(log_id, code, started.elapsed(), Some(message.clone()));
+            entry.finish(code, Some(message.clone()));
             if is_hopeless(classify(&message)) {
                 Ended::Hopeless(message)
             } else {
@@ -650,18 +636,17 @@ struct PodListener {
     _out: Lines<BufReader<ChildStdout>>,
     err: Lines<BufReader<ChildStderr>>,
     port: u16,
-    log_id: u64,
-    started: Instant,
+    /// Der Eintrag im Befehlsprotokoll; er endet mit dem Lauscher.
+    _entry: LogEntry,
 }
 
 impl PodListener {
     /// Schließt die Eingabe, worauf sich der Lauscher im Pod selbst beendet, und räumt `oc exec` ab.
-    async fn stop(mut self, oc: &Oc) {
+    async fn stop(mut self) {
         drop(self.stdin.take());
         if tokio::time::timeout(Duration::from_millis(1500), self.child.wait()).await.is_err() {
             let _ = self.child.kill().await;
         }
-        oc.log_finish(self.log_id, None, self.started.elapsed(), None);
     }
 }
 
@@ -727,7 +712,7 @@ async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
                 Err(message) => return Ended::Broken { message, ran: false },
             };
             let ended = port_forward(run, &pod_ref, listener.port, Some(&mut listener)).await;
-            listener.stop(&shared.oc).await;
+            listener.stop().await;
             ended
         }
         tool => stream(run, pod, &pod_ref, tool, host).await,
@@ -741,18 +726,7 @@ async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str)
         let port = relay::random_port();
         let script = relay::listener_script(port, host, spec.remote_port);
         let args = Oc::full_args(Some(&spec.context), &["exec", "-i", &ns, pod_ref, "--", "sh", "-c", &script]);
-        let log_id = shared.oc.log_start(&args);
-        let started = Instant::now();
-        let mut cmd = shared.oc.command(&args);
-        cmd.stdin(Stdio::piped());
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let message = format!("`{}` ließ sich nicht starten: {e}", shared.oc.bin());
-                shared.oc.log_finish(log_id, None, started.elapsed(), Some(message.clone()));
-                return Err(message);
-            }
-        };
+        let (mut child, mut entry) = shared.oc.start(&args, with_stdin).map_err(|e| e.message)?;
         let stdin = child.stdin.take();
         let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
         let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
@@ -767,7 +741,7 @@ async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str)
         .await
         .unwrap_or(false);
         if ready {
-            return Ok(PodListener { child, stdin, _out: out, err, port, log_id, started });
+            return Ok(PodListener { child, stdin, _out: out, err, port, _entry: entry });
         }
         // Nicht gestartet: Der Grund steht in der Fehlerausgabe.
         drop(stdin);
@@ -782,7 +756,7 @@ async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str)
             c => c,
         };
         let message = format!("socat ließ sich im Pod nicht starten: {cause}");
-        shared.oc.log_finish(log_id, None, started.elapsed(), Some(message.clone()));
+        entry.finish(None, Some(message.clone()));
         if !text.contains("Address already in use") {
             return Err(message);
         }

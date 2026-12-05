@@ -109,14 +109,9 @@ pub fn follow(oc: Arc<Oc>, context: String, namespace: String, pods: Vec<String>
 /// Ein `oc logs --follow`, bis es endet oder niemand mehr zuhört. Liefert den Fehler und ob
 /// Zeilen kamen.
 async fn follow_once(oc: &Oc, args: &[String], pod: &str, tx: &mpsc::Sender<LogMessage>) -> (Option<String>, bool) {
-    let log_id = oc.log_start(args);
-    let started = Instant::now();
-    let mut child = match oc.command(args).spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            oc.log_finish(log_id, None, started.elapsed(), Some(e.to_string()));
-            return (Some(e.to_string()), false);
-        }
+    let (mut child, mut entry) = match oc.start(args, |_| {}) {
+        Ok(started) => started,
+        Err(e) => return (Some(e.message), false),
     };
     let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
     let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
@@ -150,7 +145,7 @@ async fn follow_once(oc: &Oc, args: &[String], pod: &str, tx: &mpsc::Sender<LogM
             _ => err_open = false,
         }
     }
-    oc.log_finish(log_id, None, started.elapsed(), error.clone());
+    entry.finish(None, error.clone());
     (error, got_lines)
 }
 

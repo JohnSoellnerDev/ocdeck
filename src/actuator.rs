@@ -13,7 +13,7 @@
 
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use futures_util::future::join_all;
@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     cluster::{list, text},
-    oc::{classify, tidy_stderr, Oc, OcError, OcErrorKind},
+    oc::{classify, tidy_stderr, LogEntry, Oc, OcError, OcErrorKind},
 };
 
 /// Spring Boot liest daraus, welche Endpunkte über HTTP erreichbar sind.
@@ -280,8 +280,8 @@ pub fn candidates(pod: &Value) -> Vec<Endpoint> {
 struct Tunnel {
     child: Child,
     local: u16,
-    log_id: u64,
-    started: Instant,
+    /// Der Eintrag im Befehlsprotokoll; er endet mit dem Tunnel.
+    _entry: LogEntry,
 }
 
 /// Liest die lokale Seite aus "Forwarding from 127.0.0.1:41234 -> 8080".
@@ -293,16 +293,7 @@ fn forwarded_port(line: &str) -> Option<u16> {
 async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote: u16) -> Result<Tunnel, OcError> {
     let (ns, target, ports) = (format!("--namespace={namespace}"), format!("pod/{pod}"), format!(":{remote}"));
     let args = Oc::full_args(Some(context), &["port-forward", &ns, "--address=127.0.0.1", &target, &ports]);
-    let log_id = oc.log_start(&args);
-    let started = Instant::now();
-    let mut child = match oc.command(&args).spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let message = format!("`{}` ließ sich nicht starten: {e}", oc.bin());
-            oc.log_finish(log_id, None, started.elapsed(), Some(message.clone()));
-            return Err(OcError { kind: OcErrorKind::NotInstalled, message });
-        }
-    };
+    let (mut child, mut entry) = oc.start(&args, |_| {})?;
     // Beide Ausgaben müssen gelesen werden, solange oc läuft: Schreibt es in eine geschlossene Leitung, endet es.
     let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
     let errors = Arc::new(Mutex::new(String::new()));
@@ -328,7 +319,7 @@ async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote:
     .await;
     if let Ok(Some(local)) = ready {
         tokio::spawn(async move { while let Ok(Some(_)) = out.next_line().await {} });
-        return Ok(Tunnel { child, local, log_id, started });
+        return Ok(Tunnel { child, local, _entry: entry });
     }
     let _ = child.kill().await;
     // Nach dem Ende von oc liest die Aufgabe noch den Rest der Fehlerausgabe.
@@ -339,14 +330,13 @@ async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote:
         _ if ready.is_err() => OcError { kind: OcErrorKind::Unreachable, message: "Der Forward kam nicht zustande.".into() },
         _ => OcError::other("Der Forward endete sofort."),
     };
-    oc.log_finish(log_id, None, started.elapsed(), Some(error.message.clone()));
+    entry.finish(None, Some(error.message.clone()));
     Err(error)
 }
 
 impl Tunnel {
-    async fn close(mut self, oc: &Oc) {
+    async fn close(mut self) {
         let _ = self.child.kill().await;
-        oc.log_finish(self.log_id, None, self.started.elapsed(), None);
     }
 }
 
@@ -448,7 +438,7 @@ async fn probe(oc: &Oc, context: &str, namespace: &str, pod: &str, port: u16, ba
             _ => {}
         }
     }
-    tunnel.close(oc).await;
+    tunnel.close().await;
     outcome
 }
 
@@ -508,7 +498,7 @@ pub async fn set_level(
     let tunnel = open_tunnel(oc, context, namespace, pod, endpoint.port).await.map_err(|e| e.message)?;
     let body = json!({ "configuredLevel": level }).to_string();
     let result = http(tunnel.local, "POST", &format!("{}/loggers/{logger}", endpoint.base), Some(&body)).await;
-    tunnel.close(oc).await;
+    tunnel.close().await;
     match result? {
         (200 | 204, _) => Ok(()),
         (status, _) => Err(format!("Der Actuator antwortete mit {status}.")),
