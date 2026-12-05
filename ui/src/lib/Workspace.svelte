@@ -200,10 +200,10 @@
     margin: 0 -6px;
     padding: 3px 6px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--r-sm);
     background: none;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .addr:hover {
     background: var(--hover);
@@ -216,7 +216,7 @@
     opacity: 1;
   }
   .state {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     text-align: right;
   }
   .props {

@@ -118,11 +118,11 @@
     max-width: min(340px, calc(100vw - 16px));
     padding: 10px 12px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--r-lg);
     background: var(--bg);
     box-shadow: var(--shadow);
     color: var(--fg);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 400;
     line-height: 1.5;
     text-align: left;
@@ -132,7 +132,7 @@
   }
   /* Der Inhalt kommt vom Aufrufer und trägt dessen Klasse. */
   .infotip :global(code) {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     overflow-wrap: anywhere;
   }
 </style>

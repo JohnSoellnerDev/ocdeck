@@ -184,20 +184,20 @@
   }
   .fcols {
     padding: 8px 8px 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--fg2);
   }
   .frow {
     min-height: 32px;
     padding: 0 4px 0 8px;
-    border-radius: 7px;
-    font-size: 12.5px;
+    border-radius: var(--r-md);
+    font-size: var(--fs-md);
   }
   .frow:hover {
     background: var(--hover);
   }
   .frow code {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
   .fname {
     display: flex;

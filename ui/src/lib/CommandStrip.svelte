@@ -68,7 +68,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
   .strip :global(svg) {
     color: var(--fg3);
@@ -90,16 +90,16 @@
     width: 100%;
     padding: 4px 8px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--r-sm);
     background: none;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     text-align: left;
   }
   .hrow:hover {
     background: var(--hover);
   }
   .hrow code {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     overflow-wrap: anywhere;
   }
 </style>

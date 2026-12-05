@@ -244,7 +244,7 @@
     border: 0;
     outline: 0;
     background: none;
-    font-size: 20px;
+    font-size: var(--fs-2xl);
     font-weight: 650;
     letter-spacing: -0.015em;
   }
@@ -266,7 +266,7 @@
   }
   .field > span,
   .cols {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--fg2);
   }
   .cols,
@@ -302,7 +302,7 @@
     padding-left: 10px;
   }
   .via span {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--fg3);
   }
   .adds {

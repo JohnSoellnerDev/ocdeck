@@ -164,7 +164,7 @@
     gap: 6px;
     padding: 6px 16px;
     border-bottom: 1px solid var(--line);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--fg2);
   }
   .fedit {
@@ -179,7 +179,7 @@
     background: var(--code);
     color: var(--fg);
     font-family: var(--mono);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     line-height: 1.55;
     tab-size: 4;
     white-space: pre;

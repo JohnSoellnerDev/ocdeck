@@ -160,7 +160,7 @@
 {/snippet}
 
 <Modal {onclose}>
-  <div class="localwin" role="dialog" aria-label="{target.name} lokal starten" tabindex="-1">
+  <div class="win localwin" role="dialog" aria-label="{target.name} lokal starten" tabindex="-1">
     <header class="row">
       <h2 class="grow ell">{target.name} lokal starten</h2>
       <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
@@ -205,7 +205,7 @@
         {@render envFile(result.env_file)}
       </div>
       <div class="row lgfoot">
-        <span class="grow"></span>
+        <span class="sp"></span>
         <button class="btn sm pri" onclick={onclose}>Fertig</button>
       </div>
     {:else}
@@ -274,7 +274,7 @@
             bind:filter={varFilter}
           />
         {:else if tab === 'links'}
-          <div class="lspanel lslinks" data-local-links>
+          <div class="box lslinks" data-local-links>
             {#each preview.links as l (`${l.namespace}/${l.pod ?? ''}/${l.service}:${l.port}`)}
               {@const kept = keptNames(l)}
               {@const users = usedBy(l)}
@@ -292,7 +292,7 @@
             {/each}
           </div>
         {:else if tab === 'files'}
-          <div class="lspanel" data-local-files>
+          <div class="box" data-local-files>
             {#each preview.files as f (f.pod_path)}
               {@const fileNotes = preview.notes.filter((n) => n.about === f.pod_path)}
               <div class="lsfile">
@@ -305,7 +305,7 @@
             <div class="lsfoot faint">Kopien unter <code title={preview.files_dir}>{preview.files_dir_short}</code></div>
           </div>
         {:else if tab === 'notes'}
-          <div class="lspanel" data-local-notes>
+          <div class="box" data-local-notes>
             {#each looseNotes as n (`${n.about} ${n.text}`)}
               <div class="lsfile"><Icon name="warn" size={13} /><code>{n.about}</code><span>{n.text}</span></div>
             {/each}
@@ -361,7 +361,7 @@
               <label class="lsport">
                 <code class="faint">localhost:</code>
                 <input
-                  class="in"
+                  class="in sm"
                   type="number"
                   min="1"
                   max="65535"
@@ -377,14 +377,17 @@
 
       <section class="lssec">
         <div class="lsintercept">
-          <input
+          <!-- Den Namen gibt das <label for> daneben; das erkennt die Prüfung bei Buttons nicht. -->
+          <!-- svelte-ignore a11y_consider_explicit_label -->
+          <button
             id="local-intercept"
-            class="lsswitch"
-            type="checkbox"
-            bind:checked={intercept}
+            class="switch"
+            role="switch"
+            aria-checked={intercept}
             disabled={!canIntercept}
-            data-intercept
-          />
+            onclick={() => (intercept = !intercept)}
+            data-intercept><span></span></button
+          >
           <div class="grow">
             <div class="row lstitle">
               <label for="local-intercept"><b>{appPorts.length === 0 ? 'Pods stoppen, solange meine App läuft' : 'Anfragen aus dem Cluster zu mir umleiten'}</b></label>
@@ -419,7 +422,7 @@
         {#if preview.setup}
           <button class="btn sm" disabled={busy.on} onclick={remove}>Einrichtung entfernen</button>
         {/if}
-        <span class="grow"></span>
+        <span class="sp"></span>
         <button
           class="btn sm"
           disabled={busy.on || !!otherUser}
@@ -441,9 +444,6 @@
     max-height: 82vh;
     padding: 18px 20px;
     overflow: auto;
-    border-radius: 12px;
-    background: var(--bg);
-    box-shadow: var(--shadow);
   }
   .localwin > header {
     position: sticky;
@@ -453,13 +453,9 @@
     padding: 18px 20px 8px;
     background: var(--bg);
   }
-  .localwin h2 {
-    margin: 0;
-    font-size: 15px;
-  }
   .localwin h3 {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--fg2);
   }
@@ -489,9 +485,9 @@
     height: 28px;
     padding: 0 10px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--r-lg);
     background: none;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .lstab :global(svg) {
     color: var(--fg3);
@@ -516,18 +512,12 @@
   .lstab.warn.on {
     border-color: var(--warn);
   }
-  .lspanel {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-  }
   .lsfnote {
     display: inline-flex;
     align-items: flex-start;
     gap: 5px;
     color: var(--fg2);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
   .lsfnote :global(svg) {
     flex: none;
@@ -548,7 +538,7 @@
   .lssvc,
   .lslocal {
     padding: 2px 7px;
-    border-radius: 6px;
+    border-radius: var(--r-sm);
     white-space: nowrap;
   }
   .lssvc {
@@ -593,14 +583,14 @@
   }
   .lsfoot {
     padding: 7px 12px;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     overflow-wrap: anywhere;
   }
   .lsfound {
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .lsok {
     display: inline-flex;
@@ -619,9 +609,8 @@
   }
   .lsport .in {
     width: 88px;
-    height: 28px;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .lsintercept {
     display: flex;
@@ -635,41 +624,11 @@
     gap: 4px;
   }
   .lshint {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
-  .lsswitch {
-    appearance: none;
-    position: relative;
-    width: 30px;
-    height: 18px;
-    margin: 1px 0 0;
-    flex: none;
-    border-radius: 99px;
-    background: var(--fg3);
-    cursor: pointer;
-    transition: background 0.15s;
-  }
-  .lsswitch::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-    transition: transform 0.15s;
-  }
-  .lsswitch:checked {
-    background: var(--ok);
-  }
-  .lsswitch:checked::after {
-    transform: translateX(12px);
-  }
-  .lsswitch:disabled {
-    cursor: not-allowed;
-    opacity: 0.45;
+  /* Auf einer Linie mit der ersten Textzeile daneben. */
+  .lsintercept .switch {
+    margin-top: 1px;
   }
   .lsdone {
     display: flex;
@@ -680,7 +639,7 @@
     display: flex;
     align-items: center;
     gap: 7px;
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
   .lssteps {
     display: flex;
@@ -703,7 +662,7 @@
     flex: none;
     border-radius: 50%;
     background: var(--active);
-    font-size: 11px;
+    font-size: var(--fs-2xs);
     font-weight: 700;
     transform: translateY(-1px);
   }
@@ -712,11 +671,11 @@
     align-items: center;
     gap: 8px;
     padding: 5px 6px 5px 10px;
-    border-radius: 7px;
+    border-radius: var(--r-md);
     background: var(--code);
   }
   .lsenv .faint {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   @media (max-width: 560px) {

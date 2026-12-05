@@ -299,11 +299,14 @@
     border-right: 1px solid var(--line);
     overflow: auto;
   }
+  .nslist .search {
+    margin-bottom: 8px;
+  }
   .nsrow {
     display: flex;
     align-items: center;
     flex: none;
-    border-radius: 7px;
+    border-radius: var(--r-md);
   }
   .nsrow:hover {
     background: var(--hover);
@@ -383,10 +386,10 @@
     height: 26px;
     padding: 0 10px 0 7px;
     border: 1px solid var(--line);
-    border-radius: 7px;
+    border-radius: var(--r-md);
     background: none;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .chip:hover {
     border-color: var(--fg3);

@@ -205,7 +205,7 @@
     align-items: center;
     gap: 9px;
     padding: 0 2px 12px 8px;
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 650;
     letter-spacing: -0.01em;
   }
@@ -222,7 +222,7 @@
     height: 32px;
     padding: 0 8px 0 10px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--r-lg);
     background: var(--bg);
     color: var(--fg3);
   }
@@ -252,7 +252,7 @@
   .credit {
     margin: 0;
     padding: 10px 8px 0;
-    font-size: 11px;
+    font-size: var(--fs-2xs);
     color: var(--fg3);
   }
   .main > .banner {
@@ -268,12 +268,12 @@
     border-radius: 99px;
     background: var(--fg);
     color: var(--bg);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     box-shadow: var(--shadow);
     transform: translateX(-50%);
   }
   .toast.err {
-    border-radius: 10px;
+    border-radius: var(--r-2xl);
     background: var(--err);
     color: #fff;
   }
