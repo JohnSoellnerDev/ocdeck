@@ -24,8 +24,6 @@ pub struct Project {
     pub main_class: String,
     /// Modul in IntelliJ (bei Maven die artifactId).
     pub module: String,
-    /// Weitere Kandidaten als (Klasse, Modul).
-    pub candidates: Vec<(String, String)>,
 }
 
 /// Ordner, die beim Suchen nach der Hauptklasse nicht interessieren.
@@ -71,8 +69,8 @@ pub fn detect(project: &Path, hint: &str) -> Result<Project, String> {
         };
         (score, class.clone())
     });
-    let (main_class, module) = candidates[0].clone();
-    Ok(Project { main_class, module, candidates: candidates.into_iter().skip(1).collect() })
+    let (main_class, module) = candidates.swap_remove(0);
+    Ok(Project { main_class, module })
 }
 
 /// Kleinbuchstaben und Ziffern, damit `orders-api`, `OrdersApi` und `orders_api` gleich aussehen.
@@ -399,9 +397,10 @@ mod tests {
         let found = detect(&root, "orders-api").unwrap();
         assert_eq!(found.main_class, "com.example.orders.OrdersApplication");
         assert_eq!(found.module, "orders-api");
-        assert_eq!(found.candidates, vec![("com.example.billing.BillingKt".to_string(), "billing".to_string())]);
         // Ohne passenden Namen: alphabetisch.
         assert_eq!(detect(&root, "gibt-es-nicht").unwrap().main_class, "com.example.billing.BillingKt");
+        // Gibt es Klassen mit Spring, zählt eine mit bloßem `main` nicht.
+        assert_eq!(detect(&root, "tool").unwrap().main_class, "com.example.billing.BillingKt");
         fs::remove_dir_all(root).unwrap();
     }
 

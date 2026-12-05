@@ -133,7 +133,7 @@ export type LocalPreview = {
   files_dir_short: string;
 };
 
-export type LocalProject = { main_class: string; module: string; candidates: [string, string][] };
+export type LocalProject = { main_class: string; module: string };
 
 export type LocalSetupResult = { id: string; setup: LocalSetup; written: string[]; env_file: string; run_config: string };
 
