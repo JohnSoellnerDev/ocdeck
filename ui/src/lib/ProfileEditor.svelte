@@ -4,18 +4,11 @@
   // Eine Zeile kann statt auf einen Service auf eine Adresse außerhalb zeigen; sie nennt dann den Pod, über den es läuft.
   import { onMount } from 'svelte';
   import { api } from './api';
+  import { addDraftForward, rematchDraft, saveDraft, suggestLocalPort, type Draft, type DraftForward } from './draft';
+  import { attempt, errorText } from './feedback.svelte';
   import Icon from './Icon.svelte';
-  import {
-    addDraftForward,
-    attempt,
-    describe,
-    rematchDraft,
-    saveDraft,
-    suggestLocalPort,
-    ui,
-    type Draft,
-    type DraftForward,
-  } from './state.svelte';
+  import { latest } from './latest';
+  import { ui } from './state.svelte';
   import type { NamespaceInfo, ServiceInfo, WorkloadInfo } from './types';
 
   // Der Editor wird nur gezeigt, solange es einen Entwurf gibt. Der leere Ersatz fängt den
@@ -39,12 +32,11 @@
   $effect(() => {
     const context = draft.context;
     if (!context) return;
-    let current = true;
-    api.namespaces(context).then(
-      (r) => current && (namespaces = r.namespaces),
-      () => current && (namespaces = []),
+    return latest(
+      () => api.namespaces(context),
+      (r) => (namespaces = r.namespaces),
+      { fail: () => (namespaces = []) },
     );
-    return () => (current = false);
   });
 
   let firstLoad = true;
@@ -53,26 +45,19 @@
     const namespace = draft.namespace.trim();
     services = [];
     if (!context || !validNamespace(namespace)) return;
-    let current = true;
     // Beim Öffnen sofort laden; danach kurz warten, damit nicht jeder Tastendruck eine Abfrage auslöst.
     const delay = firstLoad ? 0 : 350;
     firstLoad = false;
-    const timer = setTimeout(() => {
-      api.services(context, namespace).then(
-        (r) => {
-          if (!current) return;
-          services = r.services;
-          // Ziele, die schon eingetippt wurden, bevor die Services da waren, jetzt nachziehen.
-          draft.forwards.forEach(targetChosen);
-        },
-        // Ohne Vorschläge lässt sich das Ziel weiter von Hand eintragen.
-        () => current && (services = []),
-      );
-    }, delay);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
+    return latest(
+      () => api.services(context, namespace),
+      (r) => {
+        services = r.services;
+        // Ziele, die schon eingetippt wurden, bevor die Services da waren, jetzt nachziehen.
+        draft.forwards.forEach(targetChosen);
+      },
+      // Ohne Vorschläge lässt sich das Ziel weiter von Hand eintragen.
+      { fail: () => (services = []), delay },
+    );
   });
 
   // Vorschläge für „über“: erst laden, wenn es eine Zeile mit externer Adresse gibt.
@@ -82,17 +67,11 @@
     const namespace = draft.namespace.trim();
     workloads = [];
     if (!anyExternal || !context || !validNamespace(namespace)) return;
-    let current = true;
-    const timer = setTimeout(() => {
-      api.workloads(context, namespace).then(
-        (r) => current && (workloads = r.workloads),
-        () => current && (workloads = []),
-      );
-    }, 350);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
+    return latest(
+      () => api.workloads(context, namespace),
+      (r) => (workloads = r.workloads),
+      { fail: () => (workloads = []), delay: 350 },
+    );
   });
 
   const otherLocalPorts = (f: DraftForward) => draft.forwards.filter((o) => o !== f).flatMap((o) => (o.local_port ? [o.local_port] : []));
@@ -120,7 +99,7 @@
     try {
       await saveDraft();
     } catch (e) {
-      problem = describe(e).title;
+      problem = errorText(e);
     } finally {
       saving = false;
     }
@@ -256,3 +235,93 @@
     <button type="button" class="addrow" onclick={() => addDraftForward(true)}><Icon name="plus" size={14} />Externe Adresse</button>
   </div>
 </form>
+
+<style>
+  .title {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    font-size: var(--fs-2xl);
+    font-weight: 650;
+    letter-spacing: -0.015em;
+  }
+  .title::placeholder {
+    color: var(--fg3);
+  }
+  .title:hover,
+  .title:focus {
+    box-shadow: 0 1px 0 var(--line);
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-bottom: 28px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+  .field > span,
+  .cols {
+    font-size: var(--fs-sm);
+    color: var(--fg2);
+  }
+  .cols,
+  .fwedit {
+    display: grid;
+    grid-template-columns: minmax(130px, 1.2fr) 78px 78px minmax(150px, 2fr) 26px;
+    gap: 8px;
+    align-items: center;
+  }
+  .cols {
+    padding: 0 1px 6px;
+  }
+  .fwedit {
+    margin-bottom: 8px;
+  }
+  /* Zeile mit externer Adresse: Adresse und darunter der Pod, über den es läuft. */
+  .fwedit.ext {
+    align-items: start;
+  }
+  .fwedit.ext > .icon {
+    margin-top: 3px;
+  }
+  .stack {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .via {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding-left: 10px;
+  }
+  .via span {
+    font-size: var(--fs-sm);
+    color: var(--fg3);
+  }
+  .adds {
+    gap: 18px;
+  }
+  .field.span {
+    grid-column: 1 / -1;
+  }
+  .cmdline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-top: 8px;
+  }
+  .cmdline code {
+    white-space: nowrap;
+  }
+</style>

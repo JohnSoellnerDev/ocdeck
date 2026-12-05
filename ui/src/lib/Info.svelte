@@ -1,7 +1,7 @@
 <script lang="ts">
   // Ein kleines ⓘ mit einer Erklärung, die beim Überfahren, beim Fokus oder per Klick erscheint.
-  // So bleibt die Oberfläche kurz, und wer mehr wissen will, findet es an der Stelle.
   import type { Snippet } from 'svelte';
+  import { dismiss } from './dismiss';
   import Icon from './Icon.svelte';
 
   let { label = 'Mehr dazu', children }: { label?: string; children: Snippet } = $props();
@@ -29,25 +29,18 @@
   $effect(() => {
     if (!open || !tip) return;
     place();
-    const close = (e: Event) => {
-      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return;
-      if (e.type === 'pointerdown' && (button?.contains(e.target as Node) || tip?.contains(e.target as Node))) return;
-      // Escape schließt erst die Erklärung, nicht gleich den Dialog dahinter.
-      if (e.type === 'keydown') e.stopPropagation();
-      pinned = false;
-      hover = false;
-    };
-    window.addEventListener('pointerdown', close, true);
-    window.addEventListener('keydown', close, true);
     window.addEventListener('scroll', place, true);
     window.addEventListener('resize', place);
     return () => {
-      window.removeEventListener('pointerdown', close, true);
-      window.removeEventListener('keydown', close, true);
       window.removeEventListener('scroll', place, true);
       window.removeEventListener('resize', place);
     };
   });
+
+  function close() {
+    pinned = false;
+    hover = false;
+  }
 
   function enter() {
     clearTimeout(timer);
@@ -61,6 +54,7 @@
 
 <button
   bind:this={button}
+  {@attach open && dismiss(close, () => [tip])}
   type="button"
   class="info"
   class:open
@@ -92,3 +86,53 @@
     {@render children()}
   </div>
 {/if}
+
+<style>
+  .info {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    flex: none;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--fg3);
+  }
+  .info:hover,
+  .info.open,
+  .info:focus-visible {
+    color: var(--accent);
+    background: var(--hover);
+  }
+  /* Die Erklärung hängt im DOM bei ihrem ⓘ, etwa im Gruppenkopf der Variablen in Großbuchstaben;
+     deshalb setzt sie Schrift und Umbruch zurück. */
+  .infotip {
+    position: fixed;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: max-content;
+    max-width: min(340px, calc(100vw - 16px));
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--bg);
+    box-shadow: var(--shadow);
+    color: var(--fg);
+    font-size: var(--fs-sm);
+    font-weight: 400;
+    line-height: 1.5;
+    text-align: left;
+    text-transform: none;
+    letter-spacing: 0;
+    white-space: normal;
+  }
+  /* Der Inhalt kommt vom Aufrufer und trägt dessen Klasse. */
+  .infotip :global(code) {
+    font-size: var(--fs-xs);
+    overflow-wrap: anywhere;
+  }
+</style>

@@ -2,16 +2,12 @@
   // Schnellsuche (⌘K): Profile öffnen oder schalten, Namespaces und Cluster anspringen.
   import { onMount } from 'svelte';
   import { api } from './api';
-  import {
-    attempt,
-    newDraft,
-    openNamespace,
-    profileRunning,
-    selectContext,
-    selectProfile,
-    toggleProfile,
-    ui,
-  } from './state.svelte';
+  import { newDraft } from './draft';
+  import { attempt } from './feedback.svelte';
+  import Modal from './Modal.svelte';
+  import { openNamespace, profileRunning, selectContext, selectProfile, toggleProfile, ui } from './state.svelte';
+
+  let { onclose }: { onclose: () => void } = $props();
 
   type Item = { key: string; label: string; hint: string; run: () => void };
 
@@ -42,7 +38,7 @@
       });
     }
     all.push({ key: 'new', label: 'Neues Profil', hint: 'Aktion', run: () => newDraft() });
-    all.push({ key: 'import', label: 'Profil importieren', hint: 'Aktion', run: () => (ui.importing = true) });
+    all.push({ key: 'import', label: 'Profil importieren', hint: 'Aktion', run: () => (ui.dialog = { kind: 'import' }) });
     for (const n of namespaces) all.push({ key: `ns:${n}`, label: n, hint: 'Namespace', run: () => openNamespace(n) });
     for (const c of ui.contexts) {
       if (c.name !== ui.context) {
@@ -55,13 +51,12 @@
 
   function choose(item: Item | undefined) {
     if (!item) return;
-    ui.palette = false;
+    onclose();
     item.run();
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') ui.palette = false;
-    else if (e.key === 'Enter') choose(items[index]);
+    if (e.key === 'Enter') choose(items[index]);
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const step = e.key === 'ArrowDown' ? 1 : -1;
@@ -71,9 +66,8 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={(e) => e.target === e.currentTarget && (ui.palette = false)}>
-  <div class="palette" role="dialog" aria-label="Schnellsuche">
+<Modal {onclose}>
+  <div class="win palette" role="dialog" aria-label="Schnellsuche" tabindex="-1">
     <input
       bind:this={input}
       bind:value={query}
@@ -94,4 +88,48 @@
       {/each}
     </div>
   </div>
-</div>
+</Modal>
+
+<style>
+  .palette {
+    width: min(540px, calc(100vw - 32px));
+    overflow: hidden;
+  }
+  .palette input {
+    width: 100%;
+    height: 48px;
+    padding: 0 18px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    outline: 0;
+    background: none;
+    font-size: var(--fs-xl);
+  }
+  .palette input::placeholder {
+    color: var(--fg3);
+  }
+  .results {
+    max-height: 330px;
+    padding: 6px;
+    overflow: auto;
+  }
+  .result {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 34px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: none;
+    text-align: left;
+  }
+  .result.on {
+    background: var(--active);
+  }
+  .hint {
+    font-size: var(--fs-sm);
+    color: var(--fg3);
+  }
+</style>

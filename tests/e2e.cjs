@@ -416,8 +416,8 @@ run(async () => {
 
     // --- Dateien im Container ---
     const fwin = page.locator('.filewin');
-    const entry = (name) => fwin.locator(`.frow[data-entry="${name}"]`);
-    const editor = fwin.locator('textarea.fedit');
+    const entry = (name) => fwin.locator(`.entry[data-entry="${name}"]`);
+    const editor = fwin.locator('textarea.editor');
     const inReport = (cmd) => oc('exec', '-n', 'payments-dev', `deploy/report-service`, '--', 'sh', '-c', cmd);
     const openFilesOf = async (pod) => {
       await page.locator(`[data-pod="${pod}"]`).click();
@@ -428,15 +428,15 @@ run(async () => {
     await entry('config').waitFor({ timeout: 15000 });
     const crumbText = async () => (await fwin.locator('.crumbs').innerText()).replace(/\s/g, '');
     check('Dateien öffnen im Arbeitsverzeichnis', (await crumbText()) === '/app', await crumbText());
-    check('Der Baum ist bis dorthin aufgeklappt', (await fwin.locator('.tname[data-path="/app/data"]').count()) === 1 && (await fwin.locator('.tname[data-path="/etc"]').count()) === 1);
-    await entry('data').locator('.fname').click();
+    check('Der Baum ist bis dorthin aufgeklappt', (await fwin.locator('.name[data-path="/app/data"]').count()) === 1 && (await fwin.locator('.name[data-path="/etc"]').count()) === 1);
+    await entry('data').locator('.name').click();
     await entry('NOTES.md').waitFor({ timeout: 10000 });
     check('Ordner zeigt Größe, Datum, Rechte und Besitzer', /NOTES\.md\s+52 B\s+\d\d\.\d\d\.\d\d, \d\d:\d\d\s+rw-r--r--\s+1000:1000/.test(await entry('NOTES.md').innerText()), (await entry('NOTES.md').innerText()).replace(/\n/g, ' | '));
-    await fwin.locator('.tname[data-path="/app/data/reports"]').click();
+    await fwin.locator('.name[data-path="/app/data/reports"]').click();
     await entry('2026-11.csv').waitFor({ timeout: 10000 });
     await shot('14-dateien');
 
-    await entry('2026-11.csv').locator('.fname').click();
+    await entry('2026-11.csv').locator('.name').click();
     await editor.waitFor({ timeout: 10000 });
     check('Datei öffnet im Editor', (await editor.inputValue()).startsWith('datum;umsatz;buchungen'));
     await editor.press('Control+End');
@@ -460,10 +460,10 @@ run(async () => {
     // Ungespeichertes geht nicht stillschweigend verloren.
     await editor.press('Control+End');
     await editor.pressSequentially('nicht speichern\n');
-    await fwin.locator('.tname[data-path="/app/data/NOTES.md"]').click();
-    await fwin.locator('.fbar').waitFor({ timeout: 3000 });
+    await fwin.locator('.name[data-path="/app/data/NOTES.md"]').click();
+    await fwin.locator('.bar').waitFor({ timeout: 3000 });
     check('Wechsel mit ungespeicherten Änderungen fragt nach', (await editor.inputValue()).includes('nicht speichern'));
-    await fwin.locator('.fbar').getByRole('button', { name: 'Verwerfen' }).click();
+    await fwin.locator('.bar').getByRole('button', { name: 'Verwerfen' }).click();
     check('Verwerfen wechselt zur anderen Datei', !!(await until(async () => (await editor.inputValue()).includes('jeden Morgen'), 10000)));
 
     const go = async (target) => {
@@ -499,7 +499,7 @@ run(async () => {
     await fwin.getByLabel('Name des neuen Ordners').fill('archiv');
     await fwin.getByRole('button', { name: 'Anlegen' }).click();
     await entry('archiv').waitFor({ timeout: 10000 });
-    await entry('archiv').locator('.fname').click();
+    await entry('archiv').locator('.name').click();
     await fwin.getByRole('button', { name: 'Ordner löschen' }).click();
     await fwin.getByRole('button', { name: 'Ordner samt Inhalt löschen?' }).click();
     check('Ordner anlegen und wieder löschen', !!(await until(async () => (await entry('archiv').count()) === 0 && (await crumbText()) === '/app/data', 10000)));
@@ -638,7 +638,7 @@ run(async () => {
     const localwin = page.locator('.localwin');
     await localwin.getByText('Übernommen aus dem Cluster').waitFor({ timeout: 30000 });
     check('Lokal starten: Der Dialog ist kurz, Einzelheiten stecken in Reitern', (await localwin.locator('[data-local-vars], [data-local-links], [data-local-files]').count()) === 0);
-    const tabButton = (name) => localwin.locator('.lstab').filter({ hasText: name });
+    const tabButton = (name) => localwin.locator('.tab').filter({ hasText: name });
     await tabButton('Dienste').click();
     const links = await localwin.locator('[data-local-links]').innerText();
     check('… der Reiter Dienste zeigt die Forwards und wer sie nutzt', /shipping-api:80\s+localhost:\d+\s+SHIPPING_URL/.test(links), links);
@@ -646,11 +646,11 @@ run(async () => {
     check('… Werte aus Secrets nur verdeckt', (await localwin.locator('[data-var="DB_PASSWORD"]').innerText()).includes('••••••'));
     const shippingVar = await localwin.locator('[data-var="SHIPPING_URL"]').innerText();
     check('… angepasste Werte sind markiert, mit dem Wert im Pod', shippingVar.includes('angepasst') && shippingVar.includes('im Pod: http://shipping-api/'), shippingVar);
-    const shippingMark = await localwin.locator('[data-var="SHIPPING_URL"] .lsins').innerText();
+    const shippingMark = await localwin.locator('[data-var="SHIPPING_URL"] .mark').innerText();
     check('… markiert ist nur, was sich geändert hat', /^localhost:\d+$/.test(shippingMark), shippingMark);
-    check('… JVM-Optionen einzeln, mit dem, was nur im Pod gilt', (await localwin.locator('[data-var="JAVA_TOOL_OPTIONS"] .lsopts .lsopt').count()) === 2 && (await localwin.locator('[data-var="JAVA_TOOL_OPTIONS"]').innerText()).includes('nur im Pod: -XX:+UseG1GC'));
+    check('… JVM-Optionen einzeln, mit dem, was nur im Pod gilt', (await localwin.locator('[data-var="JAVA_TOOL_OPTIONS"] .opts .opt').count()) === 2 && (await localwin.locator('[data-var="JAVA_TOOL_OPTIONS"]').innerText()).includes('nur im Pod: -XX:+UseG1GC'));
     const keystore = await localwin.locator('[data-var="KEYSTORE"]').innerText();
-    const copyMark = await localwin.locator('[data-var="KEYSTORE"] .lscopy').innerText();
+    const copyMark = await localwin.locator('[data-var="KEYSTORE"] .copied').innerText();
     check(
       '… bei Kopien von Dateien aus dem Pod steht der Ordner der Kopie markiert da, oben anders als unten',
       copyMark.endsWith('/local/checkout-api/files') && keystore.includes(`${copyMark}/etc/checkout/keys/store.p12`) && keystore.includes('im Pod: /etc/checkout/keys/store.p12'),

@@ -1,7 +1,9 @@
 <script lang="ts">
   // Die wenigen Einstellungen, als Aufklappmenü in der Seitenleiste.
+  import { dismiss } from './dismiss';
+  import { attempt } from './feedback.svelte';
   import Icon from './Icon.svelte';
-  import { attempt, isProtected, saveSettings, ui } from './state.svelte';
+  import { isProtected, saveSettings, ui } from './state.svelte';
 
   let open = $state(false);
   let wrap = $state<HTMLElement>();
@@ -23,12 +25,7 @@
   }
 </script>
 
-<svelte:window
-  onclick={(e) => open && wrap && !e.composedPath().includes(wrap) && (open = false)}
-  onkeydown={(e) => e.key === 'Escape' && (open = false)}
-/>
-
-<div class="menuwrap" bind:this={wrap}>
+<div class="menuwrap" bind:this={wrap} {@attach open && dismiss(() => (open = false))}>
   <button class="icon" aria-label="Einstellungen" aria-expanded={open} title="Einstellungen" onclick={toggle}>
     <Icon name="sliders" />
   </button>
@@ -65,3 +62,18 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .menu.floating {
+    position: fixed;
+    right: auto;
+    min-width: 280px;
+  }
+  .opt {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 7px 9px;
+    font-weight: 400;
+  }
+</style>
