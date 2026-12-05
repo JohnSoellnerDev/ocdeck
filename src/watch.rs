@@ -8,7 +8,7 @@ use std::{
 
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 
-use crate::{cluster, events::Event, forward::FwState, notify, server::App, ErrorKind};
+use crate::{cluster::{self, Severity}, events::Event, forward::FwState, notify, server::App, ErrorKind};
 
 /// So lange darf ein Forward unterbrochen sein, bevor gemeldet wird. Ein Pod-Wechsel ist schneller.
 const DEFAULT_ALERT_SECS: u64 = 10;
@@ -97,7 +97,7 @@ pub fn crash_watch(app: Arc<App>) {
                     }
                     Err(_) => continue,
                 };
-                for pod in pods.iter().filter(|p| p.severity == "error" && p.restarts >= CRASH_RESTARTS) {
+                for pod in pods.iter().filter(|p| p.state.severity == Severity::Error && p.state.restarts >= CRASH_RESTARTS) {
                     let service = pod.workload.clone().unwrap_or_else(|| pod.name.clone());
                     let id = format!("{}|{}|{service}", fav.context, fav.namespace);
                     if reported.get(&id).is_some_and(|at| at.elapsed() < REPEAT_AFTER) {
@@ -106,7 +106,7 @@ pub fn crash_watch(app: Arc<App>) {
                     reported.insert(id, Instant::now());
                     alert(
                         &app,
-                        format!("{}: {service} stürzt wiederholt ab ({}, {} Neustarts)", fav.namespace, pod.status, pod.restarts),
+                        format!("{}: {service} stürzt wiederholt ab ({}, {} Neustarts)", fav.namespace, pod.state.status, pod.state.restarts),
                     );
                 }
             }
