@@ -321,14 +321,16 @@ function setForwards(list: ForwardStatus[]) {
 
 async function resync() {
   try {
-    const [profiles, forwards, commands, debug, local] = await Promise.all([
+    const [profiles, forwards, commands, settings, debug, local] = await Promise.all([
       api.profiles(),
       api.forwards(),
       api.commands(),
+      api.settings(),
       api.debugSessions(),
       api.localRuns(),
     ]);
     ui.profiles = profiles.profiles;
+    ui.settings = settings;
     ui.debug = debug.sessions;
     ui.local = local.runs;
     ui.localSetups = local.setups;
