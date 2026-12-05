@@ -51,3 +51,21 @@ export function imageTag(image: string): string {
   const colon = clean.lastIndexOf(':');
   return colon >= 0 ? clean.slice(colon + 1) : 'latest';
 }
+
+/** Dateigröße wie im Dateimanager: `512 B`, `1,5 KB`, `12 MB`. */
+export function byteSize(bytes: number | null): string {
+  if (bytes === null) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i += 1;
+  }
+  return `${value.toLocaleString('de-DE', { maximumFractionDigits: value < 10 ? 1 : 0 })} ${units[i]}`;
+}
+
+/** Ein Zeitpunkt in Sekunden seit 1970, kurz mit Datum und Uhrzeit. */
+export const dateTime = (seconds: number | null) =>
+  seconds === null ? '' : new Date(seconds * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
