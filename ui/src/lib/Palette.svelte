@@ -89,3 +89,47 @@
     </div>
   </div>
 </Modal>
+
+<style>
+  .palette {
+    width: min(540px, calc(100vw - 32px));
+    border-radius: 12px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .palette input {
+    width: 100%;
+    height: 48px;
+    padding: 0 18px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    outline: 0;
+    background: none;
+    font-size: 15px;
+  }
+  .results {
+    max-height: 330px;
+    padding: 6px;
+    overflow: auto;
+  }
+  .result {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 34px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    text-align: left;
+  }
+  .result.on {
+    background: var(--active);
+  }
+  .hint {
+    font-size: 12px;
+    color: var(--fg3);
+  }
+</style>

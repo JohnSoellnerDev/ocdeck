@@ -360,3 +360,138 @@
     {/if}
   </div>
 </Modal>
+
+<style>
+  .filewin {
+    display: flex;
+    flex-direction: column;
+    width: min(1180px, calc(100vw - 48px));
+    height: min(780px, calc(100vh - 10vh));
+    border-radius: 12px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .filewin > header {
+    padding: 8px 10px 8px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .filewin > header .in {
+    width: auto;
+    height: 28px;
+  }
+  .fbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--warn) 12%, var(--bg));
+  }
+  .fbody {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr);
+  }
+  .ftree {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--line);
+    background: var(--side);
+  }
+  .fjump {
+    padding: 10px 10px 6px;
+  }
+  .fjump .in {
+    height: 30px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .tree {
+    flex: 1;
+    min-height: 0;
+    padding: 2px 6px 14px;
+    overflow: auto;
+  }
+  .tnode {
+    display: flex;
+    align-items: center;
+    height: 26px;
+    border-radius: 6px;
+  }
+  .tnode:hover {
+    background: var(--hover);
+  }
+  .tnode.on {
+    background: var(--active);
+  }
+  .tchev {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 22px;
+    flex: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--fg3);
+  }
+  .tchev :global(svg) {
+    transform: rotate(-90deg);
+    transition: transform 0.12s;
+  }
+  .tchev.open :global(svg) {
+    transform: none;
+  }
+  .tname {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0 6px 0 2px;
+    border: 0;
+    background: none;
+    font-size: 12.5px;
+    text-align: left;
+  }
+  .tnode.on .tname {
+    font-weight: 550;
+  }
+  .tnote {
+    padding: 3px 8px;
+    font-size: 12px;
+  }
+  .crumbs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    min-width: 0;
+    font-family: var(--mono);
+    font-size: 12.5px;
+  }
+  .crumbs button {
+    padding: 2px 4px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: var(--fg2);
+  }
+  .crumbs button:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+  .crumbs button:last-of-type {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  :global(.backdrop):has(.filewin) {
+    padding-top: 5vh;
+  }
+  .dim .tname {
+    color: var(--fg2);
+  }
+</style>

@@ -41,4 +41,14 @@
   .backdrop > :global([role='dialog']:focus) {
     outline: none;
   }
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding-top: 15vh;
+    background: rgba(0, 0, 0, 0.3);
+  }
 </style>

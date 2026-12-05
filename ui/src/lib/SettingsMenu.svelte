@@ -62,3 +62,18 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .menu.floating {
+    position: fixed;
+    right: auto;
+    min-width: 280px;
+  }
+  .opt {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 7px 9px;
+    font-weight: 400;
+  }
+</style>

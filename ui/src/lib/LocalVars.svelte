@@ -174,3 +174,232 @@
     {/if}
   </div>
 </div>
+
+<style>
+  .lsvars {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+  }
+  .lsvtools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .lsfilter {
+    display: flex;
+    flex: 1 1 160px;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 7px;
+    background: var(--code);
+    color: var(--fg3);
+  }
+  .lsfilter input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--fg);
+    font-size: 12.5px;
+  }
+  .lsfilter:focus-within {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .lsseg {
+    display: flex;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+  }
+  .lsseg button {
+    height: 26px;
+    padding: 0 9px;
+    border: 0;
+    border-right: 1px solid var(--line);
+    background: none;
+    color: var(--fg2);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .lsseg button:last-child {
+    border-right: 0;
+  }
+  .lsseg button span {
+    color: var(--fg3);
+  }
+  .lsseg button:hover {
+    background: var(--hover);
+  }
+  .lsseg button.on {
+    background: var(--active);
+    color: var(--fg);
+  }
+  .lsvlist {
+    max-height: 46vh;
+    overflow: auto;
+    padding-bottom: 6px;
+  }
+  .lsgroup {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 12px 4px;
+    background: var(--bg);
+    color: var(--fg2);
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .lsgroup code {
+    color: var(--fg);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .lsgroup span {
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  .lsgroup.warn {
+    color: var(--warn);
+  }
+  .lsvar {
+    display: grid;
+    grid-template-columns: minmax(130px, 34%) minmax(0, 1fr) 24px;
+    gap: 10px;
+    align-items: start;
+    padding: 5px 8px 5px 12px;
+  }
+  .lsvar:hover {
+    background: var(--hover);
+  }
+  .lsname {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    min-width: 0;
+    padding-top: 1px;
+  }
+  .lsname code {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .lslock {
+    display: inline-flex;
+    color: var(--fg3);
+  }
+  .lsval {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding-top: 1px;
+    font-family: var(--mono);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .lsnew {
+    color: var(--accent);
+  }
+  .lsold {
+    color: var(--fg2);
+    font-size: 11.5px;
+  }
+  .lsold s {
+    text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
+  }
+  /* Was ocdeck an einem Wert geändert hat */
+  .lsins {
+    padding: 0 2px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+    text-decoration: none;
+  }
+  .lsopts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .lsopt {
+    padding: 1px 6px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--code);
+    font-size: 11.5px;
+  }
+  .lsopt i {
+    font-style: normal;
+    color: var(--fg3);
+  }
+  .lsopt.ins {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--code));
+  }
+  .lsold .lsopt {
+    display: inline-block;
+    margin-top: 1px;
+    background: transparent;
+    color: var(--fg2);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
+  }
+  .lsnote {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 5px;
+    color: var(--fg2);
+    font-size: 11.5px;
+  }
+  .lsnote :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  /* Ein Hinweis ist Text, kein Wert: Er steht zwar im Wert (Monospace), aber in normaler Schrift. */
+  .lsnote {
+    font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  }
+  .lscp {
+    width: 24px;
+    height: 22px;
+    opacity: 0;
+  }
+  .lsvar:hover .lscp,
+  .lscp:focus-visible {
+    opacity: 1;
+  }
+  .lsvar.skip .lsname code {
+    color: var(--fg2);
+    font-weight: 500;
+    text-decoration: line-through;
+  }
+  .lsvar.skip .lsval {
+    color: var(--warn);
+    font-family: inherit;
+  }
+  .lsempty {
+    padding: 14px 12px 8px;
+  }
+  @media (max-width: 560px) {
+    .lsvar {
+      grid-template-columns: minmax(0, 1fr) 24px;
+    }
+    .lsval {
+      grid-column: 1;
+    }
+  }
+</style>

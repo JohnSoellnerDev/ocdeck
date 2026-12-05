@@ -160,3 +160,86 @@
     {/if}
   {/if}
 </aside>
+
+<style>
+  .panel {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(440px, 100%);
+    padding: 22px 22px 28px;
+    border-left: 1px solid var(--line);
+    background: var(--bg);
+    box-shadow: -14px 0 34px rgba(0, 0, 0, 0.1);
+    overflow: auto;
+  }
+  .wrap {
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .actions {
+    flex-wrap: wrap;
+  }
+  .cont {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  .last {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .panel .code {
+    max-height: 170px;
+    font-size: 11.5px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .panel > .label {
+    padding-top: 8px;
+  }
+  .why {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-left: 3px solid currentColor;
+    border-radius: 0 8px 8px 0;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+  }
+  .why > * {
+    color: var(--fg);
+  }
+  .why > .mut {
+    color: var(--fg2);
+  }
+  .why > .faint {
+    margin-top: 4px;
+    color: var(--fg3);
+    font-size: 12px;
+  }
+  .why .code {
+    background: var(--bg);
+  }
+  .ev {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+  .evmsg {
+    flex-basis: 100%;
+    color: var(--fg2);
+    overflow-wrap: anywhere;
+  }
+</style>

@@ -71,3 +71,33 @@
     {/if}
   </LogStream>
 {/key}
+
+<style>
+  .logbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0 10px;
+  }
+  .logbar select.in {
+    width: auto;
+    max-width: 260px;
+  }
+  .logbar .search {
+    margin: 0;
+  }
+  .chipnote {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 4px 0 10px;
+    border-radius: 8px;
+    background: var(--code);
+    white-space: nowrap;
+  }
+  .lognote {
+    margin-bottom: 6px;
+    font-size: 12px;
+  }
+</style>

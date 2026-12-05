@@ -11,3 +11,10 @@
 </span>
 <span class="ell">{entry.name}</span>
 {#if entry.link}<span class="tlink" title="Verweis"><Icon name="link" size={11} /></span>{/if}
+
+<style>
+  .tlink {
+    display: inline-flex;
+    color: var(--fg3);
+  }
+</style>

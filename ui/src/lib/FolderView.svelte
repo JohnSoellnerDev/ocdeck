@@ -152,3 +152,74 @@
     {/if}
   </div>
 </section>
+
+<style>
+  .fmain.drop {
+    outline: 2px dashed var(--accent);
+    outline-offset: -8px;
+    background: color-mix(in srgb, var(--accent) 5%, var(--bg));
+  }
+  .fnew {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px 0;
+  }
+  .fnew .in {
+    max-width: 300px;
+    height: 30px;
+  }
+  .flist {
+    flex: 1;
+    min-height: 0;
+    padding: 4px 8px 14px;
+    overflow: auto;
+  }
+  .fcols,
+  .frow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px 124px 92px minmax(0, 120px) 64px;
+    column-gap: 12px;
+    align-items: center;
+  }
+  .fcols {
+    padding: 8px 8px 4px;
+    font-size: 12px;
+    color: var(--fg2);
+  }
+  .frow {
+    min-height: 32px;
+    padding: 0 4px 0 8px;
+    border-radius: 7px;
+    font-size: 12.5px;
+  }
+  .frow:hover {
+    background: var(--hover);
+  }
+  .frow code {
+    font-size: 11.5px;
+  }
+  .fname {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: left;
+  }
+  .frow .tools {
+    justify-content: flex-end;
+  }
+  .frow:hover .tools {
+    opacity: 1;
+  }
+  .fpad {
+    padding: 12px 8px;
+  }
+  .dim .fname {
+    color: var(--fg2);
+  }
+</style>

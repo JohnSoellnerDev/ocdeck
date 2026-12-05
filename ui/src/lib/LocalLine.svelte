@@ -115,3 +115,26 @@
     {/if}
   </div>
 </div>
+
+<style>
+  .lslist.plain {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0;
+    list-style: none;
+  }
+  .lslist.plain li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .lslabel {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .lsdetail {
+    min-width: 0;
+    color: var(--fg2);
+  }
+</style>

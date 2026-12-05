@@ -169,3 +169,112 @@
 {#if feedback.toast}
   <div class="toast {feedback.toast.tone}" role="status">{feedback.toast.text}</div>
 {/if}
+
+<style>
+  .shell {
+    height: 100%;
+    display: grid;
+    grid-template-columns: 236px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .side {
+    background: var(--side);
+    border-right: 1px solid var(--line);
+    padding: 14px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow: auto;
+  }
+  .main {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .center {
+    max-width: 420px;
+    margin: 22vh auto 0;
+    padding: 0 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 0 2px 12px 8px;
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .logo {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 4px solid var(--accent);
+  }
+  .ctx {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 32px;
+    padding: 0 8px 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--fg3);
+  }
+  .ctx:focus-within {
+    border-color: var(--accent);
+  }
+  .ctx select {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--fg);
+    appearance: none;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  .ctx option {
+    background: var(--bg);
+    color: var(--fg);
+  }
+  .side .label {
+    padding: 16px 2px 4px 8px;
+  }
+  .credit {
+    margin: 0;
+    padding: 10px 8px 0;
+    font-size: 11px;
+    color: var(--fg3);
+  }
+  .main > .banner {
+    margin: 12px 36px 0;
+  }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 46px;
+    z-index: 60;
+    max-width: min(560px, 90vw);
+    padding: 7px 15px;
+    border-radius: 99px;
+    background: var(--fg);
+    color: var(--bg);
+    font-size: 12.5px;
+    box-shadow: var(--shadow);
+    transform: translateX(-50%);
+  }
+  .toast.err {
+    border-radius: 10px;
+    background: var(--err);
+    color: #fff;
+  }
+</style>

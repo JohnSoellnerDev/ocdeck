@@ -68,3 +68,32 @@
     <div class="term" bind:this={host}></div>
   </div>
 </Modal>
+
+<style>
+  .termwin {
+    display: flex;
+    flex-direction: column;
+    width: min(1040px, calc(100vw - 48px));
+    height: min(660px, calc(100vh - 12vh));
+    border-radius: 12px;
+    background: var(--code);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .termwin header {
+    padding: 8px 10px 8px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .termwin header .in {
+    width: auto;
+  }
+  .term {
+    flex: 1;
+    min-height: 0;
+    padding: 8px 4px 8px 12px;
+  }
+  :global(.backdrop):has(.termwin) {
+    padding-top: 6vh;
+  }
+</style>
