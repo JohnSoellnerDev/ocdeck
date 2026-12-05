@@ -131,13 +131,13 @@
   {#if file}
     {#if file.text !== null}
       {#if !editable}
-        <div class="fnote">
+        <div class="locknote">
           <Icon name="lock" size={12} />
           {locked ? 'Schreibgeschützter Cluster: nur lesen.' : 'Nur lesbar: Der Benutzer im Container darf diese Datei nicht ändern.'}
         </div>
       {/if}
       <textarea
-        class="fedit"
+        class="editor"
         bind:value={draft}
         readonly={!editable}
         spellcheck="false"
@@ -158,7 +158,7 @@
 </section>
 
 <style>
-  .fnote {
+  .locknote {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -167,7 +167,7 @@
     font-size: var(--fs-sm);
     color: var(--fg2);
   }
-  .fedit {
+  .editor {
     flex: 1;
     min-height: 0;
     width: 100%;
@@ -184,7 +184,7 @@
     tab-size: 4;
     white-space: pre;
   }
-  .fedit[readonly] {
+  .editor[readonly] {
     color: var(--fg2);
   }
 </style>
