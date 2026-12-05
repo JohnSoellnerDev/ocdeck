@@ -39,11 +39,11 @@ use crate::{
     files,
     forward::ForwardManager,
     intellij, local, localrun, logs,
-    oc::{Oc, OcError, OcErrorKind},
+    oc::Oc,
     profiles::{valid_context, valid_namespace, valid_resource_name, Profile, ProfileInput, Store},
     props,
     settings::{Favorite, LocalSetup, SettingsStore},
-    shell, takeover,
+    shell, takeover, Error, ErrorKind,
 };
 
 pub struct App {
@@ -117,10 +117,10 @@ impl ApiError {
     }
 }
 
-impl From<OcError> for ApiError {
-    fn from(e: OcError) -> Self {
+impl From<Error> for ApiError {
+    fn from(e: Error) -> Self {
         let kind = serde_json::to_value(e.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-        let status = if e.kind == OcErrorKind::Conflict { StatusCode::CONFLICT } else { StatusCode::BAD_GATEWAY };
+        let status = if e.kind == ErrorKind::Conflict { StatusCode::CONFLICT } else { StatusCode::BAD_GATEWAY };
         Self { status, kind, message: e.message }
     }
 }

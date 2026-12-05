@@ -41,9 +41,10 @@ use crate::{
     cluster::{self, list, text},
     events::Event,
     forward::{Extra, ForwardManager, Key, States},
-    oc::{Oc, OcError},
+    oc::Oc,
     profiles::valid_resource_name,
     settings::SettingsStore,
+    Error,
 };
 
 /// Port des Agenten im Pod.
@@ -279,7 +280,7 @@ pub fn replacing(value: &Value, current: Option<&Value>) -> Value {
 
 /// Wendet einen Strategic-Merge-Patch am Workload an, beim Debuggen wie beim Umleiten (`takeover`).
 /// Das startet seine Pods neu.
-pub async fn apply(oc: &Oc, context: &str, namespace: &str, target: &str, patch: &Value) -> Result<(), OcError> {
+pub async fn apply(oc: &Oc, context: &str, namespace: &str, target: &str, patch: &Value) -> Result<(), Error> {
     let ns = format!("--namespace={namespace}");
     let body = patch.to_string();
     oc.run(Some(context), &["patch", target, &ns, "--type=strategic", "-p", &body]).await.map(|_| ())

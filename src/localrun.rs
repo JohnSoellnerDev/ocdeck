@@ -30,10 +30,11 @@ use crate::{
     hosts::{self, Target},
     intellij,
     local::{self, HostRoute, Link},
-    oc::{now_ms, OcError, OcErrorKind},
+    oc::now_ms,
     server::App,
     settings::LocalSetup,
     takeover::{self, Pool},
+    Error, ErrorKind,
 };
 
 /// Profil der Forwards von lokalen Starts beim `ForwardManager`.
@@ -208,10 +209,10 @@ pub struct Computed {
 
 /// Holt alles aus dem Cluster und rechnet den lokalen Start aus. Neue lokale Ports für Dienste
 /// werden gemerkt, damit die Adressen über die Starts hinweg gleich bleiben.
-pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target: &str, ports: &BTreeMap<u16, u16>) -> Result<Computed, OcError> {
+pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target: &str, ports: &BTreeMap<u16, u16>) -> Result<Computed, Error> {
     let oc = &app.oc;
     let workload = cluster::workload_json(oc, context, namespace, target).await?;
-    let container = takeover::original_container(&workload).ok_or_else(|| OcError::other("Der Workload hat keinen Container."))?;
+    let container = takeover::original_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
     let ns = format!("--namespace={namespace}");
     let (configmap_names, secret_names) = local::sources(&workload, &container);
     let get = |kind: &'static str, name: String| {
@@ -570,7 +571,7 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
                         Err(_) => true,
                     }
                 }
-                Err(e) => e.kind != OcErrorKind::NotFound,
+                Err(e) => e.kind != ErrorKind::NotFound,
             };
             if !relays_left || now_ms().saturating_sub(since) >= RETURN_WAIT.as_millis() as u64 {
                 detach(&app, &id, true).await;
@@ -619,7 +620,7 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
                     Some(b) => Some(format!("{name} wurde zurückgeholt und läuft jetzt lokal bei {}.", b.user)),
                     None => Some(format!("{name} wurde zurück in den Cluster geholt.")),
                 },
-                Err(e) if e.kind == OcErrorKind::NotFound => Some(format!("{name} gibt es im Cluster nicht mehr.")),
+                Err(e) if e.kind == ErrorKind::NotFound => Some(format!("{name} gibt es im Cluster nicht mehr.")),
                 Err(_) => None,
             };
             if let Some(text) = message {
@@ -639,7 +640,7 @@ fn alert(app: &App, text: String) {
 
 /// Holt einen Workload zurück in den Cluster (siehe `takeover::restore`) und meldet, was danach
 /// noch fehlt.
-pub async fn restore_workload(app: &App, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<(), OcError> {
+pub async fn restore_workload(app: &App, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<(), Error> {
     if let Some(problem) = takeover::restore(&app.oc, context, namespace, target, expected).await? {
         alert(app, problem);
     }
@@ -650,7 +651,7 @@ pub async fn restore_workload(app: &App, context: &str, namespace: &str, target:
 async fn restore_own(app: &App, context: &str, namespace: &str, target: &str, r: &Redirect) -> Result<(), String> {
     match restore_workload(app, context, namespace, target, Some((&r.user, r.since_ms))).await {
         // Den Workload gibt es nicht mehr: nichts zurückzuholen.
-        Err(e) if e.kind == OcErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind == ErrorKind::NotFound => Ok(()),
         other => other.map_err(|e| e.message),
     }
 }

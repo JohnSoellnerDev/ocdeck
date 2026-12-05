@@ -8,7 +8,7 @@ use std::{
 
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 
-use crate::{cluster, events::Event, forward::FwState, notify, oc::OcErrorKind, server::App};
+use crate::{cluster, events::Event, forward::FwState, notify, server::App, ErrorKind};
 
 /// So lange darf ein Forward unterbrochen sein, bevor gemeldet wird. Ein Pod-Wechsel ist schneller.
 const DEFAULT_ALERT_SECS: u64 = 10;
@@ -91,7 +91,7 @@ pub fn crash_watch(app: Arc<App>) {
                 }
                 let pods = match cluster::pods(&app.oc, &fav.context, &fav.namespace).await {
                     Ok(p) => p,
-                    Err(e) if matches!(e.kind, OcErrorKind::Unauthorized | OcErrorKind::Unreachable) => {
+                    Err(e) if matches!(e.kind, ErrorKind::Unauthorized | ErrorKind::Unreachable) => {
                         down.insert(&fav.context);
                         continue;
                     }

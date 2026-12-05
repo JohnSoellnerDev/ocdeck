@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use crate::{
     diagnose::{self, Diagnosis},
-    oc::{Oc, OcError, OcErrorKind},
+    oc::Oc,
+    Error, ErrorKind,
 };
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -174,8 +175,8 @@ pub struct PodCandidate {
     pub ports: Vec<(String, u16)>,
 }
 
-pub(crate) fn parse(json: &str) -> Result<Value, OcError> {
-    serde_json::from_str(json).map_err(|e| OcError::other(format!("Unerwartete Ausgabe von oc: {e}")))
+pub(crate) fn parse(json: &str) -> Result<Value, Error> {
+    serde_json::from_str(json).map_err(|e| Error::other(format!("Unerwartete Ausgabe von oc: {e}")))
 }
 
 pub(crate) fn text(v: &Value, pointer: &str) -> Option<String> {
@@ -190,7 +191,7 @@ pub(crate) fn list<'a>(v: &'a Value, pointer: &str) -> impl Iterator<Item = &'a 
     v.pointer(pointer).and_then(Value::as_array).into_iter().flatten()
 }
 
-pub fn parse_contexts(json: &str) -> Result<Vec<ContextInfo>, OcError> {
+pub fn parse_contexts(json: &str) -> Result<Vec<ContextInfo>, Error> {
     let v = parse(json)?;
     let current = text(&v, "/current-context").unwrap_or_default();
     let mut out: Vec<ContextInfo> = list(&v, "/contexts")
@@ -216,7 +217,7 @@ pub fn parse_contexts(json: &str) -> Result<Vec<ContextInfo>, OcError> {
 }
 
 /// Funktioniert für Projekte (OpenShift) und für Namespaces, beide haben dieselbe Form.
-pub fn parse_namespaces(json: &str) -> Result<Vec<NamespaceInfo>, OcError> {
+pub fn parse_namespaces(json: &str) -> Result<Vec<NamespaceInfo>, Error> {
     let v = parse(json)?;
     let mut out: Vec<NamespaceInfo> = items(&v)
         .filter_map(|i| {
@@ -327,7 +328,7 @@ fn workload(pod: &Value) -> Option<String> {
     }
 }
 
-pub fn parse_pods(json: &str) -> Result<Vec<PodInfo>, OcError> {
+pub fn parse_pods(json: &str) -> Result<Vec<PodInfo>, Error> {
     let v = parse(json)?;
     let mut out: Vec<PodInfo> = items(&v)
         .filter_map(|p| {
@@ -348,7 +349,7 @@ pub fn parse_pods(json: &str) -> Result<Vec<PodInfo>, OcError> {
     Ok(out)
 }
 
-pub fn parse_services(json: &str) -> Result<Vec<ServiceInfo>, OcError> {
+pub fn parse_services(json: &str) -> Result<Vec<ServiceInfo>, Error> {
     let v = parse(json)?;
     let mut out: Vec<ServiceInfo> = items(&v)
         .filter_map(|s| {
@@ -376,7 +377,7 @@ pub fn parse_services(json: &str) -> Result<Vec<ServiceInfo>, OcError> {
     Ok(out)
 }
 
-pub fn parse_routes(json: &str) -> Result<Vec<RouteInfo>, OcError> {
+pub fn parse_routes(json: &str) -> Result<Vec<RouteInfo>, Error> {
     let v = parse(json)?;
     let mut out: Vec<RouteInfo> = items(&v)
         .filter_map(|r| {
@@ -451,7 +452,7 @@ fn pod_detail(p: &Value) -> PodDetail {
 }
 
 /// Ereignisse, neueste zuerst, höchstens 40.
-pub fn parse_events(json: &str) -> Result<Vec<EventInfo>, OcError> {
+pub fn parse_events(json: &str) -> Result<Vec<EventInfo>, Error> {
     let v = parse(json)?;
     let mut out: Vec<EventInfo> = items(&v)
         .map(|e| EventInfo {
@@ -470,7 +471,7 @@ pub fn parse_events(json: &str) -> Result<Vec<EventInfo>, OcError> {
     Ok(out)
 }
 
-pub fn parse_workloads(json: &str, kind: &'static str) -> Result<Vec<WorkloadInfo>, OcError> {
+pub fn parse_workloads(json: &str, kind: &'static str) -> Result<Vec<WorkloadInfo>, Error> {
     let v = parse(json)?;
     let mut out: Vec<WorkloadInfo> = items(&v)
         .filter_map(|w| {
@@ -492,7 +493,7 @@ pub fn parse_workloads(json: &str, kind: &'static str) -> Result<Vec<WorkloadInf
 }
 
 /// ConfigMaps ohne die vom Cluster selbst eingespielten Zertifikatsbündel.
-pub fn parse_configmaps(json: &str) -> Result<Vec<ConfigMapInfo>, OcError> {
+pub fn parse_configmaps(json: &str) -> Result<Vec<ConfigMapInfo>, Error> {
     let v = parse(json)?;
     let mut out: Vec<ConfigMapInfo> = items(&v)
         .filter_map(|c| {
@@ -518,7 +519,7 @@ pub fn parse_configmaps(json: &str) -> Result<Vec<ConfigMapInfo>, OcError> {
 }
 
 /// Secrets nur mit Namen und Schlüsseln, ohne Werte. Vom Cluster erzeugte Konto-Tokens bleiben draußen.
-pub fn parse_secrets(json: &str) -> Result<Vec<SecretInfo>, OcError> {
+pub fn parse_secrets(json: &str) -> Result<Vec<SecretInfo>, Error> {
     let v = parse(json)?;
     let mut out: Vec<SecretInfo> = items(&v)
         .filter_map(|s| {
@@ -538,16 +539,16 @@ pub fn parse_secrets(json: &str) -> Result<Vec<SecretInfo>, OcError> {
 }
 
 /// Einzelner Wert aus `oc get secret NAME -o json`.
-pub fn secret_value(json: &str, key: &str) -> Result<SecretValue, OcError> {
+pub fn secret_value(json: &str, key: &str) -> Result<SecretValue, Error> {
     let v = parse(json)?;
     let raw = v
         .get("data")
         .and_then(|d| d.get(key))
         .and_then(Value::as_str)
-        .ok_or_else(|| OcError::other(format!("Der Schlüssel „{key}“ fehlt in diesem Secret.")))?;
+        .ok_or_else(|| Error::other(format!("Der Schlüssel „{key}“ fehlt in diesem Secret.")))?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(raw)
-        .map_err(|_| OcError::other("Der Wert ist nicht lesbar kodiert."))?;
+        .map_err(|_| Error::other("Der Wert ist nicht lesbar kodiert."))?;
     let size = bytes.len();
     Ok(SecretValue { text: String::from_utf8(bytes).ok(), bytes: size })
 }
@@ -722,12 +723,12 @@ pub fn pick_pod_choosing(json: &str, choose: fn(&Value) -> bool) -> Option<PodCa
         })
 }
 
-pub async fn contexts(oc: &Oc) -> Result<Vec<ContextInfo>, OcError> {
+pub async fn contexts(oc: &Oc) -> Result<Vec<ContextInfo>, Error> {
     parse_contexts(&oc.run(None, &["config", "view", "-o", "json"]).await?)
 }
 
 /// Name des angemeldeten Nutzers; dient zugleich als Prüfung, ob die Anmeldung noch gilt.
-pub async fn whoami(oc: &Oc, context: &str) -> Result<String, OcError> {
+pub async fn whoami(oc: &Oc, context: &str) -> Result<String, Error> {
     let out = oc.run(Some(context), &["auth", "whoami", "-o", "jsonpath={.status.userInfo.username}"]).await?;
     Ok(out.trim().to_string())
 }
@@ -738,11 +739,11 @@ pub async fn namespaces(
     oc: &Oc,
     context: &str,
     openshift: Option<bool>,
-) -> Result<(Vec<NamespaceInfo>, bool), OcError> {
+) -> Result<(Vec<NamespaceInfo>, bool), Error> {
     if openshift != Some(false) {
         match oc.run(Some(context), &["get", "projects.project.openshift.io", "-o", "json"]).await {
             Ok(json) => return Ok((parse_namespaces(&json)?, true)),
-            Err(e) if e.kind == OcErrorKind::UnknownResource => {}
+            Err(e) if e.kind == ErrorKind::UnknownResource => {}
             Err(e) => return Err(e),
         }
     }
@@ -750,19 +751,19 @@ pub async fn namespaces(
     Ok((parse_namespaces(&json)?, false))
 }
 
-pub async fn pods(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<PodInfo>, OcError> {
+pub async fn pods(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<PodInfo>, Error> {
     let ns = format!("--namespace={namespace}");
     parse_pods(&oc.run(Some(context), &["get", "pods", &ns, "-o", "json"]).await?)
 }
 
-pub async fn services(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ServiceInfo>, OcError> {
+pub async fn services(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ServiceInfo>, Error> {
     let ns = format!("--namespace={namespace}");
     parse_services(&oc.run(Some(context), &["get", "services", &ns, "-o", "json"]).await?)
 }
 
 /// Details, Ereignisse und Diagnose eines Pods. Lassen sich die Ereignisse nicht lesen (etwa ohne
 /// Recht dazu), bleibt deren Liste leer.
-pub async fn pod_report(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<PodReport, OcError> {
+pub async fn pod_report(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<PodReport, Error> {
     let ns = format!("--namespace={namespace}");
     let raw = parse(&oc.run(Some(context), &["get", "pod", name, &ns, "-o", "json"]).await?)?;
     let uid = text(&raw, "/metadata/uid").unwrap_or_default();
@@ -772,7 +773,7 @@ pub async fn pod_report(oc: &Oc, context: &str, namespace: &str, name: &str) -> 
 
 /// Ereignisse eines Pods. Mit `uid` nur die dieses Pods, nicht die eines gleichnamigen Vorgängers
 /// (StatefulSet-Pods heißen nach einem Neustart wieder gleich).
-async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str, uid: &str) -> Result<Vec<EventInfo>, OcError> {
+async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str, uid: &str) -> Result<Vec<EventInfo>, Error> {
     let ns = format!("--namespace={namespace}");
     let mut field = format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={name}");
     // Die UID steht im Field-Selector: Ein Komma oder `=` darin hängte eine weitere Bedingung an.
@@ -784,7 +785,7 @@ async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str, uid: &s
 
 /// Deployments und StatefulSets, auf OpenShift zusätzlich DeploymentConfigs.
 /// Fehlt für eine der Arten das Recht, bleibt sie einfach weg.
-pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool) -> Result<Vec<WorkloadInfo>, OcError> {
+pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool) -> Result<Vec<WorkloadInfo>, Error> {
     let ns = format!("--namespace={namespace}");
     let mut out = parse_workloads(&oc.run(Some(context), &["get", "deployments.apps", &ns, "-o", "json"]).await?, "deploy")?;
     if let Ok(json) = oc.run(Some(context), &["get", "statefulsets.apps", &ns, "-o", "json"]).await {
@@ -800,23 +801,23 @@ pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool)
 }
 
 /// Die Pods zu einem Selector, als Ausgabe von `oc get pods -o json`.
-pub async fn selected_pods(oc: &Oc, context: &str, namespace: &str, selector: &[(String, String)]) -> Result<String, OcError> {
+pub async fn selected_pods(oc: &Oc, context: &str, namespace: &str, selector: &[(String, String)]) -> Result<String, Error> {
     let ns = format!("--namespace={namespace}");
     let labels = selector.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",");
     oc.run(Some(context), &["get", "pods", &ns, &format!("--selector={labels}"), "-o", "json"]).await
 }
 
 /// Ein Workload als JSON, etwa `deployment/payment-api`.
-pub async fn workload_json(oc: &Oc, context: &str, namespace: &str, target: &str) -> Result<Value, OcError> {
+pub async fn workload_json(oc: &Oc, context: &str, namespace: &str, target: &str) -> Result<Value, Error> {
     let ns = format!("--namespace={namespace}");
     parse(&oc.run(Some(context), &["get", target, &ns, "-o", "json"]).await?)
 }
 
 /// Die bereiten Pods eines Workloads (JSON von `workload_json`), neueste zuerst.
-pub async fn ready_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, OcError> {
+pub async fn ready_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, Error> {
     let selector = workload_selector(workload);
     if selector.is_empty() {
-        return Err(OcError::other("Der Workload wählt keine Pods aus."));
+        return Err(Error::other("Der Workload wählt keine Pods aus."));
     }
     let v = parse(&selected_pods(oc, context, namespace, &selector).await?)?;
     let mut pods: Vec<Value> = items(&v).filter(|p| is_ready(p)).cloned().collect();
@@ -824,22 +825,22 @@ pub async fn ready_pods(oc: &Oc, context: &str, namespace: &str, workload: &Valu
     Ok(pods)
 }
 
-pub async fn configmaps(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ConfigMapInfo>, OcError> {
+pub async fn configmaps(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ConfigMapInfo>, Error> {
     let ns = format!("--namespace={namespace}");
     parse_configmaps(&oc.run(Some(context), &["get", "configmaps", &ns, "-o", "json"]).await?)
 }
 
-pub async fn secrets(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<SecretInfo>, OcError> {
+pub async fn secrets(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<SecretInfo>, Error> {
     let ns = format!("--namespace={namespace}");
     parse_secrets(&oc.run(Some(context), &["get", "secrets", &ns, "-o", "json"]).await?)
 }
 
-pub async fn secret(oc: &Oc, context: &str, namespace: &str, name: &str, key: &str) -> Result<SecretValue, OcError> {
+pub async fn secret(oc: &Oc, context: &str, namespace: &str, name: &str, key: &str) -> Result<SecretValue, Error> {
     let ns = format!("--namespace={namespace}");
     secret_value(&oc.run(Some(context), &["get", "secret", name, &ns, "-o", "json"]).await?, key)
 }
 
-pub async fn routes(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<RouteInfo>, OcError> {
+pub async fn routes(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<RouteInfo>, Error> {
     let ns = format!("--namespace={namespace}");
     parse_routes(&oc.run(Some(context), &["get", "routes.route.openshift.io", &ns, "-o", "json"]).await?)
 }

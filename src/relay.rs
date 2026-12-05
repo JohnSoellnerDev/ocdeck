@@ -17,7 +17,10 @@ use tokio::{
     task::JoinSet,
 };
 
-use crate::oc::{classify, with_stdin, Oc, OcErrorKind};
+use crate::{
+    oc::{classify, with_stdin, Oc},
+    Error,
+};
 
 /// Womit der Pod die Verbindung nach außen aufbaut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,16 +145,10 @@ pub fn stream_command(pipe: Pipe, host: &str, port: u16) -> Vec<String> {
     }
 }
 
-/// Was beim Weiterreichen einer Verbindung schiefging.
-#[derive(Debug)]
-pub struct Problem {
-    pub kind: OcErrorKind,
-    pub message: String,
-}
-
 /// Nimmt Verbindungen auf den lokalen Ports an und reicht jede über ein eigenes `oc exec` in den Pod.
-/// Läuft, bis das Annehmen scheitert; wer die Aufgabe fallen lässt, beendet auch alle Verbindungen.
-pub async fn serve(listeners: Vec<TcpListener>, oc: Arc<Oc>, args: Vec<String>, problems: mpsc::UnboundedSender<Problem>) -> String {
+/// Was beim Weiterreichen einer Verbindung schiefgeht, kommt über `problems`. Läuft, bis das
+/// Annehmen scheitert; wer die Aufgabe fallen lässt, beendet auch alle Verbindungen.
+pub async fn serve(listeners: Vec<TcpListener>, oc: Arc<Oc>, args: Vec<String>, problems: mpsc::UnboundedSender<Error>) -> String {
     let (accepted_tx, mut accepted) = mpsc::unbounded_channel::<std::io::Result<TcpStream>>();
     let mut tasks = JoinSet::new();
     for listener in listeners {
@@ -183,11 +180,11 @@ pub async fn serve(listeners: Vec<TcpListener>, oc: Arc<Oc>, args: Vec<String>, 
 }
 
 /// Eine Verbindung: lokale Daten in die Eingabe von `oc exec`, dessen Ausgabe zurück.
-async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc::UnboundedSender<Problem>) {
+async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc::UnboundedSender<Error>) {
     let (mut child, mut entry) = match oc.start(&args, with_stdin) {
         Ok(started) => started,
         Err(e) => {
-            let _ = problems.send(Problem { kind: e.kind, message: e.message });
+            let _ = problems.send(e);
             return;
         }
     };
@@ -225,7 +222,7 @@ async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc:
     let error = failed.then(|| if cause.is_empty() { "Verbindung kam nicht zustande".to_string() } else { reason(&cause.join("\n")) });
     entry.finish(code, error.clone());
     if let Some(message) = error {
-        let _ = problems.send(Problem { kind: classify(&text), message });
+        let _ = problems.send(Error::new(classify(&text), message));
     }
 }
 

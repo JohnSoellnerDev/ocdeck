@@ -27,7 +27,8 @@ use tokio::{
 
 use crate::{
     cluster::{list, text},
-    oc::{classify, tidy_stderr, LogEntry, Oc, OcError, OcErrorKind},
+    oc::{classify, tidy_stderr, LogEntry, Oc},
+    Error, ErrorKind,
 };
 
 /// Spring Boot liest daraus, welche Endpunkte über HTTP erreichbar sind.
@@ -190,7 +191,7 @@ pub async fn expose(
     container: &str,
     exposed: &[String],
     before: Option<&str>,
-) -> Result<(), OcError> {
+) -> Result<(), Error> {
     let ns = format!("--namespace={namespace}");
     let mark = format!("{MARK}={}", before.unwrap_or_default());
     oc.run(Some(context), &["annotate", target, &ns, "--overwrite", &mark]).await?;
@@ -212,7 +213,7 @@ pub async fn conceal(
     target: &str,
     container: Option<&str>,
     before: &str,
-) -> Result<(), OcError> {
+) -> Result<(), Error> {
     let ns = format!("--namespace={namespace}");
     if let Some(container) = container {
         let containers = format!("--containers={container}");
@@ -293,7 +294,7 @@ fn forwarded_port(line: &str) -> Option<u16> {
     rest.split_once(" -> ")?.0.parse().ok()
 }
 
-async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote: u16) -> Result<Tunnel, OcError> {
+async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote: u16) -> Result<Tunnel, Error> {
     let (ns, target, ports) = (format!("--namespace={namespace}"), format!("pod/{pod}"), format!(":{remote}"));
     let args = Oc::full_args(Some(context), &["port-forward", &ns, "--address=127.0.0.1", &target, &ports]);
     let (mut child, mut entry) = oc.start(&args, |_| {})?;
@@ -329,9 +330,9 @@ async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote:
     let _ = tokio::time::timeout(Duration::from_secs(1), err_task).await;
     let stderr = errors.lock().unwrap().clone();
     let error = match tidy_stderr(&stderr) {
-        m if !m.is_empty() => OcError { kind: classify(&stderr), message: m },
-        _ if ready.is_err() => OcError { kind: OcErrorKind::Unreachable, message: "Der Forward kam nicht zustande.".into() },
-        _ => OcError::other("Der Forward endete sofort."),
+        m if !m.is_empty() => Error::new(classify(&stderr), m),
+        _ if ready.is_err() => Error::new(ErrorKind::Unreachable, "Der Forward kam nicht zustande."),
+        _ => Error::other("Der Forward endete sofort."),
     };
     entry.finish(None, Some(error.message.clone()));
     Err(error)
@@ -413,7 +414,7 @@ enum Probe {
     Locked,
     Nothing,
     /// Der Forward kam nicht zustande, etwa ohne Recht auf `pods/portforward`.
-    Failed(OcError),
+    Failed(Error),
 }
 
 async fn probe(oc: &Oc, context: &str, namespace: &str, pod: &str, port: u16, bases: Vec<String>) -> Probe {
@@ -448,7 +449,7 @@ async fn probe(oc: &Oc, context: &str, namespace: &str, pod: &str, port: u16, ba
 
 /// Sucht den Actuator in `pod` (JSON des Pods) und liefert ihn mit der Liste der Logger.
 /// Alle Ports werden zugleich ausprobiert, jeder über einen eigenen Forward.
-pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Result<Actuator, OcError> {
+pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Result<Actuator, Error> {
     let name = text(pod, "/metadata/name").unwrap_or_default();
     let candidates = candidates(pod);
     let mut ports: Vec<u16> = Vec::new();
@@ -463,7 +464,7 @@ pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Resul
     });
     let results = join_all(probes).await;
     let (mut hidden, mut locked, mut reached) = (None, false, false);
-    let mut failure: Option<OcError> = None;
+    let mut failure: Option<Error> = None;
     for result in results {
         match result {
             Probe::Found(endpoint, loggers) => return Ok(Actuator::Loggers(endpoint, loggers)),
@@ -486,7 +487,7 @@ pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Resul
         let tried = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
         format!("Kein Spring Boot Actuator gefunden (Ports {tried}).")
     };
-    Err(OcError::other(message))
+    Err(Error::other(message))
 }
 
 /// Setzt den Level eines Loggers in einem Pod. `level: None` setzt ihn zurück.
