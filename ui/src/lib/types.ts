@@ -1,4 +1,4 @@
-// Spiegelt die JSON-Formen der lokalen Schnittstelle (src/server.rs).
+// Spiegelt die JSON-Formen, die der Kern (src/) über die lokale Schnittstelle schickt.
 
 export type ContextInfo = {
   name: string;

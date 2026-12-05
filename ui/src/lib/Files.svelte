@@ -41,6 +41,8 @@
   let dragging = $state(false);
   let jump = $state('');
   let picker = $state<HTMLInputElement>();
+  // Zählen jeden Neubeginn (anderer Container) und jede andere Datei; eine Antwort, die danach noch
+  // kommt, gehört zum alten Stand und fällt weg.
   let generation = 0;
   let fileGeneration = 0;
 
@@ -325,7 +327,6 @@
     await load([dir]);
   }
 
-  /** Lädt die Dateien, deren Namen es schon gab, noch einmal hoch und ersetzt sie. */
   function replaceClashes() {
     if (!clashes) return;
     const { dir, files: list } = clashes;

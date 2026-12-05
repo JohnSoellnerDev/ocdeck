@@ -31,6 +31,7 @@
   let portTimer: ReturnType<typeof setTimeout> | undefined;
 
   const close = () => (ui.localDialog = null);
+  /** Zum Vergleich von Ordner- und Dienstnamen: `Payment_API` passt zu `payment-api`. */
   const simple = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   /** Nur die Ports, die lokal anders liegen. */
   const moved = $derived(Object.fromEntries(Object.entries(ports).filter(([p, l]) => Number(p) !== l)));

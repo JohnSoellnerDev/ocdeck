@@ -1036,7 +1036,7 @@ td:last-child {
   min-width: 20px;
   text-align: center;
 }
-/* Hinweis unter dem Gruppenkopf: fehlende Pods, laufender Debugger */
+/* Hinweis unter dem Gruppenkopf: warum Pods fehlen, Debugger, lokaler Start */
 .gnote {
   display: flex;
   flex-direction: column;
@@ -1449,6 +1449,8 @@ button.v:hover {
   color: var(--accent);
   background: var(--hover);
 }
+/* Die Erklärung hängt im DOM bei ihrem ⓘ, etwa in einem Gruppenkopf in Großbuchstaben (.lsgroup);
+   deshalb setzt sie Schrift und Umbruch zurück. */
 .infotip {
   position: fixed;
   z-index: 60;
@@ -1524,7 +1526,6 @@ button.v:hover {
   border-radius: 5px;
   background: var(--active);
   color: var(--fg2);
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
@@ -1687,7 +1688,7 @@ button.v:hover {
 .lsold s {
   text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
 }
-/* Was ocdeck an einem Wert geändert hat; beim Ordner der Kopien steht er kurz da. */
+/* Was ocdeck an einem Wert geändert hat */
 .lsins {
   padding: 0 2px;
   border-radius: 3px;
@@ -1723,6 +1724,7 @@ button.v:hover {
   text-decoration: line-through;
   text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
 }
+/* Ein Hinweis ist Text, kein Wert: Er steht zwar im Wert (Monospace), aber in normaler Schrift. */
 .lsnote,
 .lsfnote {
   display: inline-flex;
