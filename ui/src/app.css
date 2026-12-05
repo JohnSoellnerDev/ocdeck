@@ -1027,8 +1027,10 @@ td:last-child {
   gap: 2px;
   opacity: 0;
 }
+/* Eine offene Rückfrage oder ein Knopf zum Bestätigen bleibt stehen, auch wenn die Maus weiterzieht. */
 .ghead:hover .tools,
 .tools.show,
+.tools:has(.btn),
 .tools:focus-within {
   opacity: 1;
 }

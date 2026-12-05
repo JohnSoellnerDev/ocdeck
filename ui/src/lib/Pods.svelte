@@ -3,6 +3,7 @@
   // skalieren, neu starten, mit Debugger starten und der Log-Level ändern, sofern der Cluster nicht
   // schreibgeschützt ist. Lokal starten geht immer; umleiten nur, wo ocdeck etwas ändern darf.
   import { api, workloadRef } from './api';
+  import ConfirmButton from './ConfirmButton.svelte';
   import DebugLine from './DebugLine.svelte';
   import { Busy } from './feedback.svelte';
   import { age, imageTag, SEVERITY_TONE } from './format';
@@ -49,8 +50,6 @@
 
   // Gewünschte Anzahl je Workload, solange sie noch nicht bestätigt ist.
   let wanted = $state<Record<string, number>>({});
-  let confirmRestart = $state<string | null>(null);
-  let confirmDebug = $state<string | null>(null);
   const busy = new Busy();
 
   const ref = (w: WorkloadInfo) => workloadRef(context, namespace, w);
@@ -77,14 +76,12 @@
   }
 
   async function restart(g: Group) {
-    confirmRestart = null;
     const w = g.workload;
     if (w) await run(() => api.restartWorkload(ref(w)), `${g.name} wird neu gestartet`);
   }
 
   /** Startet den Dienst mit Debugger neu und zeigt seine Logs, damit der Start zu sehen ist. */
   async function startDebug(w: WorkloadInfo) {
-    confirmDebug = null;
     const started = await run(async () => {
       await api.startDebug(ref(w));
       await loadDebugSessions();
@@ -107,7 +104,7 @@
     {/if}
     <span class="sp"></span>
     {#if w}
-      <span class="tools" class:show={wanted[g.key] !== undefined || confirmRestart === g.key || confirmDebug === g.key}>
+      <span class="tools">
         {#if !locked}
           {#if wanted[g.key] !== undefined}
             <button class="btn sm pri" disabled={busy.on} onclick={() => scale(g)}>Auf {wanted[g.key]} skalieren</button>
@@ -119,21 +116,9 @@
           <button class="icon" aria-label="Einen Pod mehr" title="Einen Pod mehr" onclick={() => step(g, 1)}>
             <Icon name="plus" size={14} />
           </button>
-          {#if confirmRestart === g.key}
-            <button class="btn sm" disabled={busy.on} onclick={() => restart(g)}>Neu starten?</button>
-          {:else}
-            <button class="icon" aria-label="Neu starten" title="Neu starten" onclick={() => (confirmRestart = g.key)}>
-              <Icon name="refresh" size={14} />
-            </button>
-          {/if}
+          <ConfirmButton icon="refresh" label="Neu starten" confirm="Neu starten?" disabled={busy.on} onconfirm={() => restart(g)} />
           {#if !w.debug && !debugSession(ref(w)) && !w.local}
-            {#if confirmDebug === g.key}
-              <button class="btn sm" disabled={busy.on} onclick={() => startDebug(w)}>Mit Debugger neu starten?</button>
-            {:else}
-              <button class="icon" aria-label="Debuggen" title="Debuggen" onclick={() => (confirmDebug = g.key)}>
-                <Icon name="bug" size={14} />
-              </button>
-            {/if}
+            <ConfirmButton icon="bug" label="Debuggen" confirm="Mit Debugger neu starten?" disabled={busy.on} onconfirm={() => startDebug(w)} />
           {/if}
           <button
             class="icon"
