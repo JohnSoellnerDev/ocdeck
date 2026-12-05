@@ -18,6 +18,29 @@
 
   let { icon, label, title = label, confirm, danger = false, disabled = false, onconfirm }: Props = $props();
   let armed = $state(false);
+  let button = $state<HTMLButtonElement>();
+
+  // Solange die Rückfrage steht, nimmt ein Klick daneben sie zurück (Safari gibt Knöpfen beim Klick
+  // keinen Fokus, `blur` allein reicht dort nicht), und Escape nimmt sie zurück statt den Dialog
+  // dahinter zu schließen.
+  $effect(() => {
+    if (!armed) return;
+    const disarm = (e: Event) => {
+      if (e instanceof KeyboardEvent) {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+      } else if (button?.contains(e.target as Node)) {
+        return;
+      }
+      armed = false;
+    };
+    window.addEventListener('pointerdown', disarm, true);
+    window.addEventListener('keydown', disarm, true);
+    return () => {
+      window.removeEventListener('pointerdown', disarm, true);
+      window.removeEventListener('keydown', disarm, true);
+    };
+  });
 
   function click() {
     if (!armed) {
@@ -27,18 +50,10 @@
     armed = false;
     onconfirm();
   }
-
-  function onKey(e: KeyboardEvent) {
-    if (!armed || e.key !== 'Escape') return;
-    // Escape nimmt erst die Rückfrage zurück, nicht gleich den Dialog dahinter.
-    e.stopPropagation();
-    armed = false;
-  }
 </script>
 
-<svelte:window onkeydowncapture={onKey} />
-
 <button
+  bind:this={button}
   class={armed ? (danger ? 'btn sm danger' : 'btn sm') : 'icon'}
   aria-label={armed ? undefined : label}
   title={armed ? undefined : title}
