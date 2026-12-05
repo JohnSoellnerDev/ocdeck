@@ -4,6 +4,8 @@ on:
   push:
     branches: ['**']
   pull_request:
+  # Das Release ruft diese Prüfungen vor dem Bauen auf (release.yml).
+  workflow_call:
 
 permissions:
   contents: read
