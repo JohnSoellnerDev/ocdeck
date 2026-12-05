@@ -29,8 +29,8 @@ struct Core {
 type Entries = Vec<(String, String, bool)>;
 
 async fn entries(rt: &Runtime) -> Option<Entries> {
-    let (_, profiles) = runtime::request(rt, "GET", "/api/profiles", None).await.ok()?;
-    let (_, forwards) = runtime::request(rt, "GET", "/api/forwards", None).await.ok()?;
+    let (_, profiles) = runtime::request(rt, "GET", "/api/profiles").await.ok()?;
+    let (_, forwards) = runtime::request(rt, "GET", "/api/forwards").await.ok()?;
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     let running = |id: &str| {
         forwards.get("forwards").and_then(Value::as_array).into_iter().flatten().any(|f| {
@@ -79,7 +79,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             core.tokio.spawn(async move {
                 let running = entries(&rt).await.into_iter().flatten().any(|e| e.0 == profile && e.2);
                 let action = if running { "stop" } else { "start" };
-                let _ = runtime::request(&rt, "POST", &format!("/api/profiles/{profile}/{action}"), None).await;
+                let _ = runtime::request(&rt, "POST", &format!("/api/profiles/{profile}/{action}")).await;
             });
         }
     }

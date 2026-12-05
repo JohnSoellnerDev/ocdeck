@@ -15,8 +15,9 @@ use base64::Engine;
 use serde_json::Value;
 
 use crate::{
+    disk,
     oc::{Oc, OcError},
-    profiles::Profile,
+    profiles::{valid_resource_name, Profile},
 };
 
 /// Erste Zeile jeder von ocdeck geschriebenen Datei. Daran erkennt ocdeck seine eigenen Dateien wieder.
@@ -35,11 +36,6 @@ pub struct Lookup {
     pub key: String,
     /// Der Platzhalter, wie er im Text steht.
     pub token: String,
-}
-
-fn is_dns_name(s: &str) -> bool {
-    let edge = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-    !s.is_empty() && s.len() <= 253 && s.starts_with(edge) && s.ends_with(edge) && s.chars().all(|c| edge(c) || c == '-' || c == '.')
 }
 
 fn is_key(s: &str) -> bool {
@@ -68,7 +64,7 @@ pub fn lookups(text: &str) -> Result<Vec<Lookup>, String> {
         let token = &after[..=end];
         let (name, key) = after[prefix..end]
             .split_once('/')
-            .filter(|(name, key)| is_dns_name(name) && is_key(key))
+            .filter(|(name, key)| valid_resource_name(name) && is_key(key))
             .ok_or_else(|| format!("Ungültiger Platzhalter {token}. Erwartet wird z. B. {{secret:postgres-credentials/password}}."))?;
         found.push(Lookup { source, name: name.to_string(), key: key.to_string(), token: token.to_string() });
         rest = &after[end + 1..];
@@ -168,19 +164,7 @@ pub fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -
         Err(e) => return Err(err(e)),
     }
     let content = format!("{MARKER} Profil „{profile_name}“. Wird bei jedem Start neu geschrieben.\n{body}\n");
-    let tmp = target.with_extension("ocdeck-tmp");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    if sensitive {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    #[cfg(not(unix))]
-    let _ = sensitive;
-    use std::io::Write;
-    options.open(&tmp).and_then(|mut f| f.write_all(content.as_bytes())).map_err(err)?;
-    fs::rename(&tmp, &target).map_err(err)?;
+    disk::replace(&target, content.as_bytes(), sensitive).map_err(err)?;
     Ok(target)
 }
 

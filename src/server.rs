@@ -9,6 +9,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     convert::Infallible,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -53,7 +54,7 @@ pub struct App {
     pub events: broadcast::Sender<Event>,
     pub token: String,
     pub port: u16,
-    pub config_dir: String,
+    pub config_dir: PathBuf,
     /// Je Kontext: Kennt der Cluster die OpenShift-Projekte?
     pub openshift: Mutex<HashMap<String, bool>>,
     /// Wird ausgelöst, wenn ocdeck sich beenden soll (`ocdeck quit`).
@@ -133,57 +134,38 @@ impl IntoResponse for ApiError {
 type ApiResult = Result<Json<Value>, ApiError>;
 
 /// Worauf sich eine Anfrage bezieht. Dient als Abfrage-Parameter und als JSON-Körper.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Scope {
     context: String,
-    #[serde(default)]
     namespace: Option<String>,
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     key: Option<String>,
     /// Mehrere Pod-Namen, durch Komma getrennt.
-    #[serde(default)]
     pods: Option<String>,
-    #[serde(default)]
     container: Option<String>,
-    #[serde(default)]
     kind: Option<String>,
-    #[serde(default)]
     replicas: Option<u32>,
-    #[serde(default)]
     tail: Option<u32>,
     /// Logs des Laufs vor dem letzten Neustart.
-    #[serde(default)]
     previous: Option<bool>,
     /// Logs erst ab so vielen Sekunden in der Vergangenheit (statt `tail`).
-    #[serde(default)]
     since: Option<u32>,
-    #[serde(default)]
     token: Option<String>,
     /// Pfad im Container.
-    #[serde(default)]
     path: Option<String>,
     /// Mehrere Pfade, je Zeile einer.
-    #[serde(default)]
     paths: Option<String>,
     /// Änderungszeit, die eine Datei beim Speichern noch haben muss.
-    #[serde(default)]
     expect: Option<u64>,
     /// Beim Schreiben: Es darf noch nichts unter dem Namen geben.
-    #[serde(default)]
     new: Option<bool>,
     /// Ein Ordner statt einer Datei.
-    #[serde(default)]
     dir: Option<bool>,
     /// Beim Löschen eines Ordners auch seinen Inhalt.
-    #[serde(default)]
     recursive: Option<bool>,
     /// Name eines Loggers, z. B. `com.example` oder `ROOT`.
-    #[serde(default)]
     logger: Option<String>,
     /// Log-Level; fehlt er, wird der Logger zurückgesetzt.
-    #[serde(default)]
     level: Option<String>,
 }
 
@@ -220,13 +202,16 @@ impl Scope {
         };
         Ok(format!("{resource}/{}", self.name()?))
     }
+    /// Der Container, wenn einer genannt ist.
+    fn container(&self) -> Result<Option<&str>, ApiError> {
+        match self.container.as_deref().filter(|c| !c.is_empty()) {
+            Some(c) if !valid_resource_name(c) => Err(ApiError::bad_request("Ungültiger Container.")),
+            container => Ok(container),
+        }
+    }
     /// Pod und Container, in deren Dateien gelesen oder geschrieben wird.
     fn files(&self) -> Result<files::Target, ApiError> {
-        let (context, namespace, pod) = (self.context()?, self.namespace()?, self.name()?);
-        let container = self.container.as_deref().filter(|c| !c.is_empty());
-        if container.is_some_and(|c| !valid_resource_name(c)) {
-            return Err(ApiError::bad_request("Ungültiger Container."));
-        }
+        let (context, namespace, pod, container) = (self.context()?, self.namespace()?, self.name()?, self.container()?);
         Ok(files::Target {
             context: context.to_string(),
             namespace: namespace.to_string(),
@@ -330,12 +315,8 @@ fn writable(app: &App, context: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn session(State(app): State<AppState>) -> ApiResult {
-    Ok(Json(json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "oc": app.oc.bin(),
-        "config_dir": app.config_dir,
-    })))
+async fn session() -> ApiResult {
+    Ok(Json(json!({"version": env!("CARGO_PKG_VERSION")})))
 }
 
 async fn contexts(State(app): State<AppState>) -> ApiResult {
@@ -503,18 +484,17 @@ struct LocalInput {
 impl LocalInput {
     /// Kontext, Namespace und Ziel wie `deployment/orders-api`, geprüft.
     fn target(&self) -> Result<(&str, &str, String), ApiError> {
-        let scope = Scope::from_parts(&self.context, &self.namespace, &self.kind, &self.name);
+        let scope = Scope {
+            context: self.context.clone(),
+            namespace: Some(self.namespace.clone()),
+            kind: Some(self.kind.clone()),
+            name: Some(self.name.clone()),
+            ..Default::default()
+        };
         scope.context()?;
         scope.namespace()?;
         let target = scope.workload()?;
         Ok((&self.context, &self.namespace, target))
-    }
-}
-
-impl Scope {
-    fn from_parts(context: &str, namespace: &str, kind: &str, name: &str) -> Self {
-        let v = json!({"context": context, "namespace": namespace, "kind": kind, "name": name});
-        serde_json::from_value(v).expect("Scope aus festen Feldern")
     }
 }
 
@@ -557,7 +537,7 @@ async fn local_preview(State(app): State<AppState>, Json(input): Json<LocalInput
         .vars
         .iter()
         .map(|v| {
-            let mut out = serde_json::to_value(v).unwrap_or(Value::Null);
+            let mut out = json!(v);
             if v.secret {
                 out["value"] = json!("••••••");
                 if v.pod_value.is_some() {
@@ -597,7 +577,7 @@ struct ProjectQuery {
 
 /// Hauptklasse und Modul in einem Projektordner.
 async fn local_project(Query(q): Query<ProjectQuery>) -> ApiResult {
-    let path = std::path::PathBuf::from(q.path.trim());
+    let path = PathBuf::from(q.path.trim());
     if !path.is_absolute() {
         return Err(ApiError::bad_request("Bitte den vollständigen Pfad des Projekts angeben."));
     }
@@ -631,7 +611,7 @@ async fn local_setup(State(app): State<AppState>, Json(input): Json<LocalInput>)
     let env_file = local::slash_path(&computed.env_file);
     let mut written: Vec<String> = Vec::new();
     if !setup.project.is_empty() {
-        let project = std::path::PathBuf::from(&setup.project);
+        let project = PathBuf::from(&setup.project);
         if !project.is_absolute() || !project.is_dir() {
             return Err(ApiError::bad_request("Den Projektordner gibt es nicht."));
         }
@@ -699,9 +679,8 @@ async fn local_remove(State(app): State<AppState>, Path(id): Path<String>) -> Ap
     if let Some(setup) = removed.filter(|s| !s.project.is_empty()) {
         intellij::remove(std::path::Path::new(&setup.project), id);
     }
-    let dir = std::path::PathBuf::from(&app.config_dir);
-    let _ = std::fs::remove_file(localrun::env_path(&dir, id));
-    let _ = std::fs::remove_dir_all(local::dir_of(&dir, id));
+    let _ = std::fs::remove_file(localrun::env_path(&app.config_dir, id));
+    let _ = std::fs::remove_dir_all(local::dir_of(&app.config_dir, id));
     let _ = app.events.send(Event::Local);
     Ok(Json(json!({"ok": true})))
 }
@@ -909,14 +888,10 @@ async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Quer
     if !origin_ok || q.token.as_deref() != Some(app.token.as_str()) {
         return ApiError::denied().into_response();
     }
-    let checked = (|| {
+    let checked: Result<_, ApiError> = (|| {
         let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
         writable(&app, context)?;
-        let container = q.container.as_deref().filter(|c| !c.is_empty());
-        if container.is_some_and(|c| !valid_resource_name(c)) {
-            return Err(ApiError::bad_request("Ungültiger Container."));
-        }
-        Ok(shell::exec_args(context, namespace, name, container))
+        Ok(shell::exec_args(context, namespace, name, q.container()?))
     })();
     match checked {
         Ok(args) => {
@@ -986,7 +961,7 @@ async fn download_file(State(app): State<AppState>, Query(q): Query<TicketQuery>
     let Some(download) = app.downloads.redeem(&q.ticket) else {
         return (StatusCode::GONE, "Der Download-Link ist abgelaufen. Bitte in ocdeck neu herunterladen.").into_response();
     };
-    match files::download(app.oc.clone(), &download).await {
+    match files::download(&app.oc, &download).await {
         Ok(stream) => {
             let kind = if download.dir { "application/x-tar" } else { "application/octet-stream" };
             let disposition = files::content_disposition(&download.file_name());
@@ -1052,7 +1027,7 @@ async fn put_settings(State(app): State<AppState>, Json(input): Json<SettingsInp
 }
 
 fn profile_json(p: &Profile) -> Value {
-    let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
+    let mut v = json!(p);
     let preview = p.properties();
     v["needs_cluster"] = json!(props::lookups(&preview).is_ok_and(|l| !l.is_empty()));
     v["properties"] = json!(preview);

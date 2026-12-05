@@ -8,7 +8,7 @@
 //! Adresse und Port sind beim Speichern geprüft (`profiles::valid_host`); nur deshalb dürfen
 //! sie hier ohne Anführungszeichen in die Befehle für den Pod.
 
-use std::{process::Stdio, sync::Arc, time::Duration, time::Instant};
+use std::{sync::Arc, time::Duration};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -17,7 +17,7 @@ use tokio::{
     task::JoinSet,
 };
 
-use crate::oc::{classify, Oc, OcErrorKind};
+use crate::oc::{classify, with_stdin, Oc, OcErrorKind};
 
 /// Womit der Pod die Verbindung nach außen aufbaut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,16 +177,10 @@ pub async fn serve(listeners: Vec<TcpListener>, oc: Arc<Oc>, args: Vec<String>, 
 
 /// Eine Verbindung: lokale Daten in die Eingabe von `oc exec`, dessen Ausgabe zurück.
 async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc::UnboundedSender<Problem>) {
-    let log_id = oc.log_start(&args);
-    let started = Instant::now();
-    let mut cmd = oc.command(&args);
-    cmd.stdin(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
+    let (mut child, mut entry) = match oc.start(&args, with_stdin) {
+        Ok(started) => started,
         Err(e) => {
-            let message = format!("`{}` ließ sich nicht starten: {e}", oc.bin());
-            oc.log_finish(log_id, None, started.elapsed(), Some(message.clone()));
-            let _ = problems.send(Problem { kind: OcErrorKind::NotInstalled, message });
+            let _ = problems.send(Problem { kind: e.kind, message: e.message });
             return;
         }
     };
@@ -222,7 +216,7 @@ async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc:
         text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("command terminated with exit code")).collect();
     let failed = ended_alone && code.is_some_and(|c| c != 0);
     let error = failed.then(|| if cause.is_empty() { "Verbindung kam nicht zustande".to_string() } else { reason(&cause.join("\n")) });
-    oc.log_finish(log_id, code, started.elapsed(), error.clone());
+    entry.finish(code, error.clone());
     if let Some(message) = error {
         let _ = problems.send(Problem { kind: classify(&text), message });
     }

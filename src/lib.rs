@@ -1,28 +1,29 @@
 //! ocdeck als Bibliothek: der Kern, den das Programm und die Fenster-Hülle gemeinsam nutzen.
 
-pub mod actuator;
-pub mod cluster;
-pub mod debug;
-pub mod diagnose;
-pub mod events;
-pub mod files;
-pub mod forward;
-pub mod hosts;
-pub mod intellij;
-pub mod local;
-pub mod localrun;
-pub mod logs;
-pub mod notify;
-pub mod oc;
-pub mod profiles;
-pub mod props;
-pub mod relay;
+mod actuator;
+mod cluster;
+mod debug;
+mod diagnose;
+mod disk;
+mod events;
+mod files;
+mod forward;
+mod hosts;
+mod intellij;
+mod local;
+mod localrun;
+mod logs;
+mod notify;
+mod oc;
+mod profiles;
+mod props;
+mod relay;
 pub mod runtime;
-pub mod server;
-pub mod settings;
-pub mod shell;
-pub mod takeover;
-pub mod watch;
+mod server;
+mod settings;
+mod shell;
+mod takeover;
+mod watch;
 
 use std::{
     collections::HashMap,
@@ -53,10 +54,9 @@ pub fn default_config_dir() -> Option<PathBuf> {
 
 /// Ein laufendes ocdeck.
 pub struct Instance {
-    pub app: Arc<server::App>,
+    app: Arc<server::App>,
     /// Start-Link für die Oberfläche, mit Token.
     pub url: String,
-    config_dir: PathBuf,
     serve: JoinHandle<Result<(), String>>,
 }
 
@@ -93,7 +93,7 @@ pub async fn launch(options: Options) -> Result<Instance, String> {
         events,
         token: token.clone(),
         port,
-        config_dir: options.config_dir.display().to_string(),
+        config_dir: options.config_dir.clone(),
         openshift: Mutex::new(HashMap::new()),
         quit: Notify::new(),
         downloads: Default::default(),
@@ -119,7 +119,7 @@ pub async fn launch(options: Options) -> Result<Instance, String> {
 
     let router = server::router(app.clone());
     let serve = tokio::spawn(async move { axum::serve(listener, router).await.map_err(|e| e.to_string()) });
-    Ok(Instance { app, url: runtime.url(), config_dir: options.config_dir, serve })
+    Ok(Instance { app, url: runtime.url(), serve })
 }
 
 impl Instance {
@@ -138,7 +138,7 @@ impl Instance {
         // Umgeleitete Dienste zuerst zurückholen; ohne ocdeck wären sie für alle unerreichbar.
         localrun::shutdown(&self.app).await;
         self.app.forwards.stop_all().await;
-        runtime::remove(&self.config_dir, std::process::id());
+        runtime::remove(&self.app.config_dir, std::process::id());
         self.serve.abort();
     }
 }

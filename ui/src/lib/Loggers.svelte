@@ -5,7 +5,7 @@
   import { onMount } from 'svelte';
   import { api, type WorkloadRef } from './api';
   import Icon from './Icon.svelte';
-  import { describe, isProtected, notify, ui } from './state.svelte';
+  import { describe, isProtected, KIND_LABEL, notify, ui } from './state.svelte';
   import type { LoggerInfo } from './types';
 
   let { target }: { target: WorkloadRef } = $props();
@@ -16,7 +16,6 @@
   /** So oft wird nach der Freigabe nachgesehen, ob ein neuer Pod bereit ist, und so lange. */
   const RESTART_POLL = 2000;
   const RESTART_WAIT = 180_000;
-  const KIND = { deploy: 'Deployment', sts: 'StatefulSet', dc: 'DeploymentConfig' } as const;
 
   let loggers = $state<LoggerInfo[]>([]);
   let levels = $state<string[]>([]);
@@ -162,7 +161,7 @@
             <button class="btn pri" disabled={busy} onclick={expose}>Freigeben und neu starten</button>
           </div>
           <div class="faint">
-            Setzt MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE am {KIND[target.kind]}, bis du die Freigabe beendest.
+            Setzt MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE am {KIND_LABEL[target.kind]}, bis du die Freigabe beendest.
           </div>
         {/if}
       {/if}
@@ -196,7 +195,7 @@
         {#if fresh}
           <div class="lgrow" data-logger={fresh}>
             <code class="grow ell" title={fresh}>{fresh}</code>
-            <select class="in inherited" value="" disabled={busy} aria-label="Level von {fresh}" onchange={(e) => set(fresh!, e.currentTarget.value)}>
+            <select class="in inherited" value="" disabled={busy} aria-label="Level von {fresh}" onchange={(e) => set(fresh, e.currentTarget.value)}>
               <option value="" disabled>Level</option>
               {#each levels as level (level)}<option value={level}>{level}</option>{/each}
             </select>

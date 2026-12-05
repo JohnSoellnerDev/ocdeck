@@ -416,10 +416,6 @@ fn container_state(c: &Value) -> String {
 }
 
 /// Einzelner Pod (Ausgabe von `oc get pod NAME -o json`) mit allem, was zur Fehlersuche hilft.
-pub fn parse_pod_detail(json: &str) -> Result<PodDetail, OcError> {
-    Ok(pod_detail(&parse(json)?))
-}
-
 fn pod_detail(p: &Value) -> PodDetail {
     let (status, ready, restarts) = pod_status(p);
     let mut containers = Vec::new();
@@ -583,7 +579,11 @@ pub fn parse_service_target(json: &str, port: u16) -> Option<ServiceTarget> {
 
 /// Labels, mit denen ein Service seine Pods auswählt.
 pub fn parse_service_selector(json: &str) -> Vec<(String, String)> {
-    serde_json::from_str::<Value>(json).map(|v| label_map(&v, "/spec/selector")).unwrap_or_default()
+    serde_json::from_str::<Value>(json).map(|v| service_selector(&v)).unwrap_or_default()
+}
+
+pub fn service_selector(service: &Value) -> Vec<(String, String)> {
+    label_map(service, "/spec/selector")
 }
 
 /// Labels, mit denen ein Deployment, StatefulSet oder eine DeploymentConfig seine Pods auswählt.
@@ -591,7 +591,7 @@ pub fn parse_workload_selector(json: &str) -> Vec<(String, String)> {
     serde_json::from_str::<Value>(json).map(|v| workload_selector(&v)).unwrap_or_default()
 }
 
-fn workload_selector(v: &Value) -> Vec<(String, String)> {
+pub fn workload_selector(v: &Value) -> Vec<(String, String)> {
     let labels = label_map(v, "/spec/selector/matchLabels");
     if labels.is_empty() { label_map(v, "/spec/selector") } else { labels }
 }
@@ -632,8 +632,9 @@ pub fn outside_paths(pod: &Value, port: u16, services: &Value, routes: &Value, i
     }
     let mut out = Vec::new();
     for route in items(routes) {
-        let backends: Vec<String> = std::iter::once(route.pointer("/spec/to"))
-            .flatten()
+        let backends: Vec<String> = route
+            .pointer("/spec/to")
+            .into_iter()
             .chain(list(route, "/spec/alternateBackends"))
             .filter_map(|b| text(b, "/name"))
             .collect();
@@ -961,7 +962,7 @@ mod tests {
                     "lastState": {"terminated": {"exitCode": 1, "reason": "Error", "finishedAt": "2026-11-13T11:40:57Z",
                         "message": " SMTP_HOST fehlt\n"}}}]}
         });
-        let d = parse_pod_detail(&json.to_string()).unwrap();
+        let d = pod_detail(&json);
         assert_eq!((d.status.as_str(), d.severity, d.restarts, d.node.as_deref()), ("CrashLoopBackOff", "error", 7, Some("node-1")));
         assert_eq!(d.containers.len(), 2);
         assert!(d.containers[0].init && d.containers[0].state == "beendet: Completed");

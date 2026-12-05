@@ -16,7 +16,6 @@
     findForward,
     isFavorite,
     openExternal,
-    saveSettings,
     selectProfile,
     toggleFavorite,
     ui,
@@ -26,7 +25,6 @@
   import type { NamespaceInfo, PodInfo, RouteInfo, ServiceInfo, WorkloadInfo } from './types';
 
   const REFRESH_MS = 5000;
-  const OLD_FAV_KEY = 'ocdeck-favorites';
   const LAST_KEY = 'ocdeck-last-namespace';
 
   let namespaces = $state<NamespaceInfo[]>([]);
@@ -58,15 +56,6 @@
     } catch {
       // Dann gilt es nur bis zum Neuladen.
     }
-  }
-
-  // Favoriten lagen früher nur im Browser. Einmalig zu den Einstellungen umziehen.
-  const old = readJson<string[]>(OLD_FAV_KEY, []);
-  if (old.length > 0) {
-    const moved = old.map((f) => f.split('|')).filter((p) => p.length === 2).map(([context, namespace]) => ({ context, namespace }));
-    void attempt(() => saveSettings({ favorites: [...ui.settings.favorites, ...moved] })).then((ok) => {
-      if (ok) localStorage.removeItem(OLD_FAV_KEY);
-    });
   }
 
   const isFav = (ns: string) => isFavorite(ui.context, ns);

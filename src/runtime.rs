@@ -60,19 +60,15 @@ pub fn remove(dir: &Path, pid: u32) {
     }
 }
 
-/// Eine Anfrage an die lokale Schnittstelle. Liefert Statuscode und JSON-Antwort.
-pub async fn request(rt: &Runtime, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+/// Eine Anfrage ohne Körper an die lokale Schnittstelle. Liefert Statuscode und JSON-Antwort.
+pub async fn request(rt: &Runtime, method: &str, path: &str) -> Result<(u16, Value), String> {
     let err = |e: io::Error| format!("ocdeck auf Port {} antwortet nicht: {e}", rt.port);
     let mut stream = TcpStream::connect(("127.0.0.1", rt.port)).await.map_err(err)?;
-    let body = body.map(Value::to_string).unwrap_or_default();
     let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nx-ocdeck-token: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-        rt.port,
-        rt.token,
-        body.len()
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nx-ocdeck-token: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        rt.port, rt.token
     );
     stream.write_all(head.as_bytes()).await.map_err(err)?;
-    stream.write_all(body.as_bytes()).await.map_err(err)?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).await.map_err(err)?;
     let text = String::from_utf8_lossy(&raw);
@@ -83,5 +79,5 @@ pub async fn request(rt: &Runtime, method: &str, path: &str, body: Option<&Value
 
 /// Läuft unter diesen Angaben wirklich ein ocdeck?
 pub async fn alive(rt: &Runtime) -> bool {
-    matches!(request(rt, "GET", "/api/session", None).await, Ok((200, _)))
+    matches!(request(rt, "GET", "/api/session").await, Ok((200, _)))
 }

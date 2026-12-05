@@ -1,7 +1,7 @@
 //! Hintergrundaufgaben, die den Nutzer auf Probleme hinweisen.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -88,11 +88,19 @@ pub fn crash_watch(app: Arc<App>) {
             if !settings.notifications {
                 continue;
             }
+            // Cluster ohne Anmeldung oder Verbindung: Ihre übrigen Favoriten warten bis zum nächsten
+            // Durchlauf, die der anderen Cluster kommen trotzdem dran.
+            let mut down: HashSet<&str> = HashSet::new();
             for fav in &settings.favorites {
+                if down.contains(fav.context.as_str()) {
+                    continue;
+                }
                 let pods = match cluster::pods(&app.oc, &fav.context, &fav.namespace).await {
                     Ok(p) => p,
-                    // Ohne Anmeldung oder Verbindung gibt es nichts zu melden; der nächste Durchlauf versucht es wieder.
-                    Err(e) if matches!(e.kind, OcErrorKind::Unauthorized | OcErrorKind::Unreachable) => break,
+                    Err(e) if matches!(e.kind, OcErrorKind::Unauthorized | OcErrorKind::Unreachable) => {
+                        down.insert(&fav.context);
+                        continue;
+                    }
                     Err(_) => continue,
                 };
                 for pod in pods.iter().filter(|p| p.severity == "error" && p.restarts >= 3) {
