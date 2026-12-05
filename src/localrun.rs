@@ -366,11 +366,13 @@ fn cli_path() -> Option<PathBuf> {
     resolve_program("ocdeck").or_else(|| dirs::home_dir().map(|h| h.join(".cargo/bin/ocdeck")).filter(|p| p.is_file()))
 }
 
-/// Ein Programm als absoluter Pfad: wie angegeben, falls es einer ist, sonst über PATH.
+/// Ein Programm als absoluter Pfad: wie angegeben, falls es einer ist, sonst über PATH. Links bleiben
+/// stehen: Ihr Ziel kann mit einem Update wechseln (etwa bei Homebrew), und der Pfad landet in der
+/// Run-Konfiguration.
 fn resolve_program(name: &str) -> Option<PathBuf> {
     let given = Path::new(name);
     if given.components().count() > 1 {
-        return std::fs::canonicalize(given).ok();
+        return std::path::absolute(given).ok().filter(|p| p.is_file());
     }
     let exts: &[&str] = if cfg!(windows) { &["", ".exe"] } else { &[""] };
     std::env::split_paths(&std::env::var_os("PATH")?)
@@ -776,5 +778,20 @@ mod tests {
         setups.insert("orders-api-orders".to_string(), setup("test", "orders", "deployment/orders-api"));
         assert_eq!(new_id(&setups, "prod", "orders", "deployment/orders-api"), "orders-api-2");
         assert!(valid_id("orders-api-2") && !valid_id("../x") && !valid_id(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_given_program_keeps_its_links() {
+        let dir = std::env::temp_dir().join(format!("ocdeck-program-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("Cellar/1.0")).unwrap();
+        std::fs::write(dir.join("Cellar/1.0/oc"), "").unwrap();
+        std::os::unix::fs::symlink(dir.join("Cellar/1.0/oc"), dir.join("oc")).unwrap();
+        let linked = dir.join("oc");
+        let found = resolve_program(&linked.display().to_string());
+        let missing = resolve_program(&dir.join("kein-oc").display().to_string());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Some(linked));
+        assert_eq!(missing, None);
     }
 }
