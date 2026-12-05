@@ -3,7 +3,6 @@
 mod actuator;
 mod cluster;
 mod debug;
-mod diagnose;
 mod disk;
 mod error;
 mod events;
