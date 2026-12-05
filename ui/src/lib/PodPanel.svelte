@@ -1,13 +1,14 @@
 <script lang="ts">
   // Details zu einem Pod: oben die wahrscheinliche Ursache, wenn er nicht läuft, darunter die Container mit
   // Zustand und dem Ende des vorherigen Laufs, zuletzt die Ereignisse.
-  import { untrack } from 'svelte';
   import { api, ApiError } from './api';
   import Icon from './Icon.svelte';
   import { age, attempt, errorText, imageTag, isProtected, notify, showLogs, ui } from './state.svelte';
   import type { Diagnosis, EventInfo, PodDetail } from './types';
 
   let { context, namespace, name, reload }: { context: string; namespace: string; name: string; reload: () => void } = $props();
+
+  const REFRESH_MS = 5000;
 
   let detail = $state<PodDetail | null>(null);
   let events = $state<EventInfo[]>([]);
@@ -24,16 +25,9 @@
   $effect(() => {
     const pod = name;
     let current = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     // Die Zeilen eines beendeten Laufs ändern sich nicht mehr; sie kommen nur neu, wenn sich der Lauf ändert.
     let tailFor = '';
-    untrack(() => {
-      detail = null;
-      events = [];
-      diagnosis = null;
-      tail = [];
-      problem = null;
-      confirmDelete = false;
-    });
     const loadTail = async (want: NonNullable<Diagnosis['logs']>, key: string) => {
       try {
         const r = await api.logTail(context, namespace, pod, want.container, want.previous);
@@ -66,11 +60,15 @@
         problem = e instanceof ApiError && e.kind === 'not_found' ? 'Diesen Pod gibt es nicht mehr.' : errorText(e);
       }
     };
-    void load();
-    const timer = setInterval(load, 5000);
+    // Erst nach der Antwort wieder fragen; bei einem langsamen Cluster überholten sich die Anfragen sonst.
+    const poll = async () => {
+      await load();
+      if (current) timer = setTimeout(poll, REFRESH_MS);
+    };
+    void poll();
     return () => {
       current = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   });
 

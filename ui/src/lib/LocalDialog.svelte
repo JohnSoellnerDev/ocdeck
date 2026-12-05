@@ -29,6 +29,8 @@
   let viaIde = $state(true);
   let projectTimer: ReturnType<typeof setTimeout> | undefined;
   let portTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Zählt die Abrufe der Vorschau; nach mehreren Port-Änderungen zählt nur die Antwort auf den letzten. */
+  let previewRequest = 0;
 
   const close = () => (ui.localDialog = null);
   /** Zum Vergleich von Ordner- und Dienstnamen: `Payment_API` passt zu `payment-api`. */
@@ -69,8 +71,10 @@
   }
 
   async function load(first = false) {
+    const mine = ++previewRequest;
     try {
       const p = await api.localPreview(target, moved);
+      if (mine !== previewRequest) return;
       preview = p;
       problem = null;
       if (first) {
@@ -80,7 +84,7 @@
         if (project) checkProject();
       }
     } catch (e) {
-      problem = errorText(e);
+      if (mine === previewRequest) problem = errorText(e);
     }
   }
 
