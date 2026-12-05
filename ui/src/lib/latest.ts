@@ -35,20 +35,18 @@ export class Newest {
    * Erfüllt sich, sobald die Antwort angewandt ist, der Fehler gemeldet oder der Abruf abgesagt. Darum
    * ist `fail` hier Pflicht: Ein Fehler ohne Empfänger ließe das Versprechen offen.
    */
-  run<T>(request: () => Promise<T>, apply: (value: T) => void, { fail, delay }: { fail: (e: unknown) => void; delay?: number }): Promise<void> {
+  run<T>(request: () => Promise<T>, apply: (value: T) => void, { fail, delay }: Options & { fail: (e: unknown) => void }): Promise<void> {
     this.#cancel();
     return new Promise((settled) => {
-      const settling =
-        <A extends unknown[]>(f: (...args: A) => void) =>
-        (...args: A) => {
-          try {
-            f(...args);
-          } finally {
-            settled();
-          }
-        };
-      const cancel = latest(request, settling(apply), { fail: settling(fail), delay });
-      this.#cancel = settling(cancel);
+      const after = (f: () => void) => {
+        try {
+          f();
+        } finally {
+          settled();
+        }
+      };
+      const cancel = latest(request, (value) => after(() => apply(value)), { fail: (e) => after(() => fail(e)), delay });
+      this.#cancel = () => after(cancel);
     });
   }
 
