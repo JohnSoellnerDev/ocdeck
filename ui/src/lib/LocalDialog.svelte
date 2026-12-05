@@ -299,7 +299,7 @@
                 <Icon name={f.secret ? 'lock' : 'file'} size={13} />
                 <code class="grow">{f.pod_path}</code>
                 {#if f.secret}<span class="lsbadge">Secret</span>{/if}
-                {#each fileNotes as n (n.text)}<span class="lsfnote"><Icon name="warn" size={12} />{n.text}</span>{/each}
+                {#each fileNotes as n (n.text)}<span class="iconnote lsfnote"><Icon name="warn" size={12} />{n.text}</span>{/each}
               </div>
             {/each}
             <div class="lsfoot faint">Kopien unter <code title={preview.files_dir}>{preview.files_dir_short}</code></div>
@@ -511,17 +511,6 @@
   }
   .lstab.warn.on {
     border-color: var(--warn);
-  }
-  .lsfnote {
-    display: inline-flex;
-    align-items: flex-start;
-    gap: 5px;
-    color: var(--fg2);
-    font-size: var(--fs-xs);
-  }
-  .lsfnote :global(svg) {
-    flex: none;
-    margin-top: 2px;
   }
   .lsfnote {
     flex-basis: 100%;

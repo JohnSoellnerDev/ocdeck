@@ -282,6 +282,7 @@
 
 <style>
   .explorer {
+    position: relative;
     flex: 1;
     min-height: 0;
     display: flex;
@@ -401,8 +402,5 @@
   }
   .chip.done :global(svg) {
     color: var(--ok);
-  }
-  .explorer {
-    position: relative;
   }
 </style>
