@@ -30,15 +30,31 @@ pub struct NamespaceInfo {
     pub phase: String,
 }
 
+/// Wie die Oberfläche einen Zustand einfärbt.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Ok,
+    Warn,
+    Error,
+}
+
+/// Die Spalten STATUS, READY und RESTARTS von `oc get pods`.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct PodState {
+    /// Running, CrashLoopBackOff, Init:0/1 ...
+    pub status: String,
+    pub severity: Severity,
+    /// Bereite Container von allen, etwa "1/2".
+    pub ready: String,
+    pub restarts: u64,
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 pub struct PodInfo {
     pub name: String,
-    /// Wie in `oc get pods`: Running, CrashLoopBackOff, Init:0/1 ...
-    pub status: String,
-    /// "ok", "warn" oder "error" für die Einfärbung.
-    pub severity: &'static str,
-    pub ready: String,
-    pub restarts: u64,
+    #[serde(flatten)]
+    pub state: PodState,
     pub created: Option<String>,
     pub images: Vec<String>,
     /// Name des Deployments/StatefulSets, zu dem der Pod gehört.
@@ -91,10 +107,8 @@ pub struct ContainerDetail {
 #[derive(Debug, PartialEq, Serialize)]
 pub struct PodDetail {
     pub name: String,
-    pub status: String,
-    pub severity: &'static str,
-    pub ready: String,
-    pub restarts: u64,
+    #[serde(flatten)]
+    pub state: PodState,
     pub created: Option<String>,
     pub node: Option<String>,
     pub workload: Option<String>,
@@ -191,8 +205,7 @@ pub fn parse_namespaces(v: &Value) -> Vec<NamespaceInfo> {
     out
 }
 
-/// Bildet die STATUS-Spalte von `oc get pods` nach.
-fn pod_status(pod: &Value) -> (String, String, u64) {
+fn pod_state(pod: &Value) -> PodState {
     let mut reason = text(pod, "/status/reason")
         .filter(|s| !s.is_empty())
         .or_else(|| text(pod, "/status/phase"))
@@ -254,19 +267,17 @@ fn pod_status(pod: &Value) -> (String, String, u64) {
     if pod.pointer("/metadata/deletionTimestamp").is_some() {
         reason = "Terminating".into();
     }
-    (reason, format!("{ready}/{total}"), restarts)
+    PodState { severity: severity(&reason, ready == total), status: reason, ready: format!("{ready}/{total}"), restarts }
 }
 
-fn severity(status: &str, ready: &str) -> &'static str {
+fn severity(status: &str, all_ready: bool) -> Severity {
     match status {
-        "Running" => {
-            let all_ready = ready.split_once('/').is_some_and(|(a, b)| a == b);
-            if all_ready { "ok" } else { "warn" }
-        }
-        "Completed" | "Succeeded" => "ok",
-        "Pending" | "ContainerCreating" | "PodInitializing" | "Terminating" | "NotReady" => "warn",
-        s if s.starts_with("Init:") && s[5..].chars().next().is_some_and(|c| c.is_ascii_digit()) => "warn",
-        _ => "error",
+        "Running" if all_ready => Severity::Ok,
+        "Completed" | "Succeeded" => Severity::Ok,
+        "Running" | "Pending" | "ContainerCreating" | "PodInitializing" | "Terminating" | "NotReady" => Severity::Warn,
+        // Init:0/1 wartet nur auf die Init-Container; Init:Error und Init:CrashLoopBackOff sind Fehler.
+        s if s.strip_prefix("Init:").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) => Severity::Warn,
+        _ => Severity::Error,
     }
 }
 
@@ -284,13 +295,9 @@ fn owner_workload(pod: &Value) -> Option<String> {
 pub fn parse_pods(v: &Value) -> Vec<PodInfo> {
     let mut out: Vec<PodInfo> = items(v)
         .filter_map(|p| {
-            let (status, ready, restarts) = pod_status(p);
             Some(PodInfo {
                 name: text(p, "/metadata/name")?,
-                severity: severity(&status, &ready),
-                status,
-                ready,
-                restarts,
+                state: pod_state(p),
                 created: text(p, "/metadata/creationTimestamp"),
                 images: list(p, "/spec/containers").filter_map(|c| text(c, "/image")).collect(),
                 workload: owner_workload(p),
@@ -365,7 +372,6 @@ fn container_state(c: &Value) -> String {
 /// Ein Pod (Ausgabe von `oc get pod NAME -o json`) mit seinen Containern, auch denen, die noch nicht
 /// gestartet sind.
 fn pod_detail(p: &Value) -> PodDetail {
-    let (status, ready, restarts) = pod_status(p);
     let containers = kube::containers(p)
         .map(|c| ContainerDetail {
             name: c.name.to_string(),
@@ -379,10 +385,7 @@ fn pod_detail(p: &Value) -> PodDetail {
         .collect();
     PodDetail {
         name: text(p, "/metadata/name").unwrap_or_default(),
-        severity: severity(&status, &ready),
-        status,
-        ready,
-        restarts,
+        state: pod_state(p),
         created: text(p, "/metadata/creationTimestamp"),
         node: text(p, "/spec/nodeName"),
         workload: owner_workload(p),
@@ -707,11 +710,18 @@ mod tests {
         parse_pods(&json!({"items": [pod]})).remove(0)
     }
 
+    fn state(status: &str, severity: Severity, ready: &str, restarts: u64) -> PodState {
+        PodState { status: status.into(), severity, ready: ready.into(), restarts }
+    }
+
     #[test]
     fn a_healthy_pod_is_running_and_ok() {
         let p = only(pod(json!({"phase": "Running", "containerStatuses": [
             {"ready": true, "restartCount": 1, "state": {"running": {"startedAt": "x"}}}]})));
-        assert_eq!((p.status.as_str(), p.ready.as_str(), p.restarts, p.severity), ("Running", "1/1", 1, "ok"));
+        assert_eq!(p.state, state("Running", Severity::Ok, "1/1", 1));
+        // Die Oberfläche liest den Zustand als Felder des Pods.
+        let wire = serde_json::to_value(&p).unwrap();
+        assert_eq!((&wire["severity"], &wire["ready"]), (&json!("ok"), &json!("1/1")));
         assert_eq!(p.workload.as_deref(), Some("payment-api"));
         assert_eq!(p.images, vec!["registry.example/payment-api:1.42.0"]);
     }
@@ -720,14 +730,14 @@ mod tests {
     fn a_crash_looping_pod_shows_the_waiting_reason() {
         let p = only(pod(json!({"phase": "Running", "containerStatuses": [
             {"ready": false, "restartCount": 7, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}]})));
-        assert_eq!((p.status.as_str(), p.ready.as_str(), p.restarts, p.severity), ("CrashLoopBackOff", "0/1", 7, "error"));
+        assert_eq!(p.state, state("CrashLoopBackOff", Severity::Error, "0/1", 7));
     }
 
     #[test]
     fn a_running_but_unready_pod_is_a_warning() {
         let p = only(pod(json!({"phase": "Running", "containerStatuses": [
             {"ready": false, "restartCount": 0, "state": {"running": {}}}]})));
-        assert_eq!((p.status.as_str(), p.severity), ("Running", "warn"));
+        assert_eq!(p.state, state("Running", Severity::Warn, "0/1", 0));
     }
 
     #[test]
@@ -735,16 +745,16 @@ mod tests {
         let waiting_init = only(pod(json!({"phase": "Pending",
             "initContainerStatuses": [{"state": {"waiting": {"reason": "PodInitializing"}}}],
             "containerStatuses": [{"ready": false, "restartCount": 0, "state": {"waiting": {"reason": "PodInitializing"}}}]})));
-        assert_eq!((waiting_init.status.as_str(), waiting_init.severity), ("Init:0/1", "warn"));
+        assert_eq!((waiting_init.state.status.as_str(), waiting_init.state.severity), ("Init:0/1", Severity::Warn));
 
         let failed_init = only(pod(json!({"phase": "Pending",
             "initContainerStatuses": [{"state": {"terminated": {"exitCode": 1, "reason": "Error"}}}]})));
-        assert_eq!((failed_init.status.as_str(), failed_init.severity), ("Init:Error", "error"));
+        assert_eq!((failed_init.state.status.as_str(), failed_init.state.severity), ("Init:Error", Severity::Error));
 
         let mut deleting = pod(json!({"phase": "Running", "containerStatuses": [
             {"ready": true, "restartCount": 0, "state": {"running": {}}}]}));
         deleting["metadata"]["deletionTimestamp"] = json!("2026-11-12T09:00:00Z");
-        assert_eq!(only(deleting).status, "Terminating");
+        assert_eq!(only(deleting).state.status, "Terminating");
     }
 
     #[test]
@@ -771,7 +781,8 @@ mod tests {
                         "message": " SMTP_HOST fehlt\n"}}}]}
         });
         let d = pod_detail(&json);
-        assert_eq!((d.status.as_str(), d.severity, d.restarts, d.node.as_deref()), ("CrashLoopBackOff", "error", 7, Some("node-1")));
+        assert_eq!(d.state, state("CrashLoopBackOff", Severity::Error, "0/1", 7));
+        assert_eq!(d.node.as_deref(), Some("node-1"));
         assert_eq!(d.containers.len(), 2);
         assert!(d.containers[0].init && d.containers[0].state == "beendet: Completed");
         let worker = &d.containers[1];
