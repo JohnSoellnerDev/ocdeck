@@ -42,9 +42,11 @@
         choices = r.namespaces.map((n) => n.name).filter((n) => c !== context || n !== base);
         if (!choices.includes(otherNamespace)) otherNamespace = sibling(base, choices);
       },
-      (e) => {
-        choices = [];
-        problem = errorText(e);
+      {
+        fail: (e) => {
+          choices = [];
+          problem = errorText(e);
+        },
       },
     );
   });
@@ -65,7 +67,7 @@
         left = a;
         right = b;
       },
-      (e) => (problem = errorText(e)),
+      { fail: (e) => (problem = errorText(e)) },
     );
   });
 

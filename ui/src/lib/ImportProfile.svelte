@@ -6,7 +6,8 @@
   import { dropzone } from './dropzone';
   import Modal from './Modal.svelte';
   import { parseShared } from './share';
-  import { ui } from './state.svelte';
+
+  let { onclose }: { onclose: () => void } = $props();
 
   let text = $state('');
   let problem = $state<string | null>(null);
@@ -16,12 +17,10 @@
 
   onMount(() => area?.focus());
 
-  const close = () => (ui.dialog = null);
-
   function take(input: string) {
     try {
       importShared(parseShared(input));
-      close();
+      onclose();
     } catch (e) {
       problem = e instanceof Error ? e.message : String(e);
     }
@@ -38,7 +37,7 @@
   }
 </script>
 
-<Modal onclose={close}>
+<Modal {onclose}>
   <div
     class="importwin"
     class:drag={dragging}
@@ -79,7 +78,7 @@
           onchange={(e) => void fromFile(e.currentTarget.files?.[0])}
         />
         <span class="sp"></span>
-        <button type="button" class="btn" onclick={close}>Abbrechen</button>
+        <button type="button" class="btn" onclick={onclose}>Abbrechen</button>
         <button class="btn pri" disabled={!text.trim()}>Weiter</button>
       </div>
     </form>

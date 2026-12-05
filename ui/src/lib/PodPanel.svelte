@@ -79,7 +79,7 @@
   function open(view: 'files' | 'shell') {
     if (!detail) return;
     const containers = detail.containers.filter((c) => !c.init).map((c) => c.name);
-    ui.dialog = { kind: view, pod: { context, namespace, pod: name, containers } };
+    ui.dialog = { kind: view, session: { context, namespace, pod: name, containers } };
   }
 
   async function remove() {

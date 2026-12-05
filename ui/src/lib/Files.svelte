@@ -8,10 +8,10 @@
   import { attempt, errorText, notify } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { isProtected, ui, type PodSession } from './state.svelte';
+  import { isProtected, type PodSession } from './state.svelte';
   import type { FileContent, FileEntry, Listing } from './types';
 
-  let { session }: { session: PodSession } = $props();
+  let { session, onclose }: { session: PodSession; onclose: () => void } = $props();
 
   // Der Pod bleibt, solange der Dialog offen ist; gewechselt wird nur der Container.
   let container = $state(untrack(() => session.containers[0] ?? ''));
@@ -370,17 +370,13 @@
     refreshing = false;
   }
 
-  function close() {
-    ui.dialog = null;
-  }
-
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       if (pending) pending = null;
       else if (confirmDelete || newFolder !== null) {
         confirmDelete = null;
         newFolder = null;
-      } else guard(close);
+      } else guard(onclose);
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !currentIsDir) {
       e.preventDefault();
       if (dirty) void save();
@@ -446,7 +442,7 @@
 
 <!-- Escape und Schließen regelt `onKey`: erst Rückfragen schließen, und Ungespeichertes nicht verwerfen. -->
 <Modal>
-  <div class="filewin" role="dialog" aria-label="Dateien">
+  <div class="filewin" role="dialog" aria-label="Dateien" tabindex="-1">
     <header class="row">
       <Icon name="folder" />
       <code class="grow ell">{session.pod}</code>
@@ -459,7 +455,7 @@
       <button class="icon" class:spin={refreshing} aria-label="Aktualisieren" title="Aktualisieren" onclick={refresh}>
         <Icon name="refresh" />
       </button>
-      <button class="icon" aria-label="Dateien schließen" onclick={() => guard(close)}><Icon name="x" /></button>
+      <button class="icon" aria-label="Dateien schließen" onclick={() => guard(onclose)}><Icon name="x" /></button>
     </header>
 
     {#if pending}

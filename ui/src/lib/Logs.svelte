@@ -150,7 +150,7 @@
           r.lines.forEach(add);
           if (r.lines.length === 0) note = 'Der vorherige Lauf hat nichts ausgegeben.';
         },
-        (e) => (note = errorText(e)),
+        { fail: (e) => (note = errorText(e)) },
       );
     }
     if (!key) return;

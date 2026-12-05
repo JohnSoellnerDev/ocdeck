@@ -4,14 +4,14 @@
   // Wunsch nach; die Pods starten dafür neu.
   import { onMount } from 'svelte';
   import { api, type WorkloadRef } from './api';
-  import { Busy, errorText, notify } from './feedback.svelte';
+  import { attempt, Busy, errorText, notify } from './feedback.svelte';
   import { KIND_LABEL } from './format';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { isProtected, ui } from './state.svelte';
+  import { isProtected } from './state.svelte';
   import type { LoggerInfo } from './types';
 
-  let { target }: { target: WorkloadRef } = $props();
+  let { target, onclose }: { target: WorkloadRef; onclose: () => void } = $props();
 
   /** Mehr Zeilen auf einmal liest niemand; die Suche grenzt ein. */
   const LIMIT = 60;
@@ -41,7 +41,6 @@
   let closed = false;
 
   const locked = $derived(isProtected(target.context));
-  const close = () => (ui.dialog = null);
 
   async function load() {
     clearTimeout(timer);
@@ -94,38 +93,35 @@
 
   const set = (name: string, level: string | null) =>
     busy.run(async () => {
-      try {
+      await attempt(async () => {
         const r = await api.setLogger(target, name, level);
         if (r.failed.length > 0) notify(`${name}: in ${r.failed.length} von ${r.pods} Pods nicht gesetzt. ${r.failed[0].message}`, 'err');
         else notify(level ? `${name} auf ${level}` : `${name} zurückgesetzt`);
-      } finally {
-        // Auch nach einem Fehler: Die Auswahl soll zeigen, was im Dienst wirklich gilt.
-        await load();
-      }
+      });
+      // Auch nach einem Fehler: Die Auswahl soll zeigen, was im Dienst wirklich gilt.
+      await load();
     });
 
   const expose = () =>
     busy.run(async () => {
-      try {
-        await api.exposeLoggers(target);
+      if (await attempt(() => api.exposeLoggers(target))) {
         notify(`${target.name} startet mit freigegebenem /loggers neu`);
         pollUntil = Date.now() + RESTART_WAIT;
         gaveUp = false;
-      } finally {
-        await load();
       }
+      await load();
     });
 
   async function conceal() {
-    if (await busy.run(() => api.concealLoggers(target), `${target.name} startet ohne Freigabe neu`)) close();
+    if (await busy.run(() => api.concealLoggers(target), `${target.name} startet ohne Freigabe neu`)) onclose();
   }
 </script>
 
-<Modal onclose={close}>
-  <div class="logwin" role="dialog" aria-label="Log-Level von {target.name}">
+<Modal {onclose}>
+  <div class="logwin" role="dialog" aria-label="Log-Level von {target.name}" tabindex="-1">
     <header class="row">
       <h2 class="grow ell">Log-Level · {target.name}</h2>
-      <button class="icon" aria-label="Schließen" onclick={close}><Icon name="x" /></button>
+      <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
     </header>
     {#if phase === 'loading'}
       <div class="mut">Suche den Actuator …</div>

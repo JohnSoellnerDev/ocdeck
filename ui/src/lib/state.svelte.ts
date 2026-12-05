@@ -28,7 +28,7 @@ export type PodSession = { context: string; namespace: string; pod: string; cont
 export type Dialog =
   | { kind: 'palette' }
   | { kind: 'import' }
-  | { kind: 'shell' | 'files'; pod: PodSession }
+  | { kind: 'shell' | 'files'; session: PodSession }
   | { kind: 'loggers' | 'local'; target: WorkloadRef };
 
 export type UiState = {
@@ -100,6 +100,11 @@ export const ui = $state<UiState>({
   local: [],
   localSetups: {},
 });
+
+/** Schließt diesen Dialog, falls er noch offen ist; eine späte Antwort soll keinen anderen schließen. */
+export function closeDialog(d: Dialog) {
+  if (ui.dialog === d) ui.dialog = null;
+}
 
 /** Darf ocdeck in diesem Cluster nichts verändern? */
 export const isProtected = (context: string) => ui.settings.protected_contexts.includes(context);
@@ -213,27 +218,28 @@ export async function start() {
   void subscribe(onEvent, onConnection);
 }
 
-function setForwards(list: ForwardStatus[]) {
+async function loadProfiles() {
+  ui.profiles = (await api.profiles()).profiles;
+  if (!ui.profiles.some((p) => p.id === ui.selected)) ui.selected = ui.profiles[0]?.id ?? null;
+}
+
+async function loadForwards() {
   const next: Record<string, ForwardStatus> = {};
-  for (const f of list) next[fwKey(f.profile_id, f.forward_id)] = f;
+  for (const f of (await api.forwards()).forwards) next[fwKey(f.profile_id, f.forward_id)] = f;
   ui.forwards = next;
 }
 
+async function loadCommands() {
+  ui.commands = (await api.commands()).commands;
+}
+
+async function loadSettings() {
+  ui.settings = await api.settings();
+}
+
 /** Lädt alles, was der Kern sonst über Ereignisse meldet. */
-async function loadSynced() {
-  const [profiles, forwards, commands, settings] = await Promise.all([
-    api.profiles(),
-    api.forwards(),
-    api.commands(),
-    api.settings(),
-    loadDebugSessions(),
-    loadLocalRuns(),
-  ]);
-  ui.profiles = profiles.profiles;
-  setForwards(forwards.forwards);
-  ui.commands = commands.commands;
-  ui.settings = settings;
-  if (!ui.profiles.some((p) => p.id === ui.selected)) ui.selected = ui.profiles[0]?.id ?? null;
+function loadSynced() {
+  return Promise.all([loadProfiles(), loadForwards(), loadCommands(), loadSettings(), loadDebugSessions(), loadLocalRuns()]);
 }
 
 async function resync() {
@@ -271,7 +277,7 @@ function onEvent(e: ServerEvent) {
       notify(e.data.text, e.data.problem ? 'err' : 'ok');
       break;
     case 'settings':
-      void api.settings().then((s) => (ui.settings = s)).catch(() => {});
+      void loadSettings().catch(() => {});
       break;
     case 'debug':
       void loadDebugSessions().catch(() => {});

@@ -1,8 +1,9 @@
 <script lang="ts">
   // Die Zeile zu einer Debug-Sitzung: wie weit Pod und IntelliJ sind, dazu Verbinden, Trennen und
   // Beenden. Steht unter dem Dienst in der Pod-Liste und über seinen Logs.
-  import { api, workloadRef, type WorkloadRef } from './api';
+  import { api, workloadRef } from './api';
   import { Busy } from './feedback.svelte';
+  import type { Tone } from './format';
   import { debugForward, debugSession, isProtected, loadDebugSessions } from './state.svelte';
   import type { WorkloadInfo } from './types';
 
@@ -19,7 +20,7 @@
   const session = $derived(debugSession(ref));
 
   type Line = {
-    tone: 'ok' | 'warn' | 'err';
+    tone: Exclude<Tone, 'off'>;
     text: string;
     /** Der Forward läuft nicht und lässt sich neu öffnen. */
     connect: boolean;
@@ -48,9 +49,9 @@
     }
   });
 
-  async function act(call: (w: WorkloadRef) => Promise<unknown>, done: string) {
+  async function act(call: () => Promise<unknown>, done: string) {
     await busy.run(async () => {
-      await call(ref);
+      await call();
       await loadDebugSessions();
     }, done);
     reload();
@@ -62,12 +63,12 @@
     <span class="dot {line.tone}"></span>
     <span class="grow ell" title={line.text}>{line.text}</span>
     {#if line.connect}
-      <button class="btn sm" disabled={busy.on} onclick={() => act(api.connectDebug, 'Debug-Forward offen')}>Verbinden</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.connectDebug(ref), 'Debug-Forward offen')}>Verbinden</button>
     {/if}
     {#if !locked}
-      <button class="btn sm" disabled={busy.on} onclick={() => act(api.stopDebug, `${w.name} startet ohne Debugger neu`)}>Beenden</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.stopDebug(ref), `${w.name} startet ohne Debugger neu`)}>Beenden</button>
     {:else if session}
-      <button class="btn sm" disabled={busy.on} onclick={() => act(api.disconnectDebug, 'Debugger getrennt')}>Trennen</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.disconnectDebug(ref), 'Debugger getrennt')}>Trennen</button>
     {/if}
   </div>
   {#if line.listen !== null}

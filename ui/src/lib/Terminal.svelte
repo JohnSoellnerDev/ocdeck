@@ -7,9 +7,9 @@
   import { shellUrl } from './api';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { ui, type PodSession } from './state.svelte';
+  import type { PodSession } from './state.svelte';
 
-  let { session }: { session: PodSession } = $props();
+  let { session, onclose }: { session: PodSession; onclose: () => void } = $props();
   let host = $state<HTMLElement>();
   // Der Pod bleibt, solange der Dialog offen ist; gewechselt wird nur der Container.
   let container = $state(untrack(() => session.containers[0] ?? ''));
@@ -54,7 +54,7 @@
 
 <!-- Schließt nur über den Knopf: Escape braucht das Terminal selbst (etwa für vi), und ein Klick daneben soll keine Sitzung beenden. -->
 <Modal>
-  <div class="termwin" role="dialog" aria-label="Terminal">
+  <div class="termwin" role="dialog" aria-label="Terminal" tabindex="-1">
     <header class="row">
       <Icon name="terminal" />
       <code class="grow ell">{session.pod}</code>
@@ -63,7 +63,7 @@
           {#each session.containers as c (c)}<option value={c}>{c}</option>{/each}
         </select>
       {/if}
-      <button class="icon" aria-label="Terminal schließen" onclick={() => (ui.dialog = null)}><Icon name="x" /></button>
+      <button class="icon" aria-label="Terminal schließen" onclick={onclose}><Icon name="x" /></button>
     </header>
     <div class="term" bind:this={host}></div>
   </div>
