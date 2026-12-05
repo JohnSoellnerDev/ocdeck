@@ -186,34 +186,39 @@ pub fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -
 }
 
 /// Der Patch zum Beenden: Agent heraus, Probes und Anzahl der Pods wie vorher, Annotation weg.
-/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. `None`: nichts zu tun.
+/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. Heißt der vermerkte
+/// Container inzwischen anders, gilt der mit dem Agenten; gibt es auch den nicht mehr, kommen
+/// trotzdem Anzahl und Annotation zurück. `None`: nichts zu tun.
 pub fn stop_patch(workload: &Value) -> Option<Value> {
     let old = before(workload);
     let containers: Vec<&Value> = list(workload, "/spec/template/spec/containers").collect();
-    let container = match &old {
-        Some(b) => containers.iter().find(|c| text(c, "/name").as_deref() == Some(b.container.as_str())).copied(),
-        None => containers.iter().find(|c| has_agent(c)).copied(),
-    }?;
-    let mut c = json!({"name": text(container, "/name").unwrap_or_default()});
-    match without_agent(&tool_options(container)) {
-        Some(Some(rest)) => c["env"] = json!([{"name": VAR, "value": rest}]),
-        Some(None) => c["env"] = json!([{"name": VAR, "$patch": "delete"}]),
-        None => {}
+    let named = old.as_ref().and_then(|b| containers.iter().find(|c| text(c, "/name").as_deref() == Some(b.container.as_str())));
+    let container = named.or_else(|| containers.iter().find(|c| has_agent(c)));
+    if old.is_none() && container.is_none() {
+        return None;
     }
     let mut patch = json!({});
     if let Some(b) = &old {
-        if let Some(probe) = &b.liveness {
-            c["livenessProbe"] = probe.clone();
-        }
-        if let Some(probe) = &b.startup {
-            c["startupProbe"] = probe.clone();
-        }
         if let Some(r) = b.replicas {
             patch["spec"] = json!({"replicas": r});
         }
         patch["metadata"] = json!({"annotations": {MARK: null}});
     }
-    patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
+    if let Some(container) = container {
+        let mut c = json!({"name": text(container, "/name").unwrap_or_default()});
+        match without_agent(&tool_options(container)) {
+            Some(Some(rest)) => c["env"] = json!([{"name": VAR, "value": rest}]),
+            Some(None) => c["env"] = json!([{"name": VAR, "$patch": "delete"}]),
+            None => {}
+        }
+        if let Some(probe) = old.as_ref().and_then(|b| b.liveness.as_ref()) {
+            c["livenessProbe"] = probe.clone();
+        }
+        if let Some(probe) = old.as_ref().and_then(|b| b.startup.as_ref()) {
+            c["startupProbe"] = probe.clone();
+        }
+        patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
+    }
     Some(patch)
 }
 
@@ -577,6 +582,19 @@ mod tests {
         assert!(p.get("metadata").is_none() && p["spec"].get("replicas").is_none());
         // Nichts von ocdeck da: nichts zu tun.
         assert_eq!(stop_patch(&workload(1, json!({"name": "app"}), json!({}))), None);
+
+        // Der vermerkte Container heißt inzwischen anders: Es gilt der mit dem Agenten.
+        let marks = start["metadata"]["annotations"].clone();
+        let renamed = workload(1, json!({"name": "api", "env": [{"name": VAR, "value": AGENT}]}), marks.clone());
+        let p = stop_patch(&renamed).unwrap();
+        assert_eq!(
+            p["spec"]["template"]["spec"]["containers"][0],
+            json!({"name": "api", "env": [{"name": VAR, "$patch": "delete"}], "livenessProbe": liveness})
+        );
+        assert_eq!(p["spec"]["replicas"], 2);
+        // Auch der ist weg: Anzahl und Annotation kommen trotzdem zurück.
+        let gone = workload(1, json!({"name": "api"}), marks);
+        assert_eq!(stop_patch(&gone).unwrap(), json!({"metadata": {"annotations": {MARK: null}}, "spec": {"replicas": 2}}));
     }
 
     #[test]
