@@ -26,6 +26,7 @@ use crate::{
     cluster::{self, text},
     debug, disk,
     events::Event,
+    forward::Extra,
     hosts::{self, Target},
     intellij,
     local::{self, HostRoute, Link},
@@ -388,7 +389,9 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, String> {
         .collect();
     for l in &links {
         let key = (FORWARD_PROFILE.to_string(), l.forward_id.clone());
-        app.forwards.start_extra(key, context, &l.link.namespace, &l.link.target(), l.link.port, l.link.local_port, None);
+        let link = &l.link;
+        let extra = Extra { context, namespace: &link.namespace, target: &link.target(), remote_port: link.port, local_port: link.local_port, choose: None, drain: false };
+        app.forwards.start_extra(key, extra);
     }
     let run = {
         let mut open = app.local.open.lock().unwrap();
@@ -450,7 +453,8 @@ async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: 
     let mut pool = None;
     if !old.ports.is_empty() {
         let key = (FORWARD_PROFILE.to_string(), forward_id.clone());
-        app.forwards.start_draining(key, context, namespace, target, old.tunnel, tunnel, takeover::is_relay_pod);
+        let extra = Extra { context, namespace, target, remote_port: old.tunnel, local_port: tunnel, choose: Some(takeover::is_relay_pod), drain: true };
+        app.forwards.start_extra(key, extra);
         let state = Arc::new(Pool::default());
         let task = takeover::spawn_pool(tunnel, ports.iter().copied().collect(), state.clone());
         pool = Some((state, task));

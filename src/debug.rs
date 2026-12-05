@@ -40,7 +40,7 @@ use tokio::{
 use crate::{
     cluster::{self, list, text},
     events::Event,
-    forward::{ForwardManager, Key, States},
+    forward::{Extra, ForwardManager, Key, States},
     oc::{Oc, OcError},
     profiles::valid_resource_name,
     settings::SettingsStore,
@@ -336,10 +336,12 @@ impl Sessions {
     ) -> Result<Session, String> {
         let id = cluster::workload_key(context, namespace, target);
         let key: Key = (FORWARD_PROFILE.into(), id.clone());
+        // Der Forward zeigt auf den jüngsten Pod mit Agent, auch wenn der noch nicht bereit ist.
+        let to_agent = |local_port: u16| Extra { context, namespace, target, remote_port: REMOTE_PORT, local_port, choose: Some(is_target), drain: false };
         let mut open = self.open.lock().unwrap();
         if let Some(entry) = open.get_mut(&id) {
             // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
-            forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, entry.session.tunnel, Some(is_target));
+            forwards.start_extra(key.clone(), to_agent(entry.session.tunnel));
             if entry.bridge.is_finished() {
                 entry.bridge = self.spawn_bridge(key, &entry.session, forwards.states());
             }
@@ -365,7 +367,7 @@ impl Sessions {
             ide: Ide::Waiting,
             tunnel,
         };
-        forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, tunnel, Some(is_target));
+        forwards.start_extra(key.clone(), to_agent(tunnel));
         let bridge = self.spawn_bridge(key, &session, forwards.states());
         open.insert(id, Entry { session: session.clone(), bridge });
         Ok(session)
