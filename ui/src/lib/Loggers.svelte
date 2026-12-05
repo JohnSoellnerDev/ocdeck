@@ -9,7 +9,7 @@
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import { isProtected } from './state.svelte';
-  import type { LoggerInfo } from './types';
+  import type { LoggersReply } from './types';
 
   let { target, onclose }: { target: WorkloadRef; onclose: () => void } = $props();
 
@@ -21,15 +21,10 @@
   const RESTART_POLL = 2000;
   const RESTART_WAIT = 180_000;
 
-  let loggers = $state<LoggerInfo[]>([]);
-  let levels = $state<string[]>([]);
-  let pods = $state(0);
-  let phase = $state<'loading' | 'ready' | 'hidden' | 'starting' | 'error'>('loading');
-  /** ocdeck hat /loggers freigegeben. */
-  let exposed = $state(false);
-  let problem = $state<string | null>(null);
-  /** Routes und Ingresses, über die /loggers nach der Freigabe von außen erreichbar wäre. */
-  let outside = $state<string[]>([]);
+  /** Die letzte Antwort des Kerns; sie bleibt, wenn eine spätere Anfrage scheitert. */
+  let reply = $state<LoggersReply | null>(null);
+  /** Die letzte Anfrage ist gescheitert. */
+  let failure = $state<string | null>(null);
   /** Bis dahin wird nachgesehen; gilt schon beim Öffnen, falls eine Freigabe gerade erst begonnen hat. */
   let pollUntil = Date.now() + RESTART_WAIT;
   /** Die Pods sind in der Zeit nicht bereit geworden. */
@@ -41,29 +36,19 @@
   let closed = false;
 
   const locked = $derived(isProtected(target.context));
+  const loggers = $derived(reply?.state === 'ready' ? reply.loggers : []);
 
   async function load() {
     clearTimeout(timer);
     try {
-      const r = await api.loggers(target);
-      exposed = r.exposed;
-      problem = null;
-      if (r.state === 'ready') {
-        loggers = r.loggers;
-        levels = r.levels;
-        pods = r.pods;
-      } else if (r.state === 'hidden') {
-        outside = r.outside;
-      } else if (r.state === 'error') {
-        problem = r.message;
-      }
-      phase = r.state;
+      reply = await api.loggers(target);
+      failure = null;
     } catch (e) {
-      problem = errorText(e);
-      phase = 'error';
+      failure = errorText(e);
     }
-    // Nach der Freigabe starten die Pods neu, und der Actuator braucht einen Moment.
-    const waiting = phase === 'starting' || (phase === 'error' && exposed);
+    // Nach der Freigabe starten die Pods neu, und der Actuator braucht einen Moment; bis dahin antwortet
+    // er mit einem Fehler oder gar nicht.
+    const waiting = !!reply?.exposed && (failure !== null || reply.state === 'starting' || reply.state === 'error');
     if (waiting && !closed) {
       if (Date.now() < pollUntil) timer = setTimeout(() => void load(), RESTART_POLL);
       else gaveUp = true;
@@ -123,23 +108,25 @@
       <h2 class="grow ell">Log-Level · {target.name}</h2>
       <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
     </header>
-    {#if phase === 'loading'}
+    {#if failure}
+      <div class="banner err">{failure}</div>
+    {:else if !reply}
       <div class="mut">Suche den Actuator …</div>
-    {:else if phase === 'error'}
-      <div class="banner err">{problem}</div>
-    {:else if phase === 'starting'}
+    {:else if reply.state === 'error'}
+      <div class="banner err">{reply.message}</div>
+    {:else if reply.state === 'starting'}
       <div class="mut" data-phase="starting">
         {gaveUp ? 'Noch kein neuer Pod bereit. Die Pod-Liste zeigt, warum.' : 'Pods starten neu …'}
       </div>
-    {:else if phase === 'hidden'}
-      {#if exposed}
+    {:else if reply.state === 'hidden'}
+      {#if reply.exposed}
         <div class="banner err">Trotz Freigabe antwortet /actuator/loggers nicht.</div>
       {:else}
         <div data-phase="hidden">Der Dienst gibt /actuator/loggers nicht frei.</div>
         {#if !locked}
-          {#if outside.length > 0}
+          {#if reply.outside.length > 0}
             <div class="warn" data-outside>
-              Über {outside.join(', ')} wäre /actuator/loggers dann auch von außerhalb des Clusters erreichbar.
+              Über {reply.outside.join(', ')} wäre /actuator/loggers dann auch von außerhalb des Clusters erreichbar.
             </div>
           {/if}
           <div class="row">
@@ -151,6 +138,7 @@
         {/if}
       {/if}
     {:else}
+      {@const { levels, pods } = reply}
       <input class="in" bind:this={search} bind:value={filter} placeholder="Logger oder Paket" aria-label="Logger suchen" />
       <div class="lglist">
         {#each matches.slice(0, LIMIT) as l (`${l.group}:${l.name}`)}
@@ -195,7 +183,7 @@
         {pods === 1 ? 'Gilt bis zum nächsten Neustart des Pods.' : `Gilt in allen ${pods} Pods bis zu ihrem nächsten Neustart.`}
       </div>
     {/if}
-    {#if exposed && !locked && phase !== 'loading'}
+    {#if reply?.exposed && !locked}
       <div class="row lgfoot">
         <span class="grow"></span>
         <button class="btn sm" disabled={busy.on} onclick={conceal}>Freigabe beenden</button>
