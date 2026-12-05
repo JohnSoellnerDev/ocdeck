@@ -61,7 +61,7 @@ pub fn forward_alerts(app: Arc<App>) {
                 tokio::time::sleep(delay).await;
                 let now = app.forwards.statuses().into_iter().find(|s| s.profile_id == profile_id && s.forward_id == forward_id);
                 let Some(now) = now.filter(|s| !matches!(s.state, FwState::Active | FwState::Stopped)) else { return };
-                let Some(profile) = app.store.get(&profile_id) else { return };
+                let Ok(profile) = app.store.get(&profile_id) else { return };
                 let target = profile.forwards.iter().find(|f| f.id == forward_id).map(|f| f.label()).unwrap_or_default();
                 let reason = now.detail.map(|d| format!(": {d}")).unwrap_or_default();
                 alert(&app, format!("{}: {target} ist unterbrochen{reason}", profile.name));

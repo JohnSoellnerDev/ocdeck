@@ -17,6 +17,8 @@ use std::{
 
 use serde::Serialize;
 
+use crate::Error;
+
 /// Was ocdeck in einem Projekt gefunden hat.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Project {
@@ -33,9 +35,9 @@ const MAX_SOURCE: u64 = 512 * 1024;
 
 /// Sucht die Hauptklasse (bevorzugt mit `@SpringBootApplication`) und ihr Modul. `hint` ist der
 /// Name des Dienstes; passt ein Kandidat dazu, gewinnt er.
-pub fn detect(project: &Path, hint: &str) -> Result<Project, String> {
+pub fn detect(project: &Path, hint: &str) -> Result<Project, Error> {
     if !project.is_dir() {
-        return Err(format!("{} ist kein Ordner.", project.display()));
+        return Err(Error::invalid(format!("{} ist kein Ordner.", project.display())));
     }
     let mut sources = Vec::new();
     collect_sources(project, 0, &mut sources);
@@ -56,7 +58,7 @@ pub fn detect(project: &Path, hint: &str) -> Result<Project, String> {
     }
     let mut candidates = if spring.is_empty() { plain } else { spring };
     if candidates.is_empty() {
-        return Err("Im Projekt gibt es keine Klasse mit main-Methode unter src/main.".into());
+        return Err(Error::invalid("Im Projekt gibt es keine Klasse mit main-Methode unter src/main."));
     }
     let wanted = simple(hint);
     candidates.sort_by_key(|(class, module)| {

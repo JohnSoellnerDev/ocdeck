@@ -93,45 +93,7 @@ type AppState = Arc<App>;
 #[folder = "ui/dist"]
 struct Assets;
 
-struct ApiError {
-    status: StatusCode,
-    kind: String,
-    message: String,
-}
-
-impl ApiError {
-    fn new(status: StatusCode, kind: &str, message: impl Into<String>) -> Self {
-        Self { status, kind: kind.into(), message: message.into() }
-    }
-    fn bad_request(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "invalid", message)
-    }
-    fn not_found() -> Self {
-        Self::new(StatusCode::NOT_FOUND, "not_found", "Dieses Profil gibt es nicht (mehr).")
-    }
-    fn storage(message: String) -> Self {
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message)
-    }
-    fn denied() -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, "token", "Zugriff nur mit dem Start-Link von ocdeck.")
-    }
-}
-
-impl From<Error> for ApiError {
-    fn from(e: Error) -> Self {
-        let kind = serde_json::to_value(e.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-        let status = if e.kind == ErrorKind::Conflict { StatusCode::CONFLICT } else { StatusCode::BAD_GATEWAY };
-        Self { status, kind, message: e.message }
-    }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        (self.status, Json(json!({"error": {"kind": self.kind, "message": self.message}}))).into_response()
-    }
-}
-
-type ApiResult = Result<Json<Value>, ApiError>;
+type ApiResult = Result<Json<Value>, Error>;
 
 /// Worauf sich eine Anfrage bezieht. Dient als Abfrage-Parameter und als JSON-Körper.
 #[derive(Default, Deserialize)]
@@ -170,45 +132,45 @@ struct Scope {
 }
 
 impl Scope {
-    fn context(&self) -> Result<&str, ApiError> {
+    fn context(&self) -> Result<&str, Error> {
         if valid_context(&self.context) {
             Ok(&self.context)
         } else {
-            Err(ApiError::bad_request("Ungültiger Kontext."))
+            Err(Error::invalid("Ungültiger Kontext."))
         }
     }
-    fn namespace(&self) -> Result<&str, ApiError> {
+    fn namespace(&self) -> Result<&str, Error> {
         match self.namespace.as_deref() {
             Some(ns) if valid_namespace(ns) => Ok(ns),
-            _ => Err(ApiError::bad_request("Ungültiger Namespace.")),
+            _ => Err(Error::invalid("Ungültiger Namespace.")),
         }
     }
-    fn name(&self) -> Result<&str, ApiError> {
+    fn name(&self) -> Result<&str, Error> {
         match self.name.as_deref() {
             Some(n) if valid_resource_name(n) => Ok(n),
-            _ => Err(ApiError::bad_request("Ungültiger Name.")),
+            _ => Err(Error::invalid("Ungültiger Name.")),
         }
     }
     fn tail(&self, default: u32) -> u32 {
         self.tail.unwrap_or(default).min(5000)
     }
     /// Deployment, StatefulSet oder DeploymentConfig, wie `oc` sie nennt.
-    fn workload(&self) -> Result<String, ApiError> {
+    fn workload(&self) -> Result<String, Error> {
         let resource = match self.kind.as_deref() {
             Some("deploy") => "deployment",
             Some("sts") => "statefulset",
             Some("dc") => "deploymentconfig",
-            _ => return Err(ApiError::bad_request("Unbekannte Art von Workload.")),
+            _ => return Err(Error::invalid("Unbekannte Art von Workload.")),
         };
         Ok(format!("{resource}/{}", self.name()?))
     }
-    fn container(&self) -> Result<Option<&str>, ApiError> {
+    fn container(&self) -> Result<Option<&str>, Error> {
         match self.container.as_deref().filter(|c| !c.is_empty()) {
-            Some(c) if !valid_resource_name(c) => Err(ApiError::bad_request("Ungültiger Container.")),
+            Some(c) if !valid_resource_name(c) => Err(Error::invalid("Ungültiger Container.")),
             container => Ok(container),
         }
     }
-    fn pod_target(&self) -> Result<files::Target, ApiError> {
+    fn pod_target(&self) -> Result<files::Target, Error> {
         let (context, namespace, pod, container) = (self.context()?, self.namespace()?, self.name()?, self.container()?);
         Ok(files::Target {
             context: context.to_string(),
@@ -217,15 +179,15 @@ impl Scope {
             container: container.map(str::to_string),
         })
     }
-    fn path(&self) -> Result<&str, ApiError> {
-        self.path.as_deref().filter(|p| files::valid_path(p)).ok_or_else(|| ApiError::bad_request("Ungültiger Pfad."))
+    fn path(&self) -> Result<&str, Error> {
+        self.path.as_deref().filter(|p| files::valid_path(p)).ok_or_else(|| Error::invalid("Ungültiger Pfad."))
     }
     /// Ein Pfad, an dem etwas geändert werden darf (nicht die Wurzel, ohne `..`).
-    fn changeable_path(&self) -> Result<&str, ApiError> {
+    fn changeable_path(&self) -> Result<&str, Error> {
         self.path
             .as_deref()
             .filter(|p| files::changeable_path(p))
-            .ok_or_else(|| ApiError::bad_request("Ungültiger Pfad."))
+            .ok_or_else(|| Error::invalid("Ungültiger Pfad."))
     }
 }
 
@@ -288,7 +250,7 @@ pub fn router(app: AppState) -> Router {
         .route("/events", get(events))
         .route("/open", post(open_url))
         .route("/quit", post(quit))
-        .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "Unbekannter Pfad.") })
+        .fallback(|| async { Error::missing("Unbekannter Pfad.") })
         .layer(middleware::from_fn_with_state(app.clone(), guard));
     Router::new().nest("/api", api).fallback(static_file).with_state(app)
 }
@@ -301,16 +263,13 @@ async fn guard(State(app): State<AppState>, req: Request, next: Next) -> Respons
     let checks_itself = matches!(req.uri().path(), "/shell" | "/files/download");
     let token_ok = req.headers().get("x-ocdeck-token").and_then(|h| h.to_str().ok()) == Some(app.token.as_str());
     if !app.is_local(host) || !(token_ok || checks_itself) {
-        return ApiError::denied().into_response();
+        return denied().into_response();
     }
     next.run(req).await
 }
 
-fn writable(app: &App, context: &str) -> Result<(), ApiError> {
-    if app.settings.is_protected(context) {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "protected", "Dieser Cluster ist schreibgeschützt."));
-    }
-    Ok(())
+fn denied() -> Error {
+    Error::new(ErrorKind::Token, "Zugriff nur mit dem Start-Link von ocdeck.")
 }
 
 async fn session() -> ApiResult {
@@ -334,7 +293,7 @@ async fn login(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
         .find(|c| c.name == context)
         .map(|c| c.server)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiError::bad_request("Für diesen Cluster steht keine Adresse in der kubeconfig."))?;
+        .ok_or_else(|| Error::invalid("Für diesen Cluster steht keine Adresse in der kubeconfig."))?;
     app.oc.run_within(Duration::from_secs(180), None, &["login", "--web", &format!("--server={server}")]).await?;
     Ok(Json(json!({"ok": true})))
 }
@@ -362,7 +321,7 @@ async fn pod(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
 
 async fn delete_pod(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
-    writable(&app, context)?;
+    app.settings.ensure_writable(context)?;
     let ns = format!("--namespace={namespace}");
     app.oc.run(Some(context), &["delete", "pod", name, &ns, "--wait=false"]).await?;
     Ok(Json(json!({"ok": true})))
@@ -389,7 +348,7 @@ async fn workloads(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiRe
 
 async fn restart_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    writable(&app, context)?;
+    app.settings.ensure_writable(context)?;
     let ns = format!("--namespace={namespace}");
     // DeploymentConfigs kennen kein "restart"; dort löst ein neuer Rollout dasselbe aus.
     let action = if target.starts_with("deploymentconfig/") { "latest" } else { "restart" };
@@ -399,8 +358,8 @@ async fn restart_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> 
 
 async fn scale_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    let replicas = q.replicas.filter(|r| *r <= 50).ok_or_else(|| ApiError::bad_request("Anzahl zwischen 0 und 50 angeben."))?;
-    writable(&app, context)?;
+    let replicas = q.replicas.filter(|r| *r <= 50).ok_or_else(|| Error::invalid("Anzahl zwischen 0 und 50 angeben."))?;
+    app.settings.ensure_writable(context)?;
     let ns = format!("--namespace={namespace}");
     app.oc.run(Some(context), &["scale", &target, &ns, &format!("--replicas={replicas}")]).await?;
     Ok(Json(json!({"ok": true})))
@@ -414,31 +373,31 @@ async fn debug_sessions(State(app): State<AppState>) -> ApiResult {
 /// Debugger) und öffnet den Forward zu ihm. Siehe `debug`.
 async fn start_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    writable(&app, context)?;
+    app.settings.ensure_writable(context)?;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
     if takeover::before(&workload).is_some() {
-        return Err(ApiError::bad_request("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
+        return Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
     }
-    let container = cluster::app_container(&workload).ok_or_else(|| ApiError::bad_request("Der Workload hat keinen Container."))?;
+    let container = cluster::app_container(&workload).ok_or_else(|| Error::invalid("Der Workload hat keinen Container."))?;
     let current = debug::tool_options(container);
     if current == debug::ToolOptions::Unset {
         let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await.unwrap_or_default();
         if debug::set_elsewhere(&app.oc, context, namespace, container, pods.first()).await {
-            return Err(ApiError::bad_request(
+            return Err(Error::invalid(
                 "JAVA_TOOL_OPTIONS kommt im Container aus dem Image oder über envFrom. Ein eigener Wert würde ihn verdecken, deshalb ändert ocdeck nichts.",
             ));
         }
     }
-    let options = debug::with_agent(&current).map_err(ApiError::bad_request)?;
+    let options = debug::with_agent(&current)?;
     debug::apply(&app.oc, context, namespace, &target, &debug::start_patch(&workload, container, options.as_deref())).await?;
-    let session = app.debug.connect(&app.forwards, &app.settings, context, namespace, &target).map_err(ApiError::bad_request)?;
+    let session = app.debug.connect(&app.forwards, &app.settings, context, namespace, &target)?;
     Ok(Json(json!(session)))
 }
 
 /// Öffnet nur den Forward, etwa wenn der Agent schon vor dem Start von ocdeck eingeschaltet war.
 async fn connect_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    let session = app.debug.connect(&app.forwards, &app.settings, context, namespace, &target).map_err(ApiError::bad_request)?;
+    let session = app.debug.connect(&app.forwards, &app.settings, context, namespace, &target)?;
     Ok(Json(json!(session)))
 }
 
@@ -452,7 +411,7 @@ async fn disconnect_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> 
 /// Schließt den Forward und stellt den Stand von vor dem Debuggen wieder her; die Pods starten dabei neu.
 async fn stop_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    writable(&app, context)?;
+    app.settings.ensure_writable(context)?;
     app.debug.disconnect(&app.forwards, context, namespace, &target).await;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
     if let Some(patch) = debug::stop_patch(&workload) {
@@ -482,7 +441,7 @@ struct LocalInput {
 
 impl LocalInput {
     /// Kontext, Namespace und Ziel wie `deployment/orders-api`, geprüft.
-    fn target(&self) -> Result<(&str, &str, String), ApiError> {
+    fn target(&self) -> Result<(&str, &str, String), Error> {
         let scope = Scope {
             context: self.context.clone(),
             namespace: Some(self.namespace.clone()),
@@ -497,15 +456,11 @@ impl LocalInput {
     }
 }
 
-fn local_error(message: String) -> ApiError {
-    ApiError::new(StatusCode::BAD_REQUEST, "local", message)
-}
-
-fn local_id(id: &str) -> Result<&str, ApiError> {
+fn local_id(id: &str) -> Result<&str, Error> {
     if localrun::valid_id(id) {
         Ok(id)
     } else {
-        Err(ApiError::bad_request("Ungültige Kennung."))
+        Err(Error::invalid("Ungültige Kennung."))
     }
 }
 
@@ -578,10 +533,14 @@ struct ProjectQuery {
 async fn local_project(Query(q): Query<ProjectQuery>) -> ApiResult {
     let path = PathBuf::from(q.path.trim());
     if !path.is_absolute() {
-        return Err(ApiError::bad_request("Bitte den vollständigen Pfad des Projekts angeben."));
+        return Err(Error::invalid("Bitte den vollständigen Pfad des Projekts angeben."));
     }
-    let found = tokio::task::spawn_blocking(move || intellij::detect(&path, &q.name)).await.map_err(|e| local_error(e.to_string()))?;
-    Ok(Json(json!(found.map_err(local_error)?)))
+    Ok(Json(json!(detect_project(path, q.name).await?)))
+}
+
+/// `intellij::detect` liest viele Dateien; das soll die Laufzeit nicht aufhalten.
+async fn detect_project(dir: PathBuf, hint: String) -> Result<intellij::Project, Error> {
+    tokio::task::spawn_blocking(move || intellij::detect(&dir, &hint)).await.map_err(|e| Error::io(e.to_string()))?
 }
 
 /// Richtet einen lokalen Start ein: merkt ihn, schreibt Env-Datei und, mit Projekt, die
@@ -589,10 +548,10 @@ async fn local_project(Query(q): Query<ProjectQuery>) -> ApiResult {
 async fn local_setup(State(app): State<AppState>, Json(input): Json<LocalInput>) -> ApiResult {
     let (context, namespace, target) = input.target()?;
     if input.intercept {
-        writable(&app, context)?;
+        app.settings.ensure_writable(context)?;
     }
     if input.ports.iter().any(|(p, l)| *p == 0 || *l == 0) {
-        return Err(ApiError::bad_request("Ungültiger Port."));
+        return Err(Error::invalid("Ungültiger Port."));
     }
     let id = localrun::new_id(&app.settings.get().local, context, namespace, &target);
     let mut setup = LocalSetup {
@@ -606,20 +565,16 @@ async fn local_setup(State(app): State<AppState>, Json(input): Json<LocalInput>)
         ports: input.ports.iter().filter(|(p, l)| p != l).map(|(p, l)| (*p, *l)).collect(),
     };
     let computed = localrun::compute(&app, &id, context, namespace, &target, &setup.ports).await?;
-    localrun::write(&computed, context, namespace, &target).map_err(local_error)?;
+    localrun::write(&computed, context, namespace, &target)?;
     let env_file = local::slash_path(&computed.env_file);
     let mut written: Vec<String> = Vec::new();
     if !setup.project.is_empty() {
         let project = PathBuf::from(&setup.project);
         if !project.is_absolute() || !project.is_dir() {
-            return Err(ApiError::bad_request("Den Projektordner gibt es nicht."));
+            return Err(Error::invalid("Den Projektordner gibt es nicht."));
         }
         if setup.main_class.is_empty() || setup.module.is_empty() {
-            let (dir, name) = (project.clone(), input.name.clone());
-            let found = tokio::task::spawn_blocking(move || intellij::detect(&dir, &name))
-                .await
-                .map_err(|e| local_error(e.to_string()))?
-                .map_err(local_error)?;
+            let found = detect_project(project.clone(), input.name.clone()).await?;
             if setup.main_class.is_empty() {
                 setup.main_class = found.main_class;
             }
@@ -627,16 +582,14 @@ async fn local_setup(State(app): State<AppState>, Json(input): Json<LocalInput>)
                 setup.module = found.module;
             }
         }
-        let prepare = localrun::prepare_command(&app, &id).map_err(local_error)?;
+        let prepare = localrun::prepare_command(&app, &id)?;
         let config = intellij::RunConfig { id: &id, main_class: &setup.main_class, module: &setup.module, env_file: &env_file, prepare: &prepare };
-        let paths = intellij::write(&project, &config).map_err(|e| local_error(format!("Die Run-Konfiguration lässt sich nicht schreiben: {e}")))?;
+        let paths = intellij::write(&project, &config).map_err(|e| Error::io(format!("Die Run-Konfiguration lässt sich nicht schreiben: {e}")))?;
         written = paths.iter().map(|p| local::slash_path(p)).collect();
     }
-    app.settings
-        .update(|s| {
-            s.local.insert(id.clone(), setup.clone());
-        })
-        .map_err(ApiError::storage)?;
+    app.settings.update(|s| {
+        s.local.insert(id.clone(), setup.clone());
+    })?;
     let _ = app.events.send(Event::Local);
     Ok(Json(json!({
         "id": id,
@@ -648,30 +601,28 @@ async fn local_setup(State(app): State<AppState>, Json(input): Json<LocalInput>)
 }
 
 async fn local_prepare(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    let run = localrun::prepare(&app, local_id(&id)?).await.map_err(local_error)?;
+    let run = localrun::prepare(&app, local_id(&id)?).await?;
     Ok(Json(json!(run)))
 }
 
 async fn local_back(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    localrun::back(&app, local_id(&id)?).await.map_err(local_error)?;
+    localrun::back(&app, local_id(&id)?).await?;
     Ok(Json(json!({"ok": true})))
 }
 
 async fn local_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    localrun::stop(&app, local_id(&id)?).await.map_err(local_error)?;
+    localrun::stop(&app, local_id(&id)?).await?;
     Ok(Json(json!({"ok": true})))
 }
 
 /// Vergisst einen lokalen Start samt Run-Konfigurationen und Dateien.
 async fn local_remove(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let id = local_id(&id)?;
-    localrun::stop(&app, id).await.map_err(local_error)?;
+    localrun::stop(&app, id).await?;
     let removed = app.settings.get().local.get(id).cloned();
-    app.settings
-        .update(|s| {
-            s.local.remove(id);
-        })
-        .map_err(ApiError::storage)?;
+    app.settings.update(|s| {
+        s.local.remove(id);
+    })?;
     if let Some(setup) = removed.filter(|s| !s.project.is_empty()) {
         intellij::remove(std::path::Path::new(&setup.project), id);
     }
@@ -684,10 +635,10 @@ async fn local_remove(State(app): State<AppState>, Path(id): Path<String>) -> Ap
 /// Holt einen umgeleiteten Dienst zurück in den Cluster, egal wer ihn umgeleitet hat.
 async fn local_restore(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    writable(&app, context)?;
+    app.settings.ensure_writable(context)?;
     let mine = app.local.list().into_iter().find(|r| r.context == context && r.namespace == namespace && r.target == target && r.redirect.is_some());
     match mine {
-        Some(run) => localrun::back(&app, &run.id).await.map_err(local_error)?,
+        Some(run) => localrun::back(&app, &run.id).await?,
         None => localrun::restore_workload(&app, context, namespace, &target, None).await?,
     }
     let _ = app.events.send(Event::Local);
@@ -696,7 +647,7 @@ async fn local_restore(State(app): State<AppState>, Json(q): Json<Scope>) -> Api
 
 /// Die bereiten Pods, deren Logger ocdeck ändern kann. Hat ocdeck `/loggers` freigegeben, nur die
 /// mit der Freigabe; die übrigen gehen mit dem Neustart.
-async fn logger_pods(app: &App, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, ApiError> {
+async fn logger_pods(app: &App, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, Error> {
     let mut pods = cluster::ready_pods(&app.oc, context, namespace, workload).await?;
     if actuator::exposed(workload) {
         pods.retain(actuator::pod_exposes);
@@ -723,7 +674,7 @@ async fn loggers(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResu
         return match (exposed, wanted) {
             (true, 0) => failed("Der Dienst hat keine Pods.".into()),
             (true, _) => Ok(Json(json!({"state": "starting", "exposed": true}))),
-            _ => Err(ApiError::bad_request("Gerade ist kein Pod bereit.")),
+            _ => Err(Error::invalid("Gerade ist kein Pod bereit.")),
         };
     };
     match actuator::find(&app.oc, context, namespace, pod).await {
@@ -738,27 +689,27 @@ async fn loggers(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResu
             Ok(Json(json!({"state": "hidden", "exposed": exposed, "outside": outside})))
         }
         Err(e) if exposed => failed(e.message),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(e),
     }
 }
 
 /// Gibt `/loggers` am Workload frei; seine Pods starten dabei neu.
 async fn expose_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    writable(&app, context)?;
+    app.settings.ensure_writable(context)?;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
     if actuator::exposed(&workload) {
         return Ok(Json(json!({"ok": true})));
     }
     let pods = cluster::ready_pods(&app.oc, context, namespace, &workload).await?;
-    let pod = pods.first().ok_or_else(|| ApiError::bad_request("Gerade ist kein Pod bereit."))?;
+    let pod = pods.first().ok_or_else(|| Error::invalid("Gerade ist kein Pod bereit."))?;
     let (port, exposed) = match actuator::find(&app.oc, context, namespace, pod).await? {
         actuator::Actuator::Hidden { port, exposed } => (port, exposed),
         // Schon freigegeben; nichts zu tun.
         actuator::Actuator::Loggers(..) => return Ok(Json(json!({"ok": true}))),
     };
-    let container = actuator::container_for(&workload, port).ok_or_else(|| ApiError::bad_request("Der Workload hat keinen Container."))?;
-    let before = actuator::exposure_var(container).map_err(ApiError::bad_request)?;
+    let container = actuator::container_for(&workload, port).ok_or_else(|| Error::invalid("Der Workload hat keinen Container."))?;
+    let before = actuator::exposure_var(container)?;
     let name = cluster::text(container, "/name").unwrap_or_default();
     actuator::expose(&app.oc, context, namespace, &target, &name, &exposed, before.as_deref()).await?;
     Ok(Json(json!({"ok": true})))
@@ -768,7 +719,7 @@ async fn expose_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> Ap
 /// Annotation da, geht nur sie.
 async fn conceal_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    writable(&app, context)?;
+    app.settings.ensure_writable(context)?;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
     let Some(before) = actuator::marked(&workload) else { return Ok(Json(json!({"ok": true}))) };
     let container = actuator::exposing_container(&workload).and_then(|c| cluster::text(c, "/name"));
@@ -779,15 +730,15 @@ async fn conceal_loggers(State(app): State<AppState>, Json(q): Json<Scope>) -> A
 /// Setzt den Level eines Loggers in allen bereiten Pods des Dienstes.
 async fn set_logger(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
-    let logger = q.logger.as_deref().filter(|l| actuator::valid_logger(l)).ok_or_else(|| ApiError::bad_request("Ungültiger Logger."))?;
+    let logger = q.logger.as_deref().filter(|l| actuator::valid_logger(l)).ok_or_else(|| Error::invalid("Ungültiger Logger."))?;
     let level = q.level.as_deref();
     if level.is_some_and(|l| !actuator::valid_level(l)) {
-        return Err(ApiError::bad_request("Ungültiger Log-Level."));
+        return Err(Error::invalid("Ungültiger Log-Level."));
     }
-    writable(&app, context)?;
+    app.settings.ensure_writable(context)?;
     let workload = cluster::workload_json(&app.oc, context, namespace, &target).await?;
     let pods = logger_pods(&app, context, namespace, &workload).await?;
-    let first = pods.first().ok_or_else(|| ApiError::bad_request("Gerade ist kein Pod bereit."))?;
+    let first = pods.first().ok_or_else(|| Error::invalid("Gerade ist kein Pod bereit."))?;
     let key = cluster::workload_key(context, namespace, &target);
     let known = app.actuators.lock().unwrap().get(&key).cloned();
     let endpoint = match known {
@@ -797,7 +748,7 @@ async fn set_logger(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
                 app.actuators.lock().unwrap().insert(key, e.clone());
                 e
             }
-            actuator::Actuator::Hidden { .. } => return Err(ApiError::bad_request("Der Dienst gibt /actuator/loggers nicht frei.")),
+            actuator::Actuator::Hidden { .. } => return Err(Error::invalid("Der Dienst gibt /actuator/loggers nicht frei.")),
         },
     };
     let names: Vec<String> = pods.iter().filter_map(|p| cluster::text(p, "/metadata/name")).collect();
@@ -807,15 +758,11 @@ async fn set_logger(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
         let set = batch.iter().map(|pod| actuator::set_level(&app.oc, context, namespace, pod, &endpoint, logger, level));
         results.extend(futures_util::future::join_all(set).await);
     }
-    let failed: Vec<Value> = names
-        .iter()
-        .zip(results)
-        .filter_map(|(pod, r)| r.err().map(|message| json!({"pod": pod, "message": message})))
-        .collect();
-    if failed.len() == names.len() {
-        let message = failed[0]["message"].as_str().unwrap_or_default().to_string();
-        return Err(ApiError::new(StatusCode::BAD_GATEWAY, "other", message));
+    let mut failed: Vec<(&String, Error)> = names.iter().zip(results).filter_map(|(pod, r)| Some((pod, r.err()?))).collect();
+    if !failed.is_empty() && failed.len() == names.len() {
+        return Err(failed.remove(0).1);
     }
+    let failed: Vec<Value> = failed.into_iter().map(|(pod, e)| json!({"pod": pod, "message": e.message})).collect();
     Ok(Json(json!({"pods": names.len(), "failed": failed})))
 }
 
@@ -828,16 +775,16 @@ async fn secrets(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResu
 }
 
 async fn secret(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let key = q.key.as_deref().filter(|k| !k.is_empty()).ok_or_else(|| ApiError::bad_request("Schlüssel fehlt."))?;
+    let key = q.key.as_deref().filter(|k| !k.is_empty()).ok_or_else(|| Error::invalid("Schlüssel fehlt."))?;
     let value = cluster::secret(&app.oc, q.context()?, q.namespace()?, q.name()?, key).await?;
     Ok(Json(json!(value)))
 }
 
-fn pod_names(q: &Scope) -> Result<Vec<String>, ApiError> {
+fn pod_names(q: &Scope) -> Result<Vec<String>, Error> {
     let names: Vec<String> =
         q.pods.as_deref().unwrap_or_default().split(',').filter(|p| !p.is_empty()).map(str::to_string).collect();
     if names.is_empty() || !names.iter().all(|n| valid_resource_name(n)) {
-        return Err(ApiError::bad_request("Ungültige Pod-Namen."));
+        return Err(Error::invalid("Ungültige Pod-Namen."));
     }
     Ok(names)
 }
@@ -845,7 +792,7 @@ fn pod_names(q: &Scope) -> Result<Vec<String>, ApiError> {
 async fn follow_logs(
     State(app): State<AppState>,
     Query(q): Query<Scope>,
-) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, Error> {
     let (context, namespace, names) = (q.context()?, q.namespace()?, pod_names(&q)?);
     let window = match q.since {
         Some(secs) => logs::Window::Since(secs.clamp(1, 3600)),
@@ -865,7 +812,7 @@ async fn previous_logs(State(app): State<AppState>, Query(q): Query<Scope>) -> A
 /// Die letzten Zeilen eines Containers, für die Diagnose eines Pods.
 async fn log_tail(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let target = q.pod_target()?;
-    let container = target.container.as_deref().ok_or_else(|| ApiError::bad_request("Container fehlt."))?;
+    let container = target.container.as_deref().ok_or_else(|| Error::invalid("Container fehlt."))?;
     let lines = logs::tail(&app.oc, &target.context, &target.namespace, &target.pod, container, q.previous.unwrap_or(false), q.tail(20))
         .await?;
     Ok(Json(json!({"lines": lines})))
@@ -879,11 +826,11 @@ async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Quer
         None => true,
     };
     if !origin_ok || q.token.as_deref() != Some(app.token.as_str()) {
-        return ApiError::denied().into_response();
+        return denied().into_response();
     }
-    let checked: Result<_, ApiError> = (|| {
+    let checked: Result<_, Error> = (|| {
         let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
-        writable(&app, context)?;
+        app.settings.ensure_writable(context)?;
         Ok(shell::exec_args(context, namespace, name, q.container()?))
     })();
     match checked {
@@ -900,7 +847,7 @@ async fn list_files(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiR
     let paths: Vec<&str> = q.paths.as_deref().unwrap_or_default().split('\n').filter(|p| !p.is_empty()).collect();
     // `.` steht für das Arbeitsverzeichnis des Containers.
     if paths.len() > 64 || !paths.iter().all(|p| *p == "." || files::valid_path(p)) {
-        return Err(ApiError::bad_request("Ungültiger Pfad."));
+        return Err(Error::invalid("Ungültiger Pfad."));
     }
     Ok(Json(json!({"listings": files::list(&app.oc, &target, &paths).await?})))
 }
@@ -914,21 +861,21 @@ async fn read_file(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiRe
 /// Dateien fließen durch, ohne ganz im Speicher zu landen.
 async fn write_file(State(app): State<AppState>, Query(q): Query<Scope>, body: Body) -> ApiResult {
     let (target, path) = (q.pod_target()?, q.changeable_path()?);
-    writable(&app, &target.context)?;
+    app.settings.ensure_writable(&target.context)?;
     let new = q.new.unwrap_or(false);
     Ok(Json(json!(files::write(&app.oc, &target, path, q.expect, new, body.into_data_stream()).await?)))
 }
 
 async fn delete_file(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (target, path) = (q.pod_target()?, q.changeable_path()?);
-    writable(&app, &target.context)?;
+    app.settings.ensure_writable(&target.context)?;
     files::delete(&app.oc, &target, path, q.recursive.unwrap_or(false)).await?;
     Ok(Json(json!({"ok": true})))
 }
 
 async fn make_dir(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (target, path) = (q.pod_target()?, q.changeable_path()?);
-    writable(&app, &target.context)?;
+    app.settings.ensure_writable(&target.context)?;
     files::mkdir(&app.oc, &target, path).await?;
     Ok(Json(json!({"ok": true})))
 }
@@ -968,7 +915,7 @@ async fn download_file(State(app): State<AppState>, Query(q): Query<TicketQuery>
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             response
         }
-        Err(e) => (StatusCode::BAD_GATEWAY, e.message).into_response(),
+        Err(e) => (e.kind.status(), e.message).into_response(),
     }
 }
 
@@ -997,24 +944,22 @@ async fn get_settings(State(app): State<AppState>) -> ApiResult {
 async fn put_settings(State(app): State<AppState>, Json(input): Json<SettingsInput>) -> ApiResult {
     let favorites_ok = input.favorites.iter().flatten().all(|f| valid_context(&f.context) && valid_namespace(&f.namespace));
     if !favorites_ok || !input.protected_contexts.iter().flatten().all(|c| valid_context(c)) {
-        return Err(ApiError::bad_request("Ungültige Einstellungen."));
+        return Err(Error::invalid("Ungültige Einstellungen."));
     }
-    app.settings
-        .update(|s| {
-            if let Some(v) = input.protected_contexts {
-                s.protected_contexts = v;
-            }
-            if let Some(v) = input.favorites {
-                s.favorites = v;
-            }
-            if let Some(v) = input.notifications {
-                s.notifications = v;
-            }
-            if let Some(v) = input.restore {
-                s.restore = v;
-            }
-        })
-        .map_err(ApiError::storage)?;
+    app.settings.update(|s| {
+        if let Some(v) = input.protected_contexts {
+            s.protected_contexts = v;
+        }
+        if let Some(v) = input.favorites {
+            s.favorites = v;
+        }
+        if let Some(v) = input.notifications {
+            s.notifications = v;
+        }
+        if let Some(v) = input.restore {
+            s.restore = v;
+        }
+    })?;
     let _ = app.events.send(Event::Settings);
     Ok(Json(settings_json(&app)))
 }
@@ -1033,14 +978,14 @@ async fn list_profiles(State(app): State<AppState>) -> ApiResult {
 }
 
 async fn create_profile(State(app): State<AppState>, Json(input): Json<ProfileInput>) -> ApiResult {
-    let profile = app.store.create(input).map_err(ApiError::bad_request)?;
+    let profile = app.store.create(input)?;
     let _ = app.events.send(Event::Profiles);
     Ok(Json(profile_json(&profile)))
 }
 
 async fn update_profile(State(app): State<AppState>, Path(id): Path<String>, Json(input): Json<ProfileInput>) -> ApiResult {
     let was_running = app.forwards.is_profile_running(&id);
-    let profile = app.store.update(&id, input).map_err(ApiError::bad_request)?.ok_or_else(ApiError::not_found)?;
+    let profile = app.store.update(&id, input)?;
     // Laufende Forwards mit den neuen Einstellungen neu aufbauen. Die Zustände auch sonst vergessen:
     // Gelöschte Forwards sollen nicht als „gestoppt“ stehen bleiben.
     if was_running {
@@ -1057,9 +1002,7 @@ async fn update_profile(State(app): State<AppState>, Path(id): Path<String>, Jso
 
 async fn delete_profile(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     app.forwards.stop_profile(&id).await;
-    if !app.store.delete(&id).map_err(ApiError::storage)? {
-        return Err(ApiError::not_found());
-    }
+    app.store.delete(&id)?;
     app.forwards.forget_profile(&id);
     app.remember_running();
     let _ = app.events.send(Event::Profiles);
@@ -1067,16 +1010,16 @@ async fn delete_profile(State(app): State<AppState>, Path(id): Path<String>) -> 
 }
 
 /// Löst die Platzhalter auf und schreibt die Properties-Datei des Profils.
-async fn write_profile_file(app: &App, profile: &Profile) -> Result<String, String> {
-    let resolved = props::resolve(&app.oc, profile).await.map_err(|e| e.message)?;
+async fn write_profile_file(app: &App, profile: &Profile) -> Result<String, Error> {
+    let resolved = props::resolve(&app.oc, profile).await?;
     let path = props::write_file(&profile.properties_file, &profile.name, &resolved.text, resolved.sensitive)?;
     Ok(path.display().to_string())
 }
 
 async fn start_profile(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
+    let profile = app.store.get(&id)?;
     if profile.forwards.is_empty() {
-        return Err(ApiError::bad_request("Dieses Profil hat noch keine Forwards."));
+        return Err(Error::invalid("Dieses Profil hat noch keine Forwards."));
     }
     app.forwards.start_profile(&profile);
     app.remember_running();
@@ -1092,7 +1035,7 @@ async fn start_profile(State(app): State<AppState>, Path(id): Path<String>) -> A
 }
 
 async fn stop_profile(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
+    let profile = app.store.get(&id)?;
     app.forwards.stop_profile(&id).await;
     app.remember_running();
     let _ = app.events.send(Event::Profiles);
@@ -1100,8 +1043,8 @@ async fn stop_profile(State(app): State<AppState>, Path(id): Path<String>) -> Ap
 }
 
 async fn start_forward(State(app): State<AppState>, Path((id, forward)): Path<(String, String)>) -> ApiResult {
-    let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
-    let target = profile.forwards.iter().find(|f| f.id == forward).ok_or_else(ApiError::not_found)?;
+    let profile = app.store.get(&id)?;
+    let target = profile.forwards.iter().find(|f| f.id == forward).ok_or_else(|| Error::missing("Diesen Forward gibt es nicht (mehr)."))?;
     app.forwards.start(&profile, target);
     app.remember_running();
     Ok(Json(json!({"forwards": app.forwards.statuses()})))
@@ -1115,16 +1058,16 @@ async fn stop_forward(State(app): State<AppState>, Path((id, forward)): Path<(St
 
 /// Der Properties-Block mit eingesetzten Werten aus Secrets und ConfigMaps.
 async fn properties(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
+    let profile = app.store.get(&id)?;
     Ok(Json(json!({"text": props::resolve(&app.oc, &profile).await?.text})))
 }
 
 async fn write_properties(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    let profile = app.store.get(&id).ok_or_else(ApiError::not_found)?;
+    let profile = app.store.get(&id)?;
     if profile.properties_file.is_empty() {
-        return Err(ApiError::bad_request("Für dieses Profil ist keine Properties-Datei eingetragen."));
+        return Err(Error::invalid("Für dieses Profil ist keine Properties-Datei eingetragen."));
     }
-    let path = write_profile_file(&app, &profile).await.map_err(ApiError::bad_request)?;
+    let path = write_profile_file(&app, &profile).await?;
     Ok(Json(json!({"path": path})))
 }
 
@@ -1155,9 +1098,9 @@ struct OpenInput {
 /// Öffnet eine Adresse im Standardbrowser. Die Fenster-Hülle braucht das, weil sie selbst keine neuen Fenster aufmacht.
 async fn open_url(Json(input): Json<OpenInput>) -> ApiResult {
     if !(input.url.starts_with("http://") || input.url.starts_with("https://")) {
-        return Err(ApiError::bad_request("Nur http- und https-Adressen."));
+        return Err(Error::invalid("Nur http- und https-Adressen."));
     }
-    open::that_detached(&input.url).map_err(|e| ApiError::storage(format!("Der Browser ließ sich nicht öffnen: {e}")))?;
+    open::that_detached(&input.url).map_err(|e| Error::io(format!("Der Browser ließ sich nicht öffnen: {e}")))?;
     Ok(Json(json!({"ok": true})))
 }
 

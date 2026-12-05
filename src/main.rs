@@ -7,7 +7,11 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
-use ocdeck::runtime::{self, Runtime};
+use ocdeck::{
+    runtime::{self, Runtime},
+    Error, ErrorKind,
+};
+use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Parser)]
@@ -72,19 +76,19 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("ocdeck: {message}");
+        Err(e) => {
+            eprintln!("ocdeck: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
-async fn run(cli: Cli) -> Result<(), String> {
+async fn run(cli: Cli) -> Result<(), Error> {
     let dir = cli
         .config_dir
         .clone()
         .or_else(ocdeck::default_config_dir)
-        .ok_or("Kein Ordner für die Einstellungen gefunden. Bitte --config-dir angeben.")?;
+        .ok_or_else(|| Error::io("Kein Ordner für die Einstellungen gefunden. Bitte --config-dir angeben."))?;
     match &cli.command {
         None | Some(Cmd::Serve) => serve(&cli, dir).await,
         Some(Cmd::Up { profile, timeout }) => up(&cli, &dir, profile, Duration::from_secs(*timeout)).await,
@@ -92,8 +96,8 @@ async fn run(cli: Cli) -> Result<(), String> {
         Some(Cmd::Local { id, stop, timeout }) => local(&cli, &dir, id, *stop, Duration::from_secs(*timeout)).await,
         Some(Cmd::Status) => status(&dir).await,
         Some(Cmd::Open) => {
-            let rt = running(&dir).await.ok_or("ocdeck läuft nicht.")?;
-            open::that_detached(rt.url()).map_err(|e| format!("Der Browser ließ sich nicht öffnen: {e}"))
+            let rt = running(&dir).await.ok_or_else(|| Error::invalid("ocdeck läuft nicht."))?;
+            open::that_detached(rt.url()).map_err(|e| Error::io(format!("Der Browser ließ sich nicht öffnen: {e}")))
         }
         Some(Cmd::Quit) => quit(&dir).await,
     }
@@ -113,7 +117,7 @@ fn show(url: &str, open_browser: bool) {
     }
 }
 
-async fn serve(cli: &Cli, dir: PathBuf) -> Result<(), String> {
+async fn serve(cli: &Cli, dir: PathBuf) -> Result<(), Error> {
     if let Some(rt) = running(&dir).await {
         println!("ocdeck läuft schon: {}", rt.url());
         show(&rt.url(), !cli.no_open);
@@ -130,11 +134,11 @@ async fn serve(cli: &Cli, dir: PathBuf) -> Result<(), String> {
 }
 
 /// Liefert das laufende ocdeck oder startet eines im Hintergrund.
-async fn ensure_running(cli: &Cli, dir: &Path) -> Result<Runtime, String> {
+async fn ensure_running(cli: &Cli, dir: &Path) -> Result<Runtime, Error> {
     if let Some(rt) = running(dir).await {
         return Ok(rt);
     }
-    let exe = std::env::current_exe().map_err(|e| format!("Eigener Programmpfad unbekannt: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| Error::io(format!("Eigener Programmpfad unbekannt: {e}")))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--no-open")
         .args(["--port", &cli.port.to_string(), "--oc", &cli.oc])
@@ -169,7 +173,7 @@ async fn ensure_running(cli: &Cli, dir: &Path) -> Result<Runtime, String> {
     };
     #[cfg(not(windows))]
     let spawned = cmd.spawn();
-    spawned.map_err(|e| format!("ocdeck ließ sich nicht im Hintergrund starten: {e}"))?;
+    spawned.map_err(|e| Error::io(format!("ocdeck ließ sich nicht im Hintergrund starten: {e}")))?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -177,21 +181,23 @@ async fn ensure_running(cli: &Cli, dir: &Path) -> Result<Runtime, String> {
             return Ok(rt);
         }
     }
-    Err(format!("ocdeck ist im Hintergrund nicht gestartet. Ist Port {} belegt?", cli.port))
+    Err(Error::io(format!("ocdeck ist im Hintergrund nicht gestartet. Ist Port {} belegt?", cli.port)))
 }
 
 /// Eine Anfrage, bei der alles außer Status 200 ein Fehler ist.
-async fn call(rt: &Runtime, method: &str, path: &str) -> Result<Value, String> {
+async fn call(rt: &Runtime, method: &str, path: &str) -> Result<Value, Error> {
     let (status, body) = runtime::request(rt, method, path).await?;
     if status == 200 {
-        Ok(body)
-    } else {
-        Err(body.pointer("/error/message").and_then(Value::as_str).unwrap_or("Unerwartete Antwort von ocdeck").to_string())
+        return Ok(body);
     }
+    let error = &body["error"];
+    // Ein ocdeck anderer Version kennt vielleicht Arten, die dieses nicht kennt; die Meldung zählt.
+    let kind = ErrorKind::deserialize(&error["kind"]).unwrap_or(ErrorKind::Other);
+    Err(Error::new(kind, error["message"].as_str().unwrap_or("Unerwartete Antwort von ocdeck")))
 }
 
 /// Sucht ein Profil nach Kennung oder Name (Groß- und Kleinschreibung egal).
-async fn find_profile(rt: &Runtime, wanted: &str) -> Result<Value, String> {
+async fn find_profile(rt: &Runtime, wanted: &str) -> Result<Value, Error> {
     let body = call(rt, "GET", "/api/profiles").await?;
     let profiles = body.get("profiles").and_then(Value::as_array).cloned().unwrap_or_default();
     let name = |p: &Value| p.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -201,11 +207,11 @@ async fn find_profile(rt: &Runtime, wanted: &str) -> Result<Value, String> {
         .cloned()
         .ok_or_else(|| {
             let known: Vec<String> = profiles.iter().map(name).collect();
-            if known.is_empty() {
+            Error::missing(if known.is_empty() {
                 format!("Es gibt kein Profil „{wanted}“; es ist noch keines angelegt.")
             } else {
                 format!("Es gibt kein Profil „{wanted}“. Vorhanden: {}", known.join(", "))
-            }
+            })
         })
 }
 
@@ -225,7 +231,7 @@ fn label(state: &str) -> &str {
 }
 
 /// Zustand je Forward eines Profils als (Kennung, Zustand, Meldung).
-async fn states(rt: &Runtime, profile_id: &str) -> Result<Vec<(String, String, String)>, String> {
+async fn states(rt: &Runtime, profile_id: &str) -> Result<Vec<(String, String, String)>, Error> {
     let body = call(rt, "GET", "/api/forwards").await?;
     Ok(body
         .get("forwards")
@@ -261,7 +267,7 @@ fn print_forwards(profile: &Value, states: &[(String, String, String)]) {
     }
 }
 
-async fn up(cli: &Cli, dir: &Path, wanted: &str, timeout: Duration) -> Result<(), String> {
+async fn up(cli: &Cli, dir: &Path, wanted: &str, timeout: Duration) -> Result<(), Error> {
     let rt = ensure_running(cli, dir).await?;
     let profile = find_profile(&rt, wanted).await?;
     let id = text(&profile, "id").to_string();
@@ -280,18 +286,18 @@ async fn up(cli: &Cli, dir: &Path, wanted: &str, timeout: Duration) -> Result<()
     println!("{}", text(&profile, "name"));
     print_forwards(&profile, &last);
     if !(last.len() == total && last.iter().all(|s| s.1 == "active")) {
-        return Err("Nicht alle Forwards stehen.".into());
+        return Err(Error::other("Nicht alle Forwards stehen."));
     }
     if let Some(path) = started.get("written").and_then(Value::as_str) {
         println!("Properties: {path}");
     }
     match started.get("warning").and_then(Value::as_str) {
-        Some(warning) => Err(warning.to_string()),
+        Some(warning) => Err(Error::other(warning)),
         None => Ok(()),
     }
 }
 
-async fn local(cli: &Cli, dir: &Path, id: &str, stop: bool, timeout: Duration) -> Result<(), String> {
+async fn local(cli: &Cli, dir: &Path, id: &str, stop: bool, timeout: Duration) -> Result<(), Error> {
     if stop {
         let Some(rt) = running(dir).await else {
             println!("ocdeck läuft nicht, es gibt nichts zu beenden.");
@@ -347,12 +353,12 @@ async fn local(cli: &Cli, dir: &Path, id: &str, stop: bool, timeout: Duration) -
         }
     }
     if !wanted.iter().all(|w| last.iter().any(|s| &s.0 == w && s.1 == "active")) {
-        return Err("Nicht alle Forwards stehen.".into());
+        return Err(Error::other("Nicht alle Forwards stehen."));
     }
     Ok(())
 }
 
-async fn down(dir: &Path, wanted: &str) -> Result<(), String> {
+async fn down(dir: &Path, wanted: &str) -> Result<(), Error> {
     let Some(rt) = running(dir).await else {
         println!("ocdeck läuft nicht, es gibt nichts zu stoppen.");
         return Ok(());
@@ -363,7 +369,7 @@ async fn down(dir: &Path, wanted: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn status(dir: &Path) -> Result<(), String> {
+async fn status(dir: &Path) -> Result<(), Error> {
     let Some(rt) = running(dir).await else {
         println!("ocdeck läuft nicht.");
         return Ok(());
@@ -380,7 +386,7 @@ async fn status(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-async fn quit(dir: &Path) -> Result<(), String> {
+async fn quit(dir: &Path) -> Result<(), Error> {
     let Some(rt) = running(dir).await else {
         println!("ocdeck läuft nicht.");
         return Ok(());
@@ -389,7 +395,7 @@ async fn quit(dir: &Path) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(10);
     while runtime::alive(&rt).await {
         if Instant::now() >= deadline {
-            return Err("ocdeck hat sich nicht beendet.".into());
+            return Err(Error::other("ocdeck hat sich nicht beendet."));
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }

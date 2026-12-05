@@ -123,8 +123,8 @@ fn main() {
             config_dir: dir.clone(),
         };
         let instance = ocdeck::launch(options).await?;
-        let rt = runtime::read(&dir).ok_or("Die Laufzeit-Datei fehlt")?;
-        Ok::<_, String>((rt, Some(instance)))
+        let rt = runtime::read(&dir).ok_or_else(|| ocdeck::Error::io("Die Laufzeit-Datei fehlt"))?;
+        Ok::<_, ocdeck::Error>((rt, Some(instance)))
     });
     let (rt, own) = match started {
         Ok(v) => v,

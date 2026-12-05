@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::disk;
+use crate::{disk, Error, ErrorKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Favorite {
@@ -21,7 +21,7 @@ pub struct Favorite {
 #[serde(default)]
 pub struct Settings {
     /// Cluster, in denen ocdeck nichts verändern darf: Jeder ändernde Aufruf scheitert dort (siehe
-    /// `server::writable`), lesen bleibt erlaubt.
+    /// `SettingsStore::ensure_writable`), lesen bleibt erlaubt.
     pub protected_contexts: Vec<String>,
     /// Gemerkte Namespaces; in ihnen wird auch auf abstürzende Pods geachtet.
     pub favorites: Vec<Favorite>,
@@ -82,12 +82,12 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    pub fn load(dir: &Path) -> Result<Self, String> {
+    pub fn load(dir: &Path) -> Result<Self, Error> {
         let path = dir.join("settings.json");
         let data = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{} ist beschädigt: {e}", path.display()))?,
+            Ok(text) => serde_json::from_str(&text).map_err(|e| Error::io(format!("{} ist beschädigt: {e}", path.display())))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
-            Err(e) => return Err(format!("{} lässt sich nicht lesen: {e}", path.display())),
+            Err(e) => return Err(Error::io(format!("{} lässt sich nicht lesen: {e}", path.display()))),
         };
         Ok(Self { path, data: Mutex::new(data) })
     }
@@ -100,14 +100,21 @@ impl SettingsStore {
         self.data.lock().unwrap().protected_contexts.iter().any(|c| c == context)
     }
 
+    pub fn ensure_writable(&self, context: &str) -> Result<(), Error> {
+        if self.is_protected(context) {
+            return Err(Error::new(ErrorKind::Protected, "Dieser Cluster ist schreibgeschützt."));
+        }
+        Ok(())
+    }
+
     /// Ändert die Einstellungen und schreibt sie sofort auf die Platte.
-    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<(), Error> {
         let mut data = self.data.lock().unwrap();
         let mut next = data.clone();
         change(&mut next);
         if next != *data {
             disk::write_json(&self.path, &next)
-                .map_err(|e| format!("Einstellungen konnten nicht gespeichert werden ({}): {e}", self.path.display()))?;
+                .map_err(|e| Error::io(format!("Einstellungen konnten nicht gespeichert werden ({}): {e}", self.path.display())))?;
             *data = next;
         }
         Ok(())
