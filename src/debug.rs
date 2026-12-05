@@ -247,6 +247,7 @@ pub async fn set_elsewhere(oc: &Oc, context: &str, namespace: &str, container: &
             (None, Some(n)) => ("secret", n),
             _ => continue,
         };
+        // Auch Namen aus dem Cluster prüfen: Als Argument an `oc` gälte einer mit `-` vorn als Option.
         if !valid_resource_name(&source_name) {
             continue;
         }
