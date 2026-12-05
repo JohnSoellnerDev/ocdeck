@@ -10,8 +10,6 @@ permissions:
 
 jobs:
   version:
-    # Nur auf GitHub: Das selbst betriebene Gitea liest .github/workflows/ auch, hat aber nur einen Linux-Runner.
-    if: github.server_url == 'https://github.com'
     name: Version prüfen
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -32,8 +30,6 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   ui:
-    # Nur auf GitHub (siehe oben).
-    if: github.server_url == 'https://github.com'
     name: Oberfläche bauen
     needs: version
     runs-on: ubuntu-latest
@@ -55,8 +51,6 @@ jobs:
           if-no-files-found: error
 
   build:
-    # Nur auf GitHub (siehe oben).
-    if: github.server_url == 'https://github.com'
     name: Bauen (${{ matrix.target }})
     needs: [version, ui]
     strategy:
@@ -121,8 +115,6 @@ jobs:
           if-no-files-found: error
 
   release:
-    # Nur auf GitHub (siehe oben).
-    if: github.server_url == 'https://github.com'
     name: Release anlegen
     needs: [version, build]
     runs-on: ubuntu-latest
