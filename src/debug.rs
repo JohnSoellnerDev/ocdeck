@@ -40,7 +40,7 @@ use tokio::{
 use crate::{
     events::Event,
     forward::{Extra, ForwardManager, Key, States},
-    kube::{self, list, text},
+    kube::{self, list, text, PodContainer},
     oc::Oc,
     profiles::valid_resource_name,
     settings::SettingsStore,
@@ -223,8 +223,8 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
 pub async fn set_elsewhere(oc: &Oc, context: &str, namespace: &str, container: &Value, pod: Option<&Value>) -> bool {
     let name = text(container, "/name").unwrap_or_default();
     if let Some(pod) = pod.and_then(|p| text(p, "/metadata/name")).filter(|_| valid_resource_name(&name)) {
-        let c = format!("--container={name}");
-        match oc.run(&Oc::in_namespace(context, namespace, &["exec"], &[&pod, &c, "--", "printenv", VAR])).await {
+        let target = PodContainer { context: context.into(), namespace: namespace.into(), pod, container: Some(name) };
+        match oc.run(&target.exec(&[], &["printenv", VAR])).await {
             Ok(value) => return !value.trim().is_empty(),
             // printenv endet mit 1, wenn es die Variable nicht gibt.
             Err(e) if e.message.ends_with("exit code 1") => return false,

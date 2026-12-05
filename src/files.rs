@@ -23,6 +23,7 @@ use tokio::{
 };
 
 use crate::{
+    kube::PodContainer,
     oc::{classify, tidy_stderr, with_stdin, LogEntry, Oc, RUN_TIMEOUT},
     Error, ErrorKind,
 };
@@ -112,30 +113,10 @@ fi
 if [ "$2" = 1 ]; then cd "$f/.." && exec tar cf - "./${f##*/}"; fi
 exec cat -- "$f""#;
 
-/// Der Container, um den es geht.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Target {
-    pub context: String,
-    pub namespace: String,
-    pub pod: String,
-    pub container: Option<String>,
-}
-
-impl Target {
-    /// Vollständige Argumente für `oc exec`, das `script` mit `args` ausführt.
-    fn args(&self, stdin: bool, script: &str, args: &[&str]) -> Vec<String> {
-        let pod = format!("pod/{}", self.pod);
-        let container = self.container.as_ref().map(|c| format!("--container={c}"));
-        let mut all = vec![pod.as_str()];
-        if let Some(c) = &container {
-            all.push(c);
-        }
-        // Das `sh` nach dem Skript wird zu `$0`; die Pfade folgen als `$1`, `$2` ...
-        all.extend(["--", "sh", "-c", script, "sh"]);
-        all.extend(args);
-        let head: &[&str] = if stdin { &["exec", "--stdin"] } else { &["exec"] };
-        Oc::in_namespace(&self.context, &self.namespace, head, &all)
-    }
+/// Der Befehl, der `script` mit `args` ausführt. Das `sh` nach dem Skript wird zu `$0`; die Pfade
+/// folgen als `$1`, `$2` ...
+fn sh<'a>(script: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+    [&["sh", "-c", script, "sh"], args].concat()
 }
 
 /// Ein absoluter Pfad ohne Steuerzeichen. Zeilenumbrüche würden die Ausgabe der Skripte zerlegen.
@@ -340,12 +321,12 @@ fn split_stat(line: &str) -> (Option<u64>, Option<u64>) {
     (parts.next().and_then(|s| s.parse().ok()), parts.next().and_then(|s| s.parse().ok()))
 }
 
-async fn exec(oc: &Oc, target: &Target, script: &str, args: &[&str]) -> Result<Vec<u8>, Error> {
-    oc.run_raw(RUN_TIMEOUT, &target.args(false, script, args), |stderr, status| explain(stderr, Some(status))).await
+async fn exec(oc: &Oc, target: &PodContainer, script: &str, args: &[&str]) -> Result<Vec<u8>, Error> {
+    oc.run_raw(RUN_TIMEOUT, &target.exec(&[], &sh(script, args)), |stderr, status| explain(stderr, Some(status))).await
 }
 
 /// Listet Ordner; ohne Pfad das Arbeitsverzeichnis des Containers.
-pub async fn list(oc: &Oc, target: &Target, paths: &[&str]) -> Result<Vec<Listing>, Error> {
+pub async fn list(oc: &Oc, target: &PodContainer, paths: &[&str]) -> Result<Vec<Listing>, Error> {
     let paths = if paths.is_empty() { &["."][..] } else { paths };
     let out = exec(oc, target, LIST, paths).await?;
     Ok(parse_listing(&String::from_utf8_lossy(&out)))
@@ -392,7 +373,7 @@ pub fn parse_content(path: &str, out: &[u8]) -> Content {
     }
 }
 
-pub async fn read(oc: &Oc, target: &Target, path: &str) -> Result<Content, Error> {
+pub async fn read(oc: &Oc, target: &PodContainer, path: &str) -> Result<Content, Error> {
     let out = exec(oc, target, READ, &[path, &READ_LIMIT.to_string()]).await?;
     Ok(parse_content(path, &out))
 }
@@ -407,7 +388,7 @@ pub struct Written {
 /// Hat sie sich seitdem geändert, wird nichts geschrieben. `new` verlangt eine neue Datei.
 pub async fn write<S, E>(
     oc: &Oc,
-    target: &Target,
+    target: &PodContainer,
     path: &str,
     expect: Option<u64>,
     new: bool,
@@ -418,8 +399,8 @@ where
     E: std::fmt::Display + Send + 'static,
 {
     let expect = expect.map(|e| e.to_string()).unwrap_or_else(|| "-".into());
-    let full = target.args(true, WRITE, &[path, &expect, if new { "new" } else { "replace" }]);
-    let (mut child, mut entry) = oc.start(&full, with_stdin)?;
+    let args = target.exec(&["--stdin"], &sh(WRITE, &[path, &expect, if new { "new" } else { "replace" }]));
+    let (mut child, mut entry) = oc.start(&args, with_stdin)?;
     let mut stdin = child.stdin.take().expect("Standardeingabe ist umgeleitet");
     // Der Inhalt fließt Stück für Stück durch, auch bei großen Dateien.
     let feed = tokio::spawn(async move {
@@ -463,18 +444,18 @@ where
     Ok(Written { size, modified })
 }
 
-pub async fn delete(oc: &Oc, target: &Target, path: &str, recursive: bool) -> Result<(), Error> {
+pub async fn delete(oc: &Oc, target: &PodContainer, path: &str, recursive: bool) -> Result<(), Error> {
     exec(oc, target, DELETE, &[path, if recursive { "1" } else { "0" }]).await.map(|_| ())
 }
 
-pub async fn mkdir(oc: &Oc, target: &Target, path: &str) -> Result<(), Error> {
+pub async fn mkdir(oc: &Oc, target: &PodContainer, path: &str) -> Result<(), Error> {
     exec(oc, target, MKDIR, &[path]).await.map(|_| ())
 }
 
 /// Was ein Download-Link liefert.
 #[derive(Clone, Debug)]
 pub struct Download {
-    pub target: Target,
+    pub target: PodContainer,
     pub path: String,
     /// Ein Ordner kommt als tar-Archiv.
     pub dir: bool,
@@ -492,7 +473,7 @@ impl Download {
     }
 
     fn args(&self, dry: bool) -> Vec<String> {
-        self.target.args(false, OUT, &[&self.path, if self.dir { "1" } else { "0" }, if dry { "1" } else { "0" }])
+        self.target.exec(&[], &sh(OUT, &[&self.path, if self.dir { "1" } else { "0" }, if dry { "1" } else { "0" }]))
     }
 }
 
@@ -677,8 +658,8 @@ mod tests {
 
     #[test]
     fn exec_passes_paths_as_arguments() {
-        let target = Target { context: "dev".into(), namespace: "ns".into(), pod: "api-1".into(), container: Some("app".into()) };
-        let args = target.args(true, "cat > \"$1\"", &["/tmp/$(rm -rf /)"]);
+        let target = PodContainer { context: "dev".into(), namespace: "ns".into(), pod: "api-1".into(), container: Some("app".into()) };
+        let args = target.exec(&["--stdin"], &sh("cat > \"$1\"", &["/tmp/$(rm -rf /)"]));
         assert_eq!(
             args,
             ["--context=dev", "exec", "--stdin", "--namespace=ns", "pod/api-1", "--container=app", "--", "sh", "-c", "cat > \"$1\"", "sh", "/tmp/$(rm -rf /)"]
@@ -765,7 +746,7 @@ mod tests {
 
     #[test]
     fn download_names_and_headers() {
-        let target = Target { context: "c".into(), namespace: "n".into(), pod: "p".into(), container: None };
+        let target = PodContainer { context: "c".into(), namespace: "n".into(), pod: "p".into(), container: None };
         let file = Download { target: target.clone(), path: "/app/data/Bericht März.csv".into(), dir: false };
         assert_eq!(file.file_name(), "Bericht März.csv");
         assert_eq!(Download { target, path: "/app/config".into(), dir: true }.file_name(), "config.tar");
@@ -779,7 +760,7 @@ mod tests {
     #[test]
     fn tickets_are_single_use() {
         let tickets = Tickets::default();
-        let target = Target { context: "c".into(), namespace: "n".into(), pod: "p".into(), container: None };
+        let target = PodContainer { context: "c".into(), namespace: "n".into(), pod: "p".into(), container: None };
         let ticket = tickets.issue(Download { target, path: "/x".into(), dir: false });
         assert_eq!(tickets.redeem(&ticket).map(|d| d.path), Some("/x".into()));
         assert!(tickets.redeem(&ticket).is_none());

@@ -38,7 +38,9 @@ use crate::{
     events::Event,
     files,
     forward::ForwardManager,
-    intellij, kube, local, localrun, logs,
+    intellij,
+    kube::{self, PodContainer},
+    local, localrun, logs,
     oc::Oc,
     profiles::{valid_context, valid_namespace, valid_resource_name, Profile, ProfileInput, Store},
     props,
@@ -170,9 +172,9 @@ impl Scope {
             container => Ok(container),
         }
     }
-    fn pod_target(&self) -> Result<files::Target, Error> {
+    fn pod_target(&self) -> Result<PodContainer, Error> {
         let (context, namespace, pod, container) = (self.context()?, self.namespace()?, self.name()?, self.container()?);
-        Ok(files::Target {
+        Ok(PodContainer {
             context: context.to_string(),
             namespace: namespace.to_string(),
             pod: pod.to_string(),
@@ -808,9 +810,10 @@ async fn previous_logs(State(app): State<AppState>, Query(q): Query<Scope>) -> A
 /// Die letzten Zeilen eines Containers, für die Diagnose eines Pods.
 async fn log_tail(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let target = q.pod_target()?;
-    let container = target.container.as_deref().ok_or_else(|| Error::invalid("Container fehlt."))?;
-    let lines = logs::tail(&app.oc, &target.context, &target.namespace, &target.pod, container, q.previous.unwrap_or(false), q.tail(20))
-        .await?;
+    if target.container.is_none() {
+        return Err(Error::invalid("Container fehlt."));
+    }
+    let lines = logs::tail(&app.oc, &target, q.previous.unwrap_or(false), q.tail(20)).await?;
     Ok(Json(json!({"lines": lines})))
 }
 
@@ -825,14 +828,14 @@ async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Quer
         return denied().into_response();
     }
     let checked: Result<_, Error> = (|| {
-        let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
-        app.settings.ensure_writable(context)?;
-        Ok(shell::exec_args(context, namespace, name, q.container()?))
+        let target = q.pod_target()?;
+        app.settings.ensure_writable(&target.context)?;
+        Ok(target)
     })();
     match checked {
-        Ok(args) => {
+        Ok(target) => {
             let oc = app.oc.clone();
-            upgrade.on_upgrade(move |socket| shell::session(socket, oc, args))
+            upgrade.on_upgrade(move |socket| shell::session(socket, oc, target))
         }
         Err(e) => e.into_response(),
     }

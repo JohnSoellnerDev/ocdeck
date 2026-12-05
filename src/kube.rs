@@ -119,6 +119,26 @@ pub fn workload_key(context: &str, namespace: &str, target: &str) -> String {
     format!("{context}|{namespace}|{target}")
 }
 
+/// Ein Container in einem Pod. Ohne Namen nimmt `oc` den Standard-Container des Pods.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PodContainer {
+    pub context: String,
+    pub namespace: String,
+    pub pod: String,
+    pub container: Option<String>,
+}
+
+impl PodContainer {
+    /// Die Argumente für `oc exec FLAGS`, das `command` im Container ausführt.
+    pub fn exec<S: AsRef<str>>(&self, flags: &[&str], command: &[S]) -> Vec<String> {
+        let pod = format!("pod/{}", self.pod);
+        let container = self.container.as_ref().map(|c| format!("--container={c}"));
+        let target = [pod.as_str()].into_iter().chain(container.as_deref()).chain(["--"]);
+        let tail: Vec<&str> = target.chain(command.iter().map(AsRef::as_ref)).collect();
+        Oc::in_namespace(&self.context, &self.namespace, &[&["exec"], flags].concat(), &tail)
+    }
+}
+
 /// Ein Container eines Pods: seine Spezifikation und, sobald es ihn gibt, sein Zustand.
 pub struct Container<'a> {
     pub name: &'a str,
@@ -266,6 +286,17 @@ mod tests {
         let pods = vec![ready("alt", "2026-11-13T09:00:00Z"), ready("neu", "2026-11-13T11:00:00Z"), terminating, starting];
         let names: Vec<String> = candidates(pods, is_ready).iter().filter_map(|p| text(p, "/metadata/name")).collect();
         assert_eq!(names, ["neu", "alt"]);
+    }
+
+    #[test]
+    fn exec_names_pod_and_container_before_the_command() {
+        let mut target = PodContainer { context: "dev".into(), namespace: "payments-dev".into(), pod: "payment-api-1".into(), container: Some("app".into()) };
+        assert_eq!(
+            target.exec(&["--stdin", "--tty"], &["sh"]),
+            ["--context=dev", "exec", "--stdin", "--tty", "--namespace=payments-dev", "pod/payment-api-1", "--container=app", "--", "sh"]
+        );
+        target.container = None;
+        assert_eq!(target.exec(&[], &["sh"]), ["--context=dev", "exec", "--namespace=payments-dev", "pod/payment-api-1", "--", "sh"]);
     }
 
     /// `oc get pods --selector=` gäbe alle Pods des Namespace zurück, auch die anderer Workloads.
