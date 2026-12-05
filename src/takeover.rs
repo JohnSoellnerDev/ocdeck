@@ -382,33 +382,44 @@ pub async fn delete_configmap(oc: &Oc, context: &str, namespace: &str, workload_
 }
 
 /// Holt einen Workload zurück in den Cluster: Patch und ConfigMap. Mit `expected` (Nutzer,
-/// Zeitpunkt) nur die eigene Umleitung, nicht eine, die inzwischen jemand anderes gestartet hat.
-/// `Ok(false)`: Es war nicht (mehr) so umgeleitet.
-pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<bool, OcError> {
+/// Zeitpunkt) nur die eigene Umleitung, nicht eine, die inzwischen jemand anderes gestartet hat;
+/// war er nicht (mehr) so umgeleitet, geschieht nichts. Ein Fehler heißt: Er ist noch umgeleitet,
+/// außer bei `NotFound` (es gibt ihn nicht mehr).
+/// Lassen sich danach nur die Pods mit dem Weiterleiter nicht löschen, kommt das als Hinweis zurück.
+pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<Option<String>, OcError> {
     let workload = cluster::workload_json(oc, context, namespace, target).await?;
-    let Some(old) = before(&workload) else { return Ok(false) };
+    let Some(old) = before(&workload) else { return Ok(None) };
     if expected.is_some_and(|(user, since)| old.user != user || old.since != since) {
-        return Ok(false);
+        return Ok(None);
     }
-    let Some(patch) = stop_patch(&workload) else { return Ok(false) };
+    let Some(patch) = stop_patch(&workload) else { return Ok(None) };
     crate::debug::apply(oc, context, namespace, target, &patch).await?;
     let name = text(&workload, "/metadata/name").unwrap_or_default();
     delete_configmap(oc, context, namespace, &name).await;
     // Ein StatefulSet ersetzt einen Pod, der nicht bereit ist, nicht von selbst durch das alte
     // Template; der Weiterleiter ist ohne ocdeck nie bereit. Also seine Pods löschen.
     if target.starts_with("statefulset/") && !old.ports.is_empty() {
-        let selector = cluster::workload_selector(&workload);
-        if let Ok(json) = cluster::selected_pods(oc, context, namespace, &selector).await {
-            let pods: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
-            let ns = format!("--namespace={namespace}");
-            for pod in cluster::items(&pods).filter(|p| relay_containers(p).next().is_some()) {
-                if let Some(name) = text(pod, "/metadata/name") {
-                    let _ = oc.run(Some(context), &["delete", "pod", &name, &ns, "--wait=false"]).await;
-                }
-            }
+        if let Err(e) = delete_relay_pods(oc, context, namespace, &workload).await {
+            return Ok(Some(format!(
+                "{name} ist zurück im Cluster, aber die Pods mit dem Weiterleiter ließen sich nicht löschen; das StatefulSet ersetzt sie nicht von selbst. {}",
+                e.message
+            )));
         }
     }
-    Ok(true)
+    Ok(None)
+}
+
+/// Löscht alle Pods mit dem Weiterleiter, auch wenn einer scheitert; der Fehler ist der erste.
+async fn delete_relay_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<(), OcError> {
+    let selector = cluster::workload_selector(workload);
+    let pods = cluster::parse(&cluster::selected_pods(oc, context, namespace, &selector).await?)?;
+    let ns = format!("--namespace={namespace}");
+    let mut result = Ok(());
+    for name in cluster::items(&pods).filter(|p| relay_containers(p).next().is_some()).filter_map(|p| text(p, "/metadata/name")) {
+        let deleted = oc.run(Some(context), &["delete", "pod", &name, &ns, "--ignore-not-found", "--wait=false"]).await;
+        result = result.and(deleted.map(|_| ()));
+    }
+    result
 }
 
 /// Läuft in einem der Pods (JSON von `oc get pods`) noch der Weiterleiter? Auch ein Pod, der gerade
@@ -697,6 +708,40 @@ mod tests {
         // Klassendatei für Java 8 (Version 52), damit sie in jedem Image läuft.
         assert_eq!(u16::from_be_bytes([bytes[6], bytes[7]]), 52);
         assert_eq!(configmap_name(&"x".repeat(300)).len(), 240);
+    }
+
+    /// Mit einem `oc`, das die Pods mit dem Weiterleiter eines StatefulSets nicht löschen darf.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn returning_a_stateful_set_reports_relay_pods_it_cannot_delete() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut redirected = workload();
+        let (patch, _) = start_patch(&redirected, "anna", 42).unwrap();
+        redirected["metadata"]["annotations"] = patch.unwrap()["metadata"]["annotations"].clone();
+        let relay_pod = |name: &str| json!({"metadata": {"name": name}, "spec": {"containers": [{"name": "app", "command": ["java", "-cp", MOUNT, CLASS_NAME]}]}});
+        let pods = json!({"items": [relay_pod("orders-api-0"), relay_pod("orders-api-1")]});
+        let dir = std::env::temp_dir().join(format!("ocdeck-restore-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("workload.json"), redirected.to_string()).unwrap();
+        std::fs::write(dir.join("pods.json"), pods.to_string()).unwrap();
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in\n\
+             *' get statefulset/orders-api '*) cat '{d}/workload.json' ;;\n\
+             *' get pods '*) cat '{d}/pods.json' ;;\n\
+             *' delete pod '*) echo \"$*\" >> '{d}/deleted'; echo 'Error from server (Forbidden): pods are forbidden' >&2; exit 1 ;;\n\
+             esac\n",
+            d = dir.display()
+        );
+        let fake_oc = dir.join("oc");
+        std::fs::write(&fake_oc, script).unwrap();
+        std::fs::set_permissions(&fake_oc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let oc = Oc::new(fake_oc.display().to_string(), tokio::sync::broadcast::channel(16).0);
+        let returned = restore(&oc, "dev", "shop", "statefulset/orders-api", None).await;
+        let deleted = std::fs::read_to_string(dir.join("deleted")).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(deleted.contains("orders-api-0") && deleted.contains("orders-api-1"), "{deleted}");
+        let hint = returned.unwrap().expect("ein Hinweis auf die Pods");
+        assert!(hint.contains("Weiterleiter") && hint.contains("Forbidden"), "{hint}");
     }
 
     /// Weiterleiter und Gegenstelle zusammen, mit einer echten JVM, falls es eine gibt.
