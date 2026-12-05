@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     events::Event,
-    kube,
+    kube::{self, PodContainer},
     oc::{classify, now_ms, tidy_line, tidy_stderr, with_stdin, LogEntry, Oc},
     profiles::{valid_host, Forward, Profile},
     relay::{self, Pipe, Tool},
@@ -650,9 +650,8 @@ async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
         return Ended::Hopeless(format!("Für {} ließ sich kein Pod bestimmen, über den die Verbindung laufen kann", spec.target));
     };
     let address = format!("{host}:{}", spec.remote_port);
-    let pod_ref = format!("pod/{pod}");
-    let script = relay::probe_script(host, spec.remote_port);
-    let probe_args = Oc::in_namespace(&spec.context, &spec.namespace, &["exec"], &[&pod_ref, "--", "sh", "-c", &script]);
+    let in_pod = PodContainer { context: spec.context.clone(), namespace: spec.namespace.clone(), pod: pod.to_string(), container: None };
+    let probe_args = in_pod.exec(&[], &["sh", "-c", &relay::probe_script(host, spec.remote_port)]);
     let probed = tokio::select! {
         r = shared.oc.run_within(PROBE_TIMEOUT, &probe_args) => r,
         _ = stopped(run.stop) => return Ended::Stopped,
@@ -677,7 +676,7 @@ async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
     match probe.tool {
         Tool::Socat => {
             let started = tokio::select! {
-                l = start_listener(shared, spec, &pod_ref, host) => l,
+                l = start_listener(shared, spec, &in_pod, host) => l,
                 _ = stopped(run.stop) => return Ended::Stopped,
                 _ = run.gone.notified() => return Ended::PodGone,
             };
@@ -686,21 +685,20 @@ async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
                 Err(e) if is_hopeless(e.kind) => return Ended::Hopeless(e.message),
                 Err(e) => return Ended::Broken { message: e.message, ran: false },
             };
-            let ended = port_forward(run, &pod_ref, listener.port, Some(&mut listener)).await;
+            let ended = port_forward(run, &format!("pod/{pod}"), listener.port, Some(&mut listener)).await;
             listener.stop().await;
             ended
         }
-        Tool::Pipe(pipe) => stream(run, pod, &pod_ref, pipe, host).await,
+        Tool::Pipe(pipe) => stream(run, &in_pod, pipe, host).await,
     }
 }
 
 /// Startet `socat` im Pod und wartet, bis es lauscht. Ist der gewürfelte Port dort belegt, kommt der nächste dran.
-async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str) -> Result<PodListener, Error> {
+async fn start_listener(shared: &Shared, spec: &Spec, pod: &PodContainer, host: &str) -> Result<PodListener, Error> {
     for _ in 0..3 {
         let port = relay::random_port();
         let script = relay::listener_script(port, host, spec.remote_port);
-        let args = Oc::in_namespace(&spec.context, &spec.namespace, &["exec", "-i"], &[pod_ref, "--", "sh", "-c", &script]);
-        let (mut child, mut entry) = shared.oc.start(&args, with_stdin)?;
+        let (mut child, mut entry) = shared.oc.start(&pod.exec(&["-i"], &["sh", "-c", &script]), with_stdin)?;
         let stdin = child.stdin.take();
         let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
         let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
@@ -739,7 +737,7 @@ async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str)
 }
 
 /// Ohne socat: ocdeck lauscht selbst und reicht jede Verbindung über ein eigenes `oc exec` in den Pod.
-async fn stream(run: &mut Run<'_>, pod: &str, pod_ref: &str, pipe: Pipe, host: &str) -> Ended {
+async fn stream(run: &mut Run<'_>, pod: &PodContainer, pipe: Pipe, host: &str) -> Ended {
     let (shared, spec) = (run.shared, run.spec);
     let mut listeners = match tokio::net::TcpListener::bind(("127.0.0.1", spec.local_port)).await {
         Ok(l) => vec![l],
@@ -751,13 +749,12 @@ async fn stream(run: &mut Run<'_>, pod: &str, pod_ref: &str, pipe: Pipe, host: &
     if let Ok(l) = tokio::net::TcpListener::bind(("::1", spec.local_port)).await {
         listeners.push(l);
     }
-    let mut args = Oc::in_namespace(&spec.context, &spec.namespace, &["exec", "-i"], &[pod_ref, "--"]);
-    args.extend(relay::stream_command(pipe, host, spec.remote_port));
+    let args = pod.exec(&["-i"], &relay::stream_command(pipe, host, spec.remote_port));
     let (problems_tx, mut problems) = mpsc::unbounded_channel();
     let serving = relay::serve(listeners, shared.oc.clone(), args, problems_tx);
     tokio::pin!(serving);
     *run.attempt = 0;
-    shared.set(&spec.key, FwState::Active, None, Some(pod), run.restarts);
+    shared.set(&spec.key, FwState::Active, None, Some(&pod.pod), run.restarts);
     loop {
         tokio::select! {
             _ = stopped(run.stop) => return Ended::Stopped,
@@ -772,7 +769,7 @@ async fn stream(run: &mut Run<'_>, pod: &str, pod_ref: &str, pipe: Pipe, host: &
                     return Ended::Broken { message: problem.message, ran: true };
                 }
                 let detail = format!("{host}:{}: {}", spec.remote_port, problem.message);
-                shared.set(&spec.key, FwState::Active, Some(detail), Some(pod), run.restarts);
+                shared.set(&spec.key, FwState::Active, Some(detail), Some(&pod.pod), run.restarts);
             }
         }
     }

@@ -12,6 +12,7 @@ use tokio::{
 };
 
 use crate::{
+    kube::PodContainer,
     oc::{tidy_stderr, Oc},
     Error,
 };
@@ -170,22 +171,15 @@ pub async fn previous(oc: &Oc, context: &str, namespace: &str, pod: &str, tail: 
 }
 
 /// Die letzten Zeilen eines Containers, ohne Zeitstempel. `previous`: der Lauf vor dem letzten Neustart.
-pub async fn tail(
-    oc: &Oc,
-    context: &str,
-    namespace: &str,
-    pod: &str,
-    container: &str,
-    previous: bool,
-    lines: u32,
-) -> Result<Vec<String>, Error> {
-    let (container, lines, target) = (format!("--container={container}"), format!("--tail={lines}"), format!("pod/{pod}"));
-    let mut args = vec![container.as_str(), &lines];
+pub async fn tail(oc: &Oc, target: &PodContainer, previous: bool, lines: u32) -> Result<Vec<String>, Error> {
+    let container = target.container.as_ref().map(|c| format!("--container={c}"));
+    let (lines, pod) = (format!("--tail={lines}"), format!("pod/{}", target.pod));
+    let mut args: Vec<&str> = container.as_deref().into_iter().chain([lines.as_str()]).collect();
     if previous {
         args.push("--previous");
     }
-    args.push(&target);
-    let text = oc.run(&Oc::in_namespace(context, namespace, &["logs"], &args)).await?;
+    args.push(&pod);
+    let text = oc.run(&Oc::in_namespace(&target.context, &target.namespace, &["logs"], &args)).await?;
     // Hat der Cluster den Lauf schon weggeräumt, kommt statt Zeilen nur diese Meldung.
     Ok(text.lines().filter(|l| !l.starts_with("unable to retrieve container logs")).map(str::to_string).collect())
 }

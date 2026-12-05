@@ -13,7 +13,7 @@ use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 
-use crate::oc::Oc;
+use crate::{kube::PodContainer, oc::Oc};
 
 #[cfg(unix)]
 use unix_pty as pty;
@@ -32,18 +32,8 @@ enum Input {
     Resize { c: u16, r: u16 },
 }
 
-pub fn exec_args(context: &str, namespace: &str, pod: &str, container: Option<&str>) -> Vec<String> {
-    let target = format!("pod/{pod}");
-    let container = container.map(|c| format!("--container={c}"));
-    let mut args = vec![target.as_str()];
-    if let Some(c) = &container {
-        args.push(c);
-    }
-    args.extend_from_slice(&["--", "sh", "-c", LOGIN]);
-    Oc::in_namespace(context, namespace, &["exec", "--stdin", "--tty"], &args)
-}
-
-pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, args: Vec<String>) {
+pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, target: PodContainer) {
+    let args = target.exec(&["--stdin", "--tty"], &["sh", "-c", LOGIN]);
     let mut entry = oc.log_start(&args);
     let (mut reader, mut writer, mut child) = match pty::open(oc.bin(), &args) {
         Ok(v) => v,
@@ -303,15 +293,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-
-    #[test]
-    fn the_exec_command_targets_one_container() {
-        let args = exec_args("dev", "payments-dev", "payment-api-1", Some("app"));
-        assert_eq!(&args[..7], ["--context=dev", "exec", "--stdin", "--tty", "--namespace=payments-dev", "pod/payment-api-1", "--container=app"]);
-        assert_eq!(&args[7..10], ["--", "sh", "-c"]);
-        let plain = exec_args("dev", "payments-dev", "payment-api-1", None);
-        assert_eq!(plain[6], "--");
-    }
 
     #[test]
     fn browser_messages_are_understood() {
