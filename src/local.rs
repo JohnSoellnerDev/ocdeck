@@ -68,14 +68,15 @@ const MAX_REWRITE: usize = 1 << 20;
 const HOST_SUFFIXES: &[&str] = &["_HOST", "_HOSTNAME", "_SERVER", "_ADDR", "_ADDRESS"];
 
 /// Eine Umgebungsvariable für den lokalen Start.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Var {
     pub name: String,
     pub value: String,
     /// Woher der Wert kommt, z. B. `Secret db/password`.
     pub source: String,
     pub secret: bool,
-    /// ocdeck hat den Wert für den Rechner angepasst (Adressen, Pfade, Ports, Optionen).
+    /// ocdeck hat den Wert für den Rechner angepasst (Adressen, Pfade, Ports, Optionen) oder die
+    /// Variable selbst angelegt; dann fehlt `pod_value`.
     pub changed: bool,
     /// Der Wert im Pod, wenn ocdeck ihn angepasst hat.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -293,17 +294,11 @@ pub fn plan(
         kafka_agent(files_dir, &mut vars);
     }
 
-    // Angepasste Werte: der Wert im Pod daneben. Steht am Ende derselbe Wert da wie im Pod, ist
-    // nichts angepasst, auch wenn ein Schritt den Wert neu geschrieben hat.
+    // Was es im Pod nicht gab, hat ocdeck angelegt („neu“); sonst ist angepasst, was am Ende anders
+    // dasteht als im Pod.
     for v in vars.iter_mut() {
-        match in_pod.get(&v.name) {
-            Some(before) if *before != v.value => {
-                v.changed = true;
-                v.pod_value = Some(before.clone());
-            }
-            Some(_) => v.changed = false,
-            None => {}
-        }
+        v.pod_value = in_pod.get(&v.name).filter(|before| **before != v.value).cloned();
+        v.changed = v.pod_value.is_some() || !in_pod.contains_key(&v.name);
     }
     vars.sort_by(|a, b| a.name.cmp(&b.name));
     plan.vars = vars;
@@ -367,7 +362,7 @@ fn jvm_options(words: &[String], vars: &mut Vec<Var>, paths: &Paths, referenced:
     }
     if !quoted.is_empty() {
         let value = quoted.join(" ");
-        vars.push(Var { name: "JAVA_TOOL_OPTIONS".into(), value, source: "-D-Optionen aus dem Pod".into(), secret: false, changed: false, pod_value: None });
+        vars.push(Var { name: "JAVA_TOOL_OPTIONS".into(), value, source: "-D-Optionen aus dem Pod".into(), ..Default::default() });
     }
     // JAVA_TOOL_OPTIONS selbst zeigt den Wert im Pod daneben; die anderen sagen, wo ihr Rest bleibt.
     for (name, with_d) in options_from {
@@ -432,9 +427,8 @@ fn var_paths(vars: &mut Vec<Var>, done: &[&str], paths: &Paths, referenced: &mut
         if let Some(path) = missing.first() {
             skip(skipped, v.name.clone(), missing_file(path));
             dropped.push(v.name.clone());
-        } else if out != v.value {
+        } else {
             v.value = out;
-            v.changed = true;
         }
     }
     vars.retain(|v| !dropped.contains(&v.name));
@@ -451,22 +445,14 @@ fn service_addresses(inputs: &Inputs, vars: &mut [Var], plan: &mut Plan, local_p
     for v in vars.iter_mut() {
         if let Some(rewritten) = host_var(v, &snapshot, &index, local_port, &mut links, &mut plan.notes) {
             v.value = rewritten;
-            v.changed = true;
             continue;
         }
-        let out = rewrite_addresses(&v.value, &v.name, &index, local_port, &mut links, &mut unknown, &mut kafka);
-        if out != v.value {
-            v.value = out;
-            v.changed = true;
-        }
+        v.value = rewrite_addresses(&v.value, &v.name, &index, local_port, &mut links, &mut unknown, &mut kafka);
     }
     // Der Port aus einer HOST/PORT-Paarung (siehe `host_var`).
     for v in vars.iter_mut() {
         if let Some(port) = paired_port(&v.name, &snapshot, &index, local_port) {
-            if v.value != port.to_string() {
-                v.value = port.to_string();
-                v.changed = true;
-            }
+            v.value = port.to_string();
         }
     }
     for f in plan.files.iter_mut() {
@@ -540,11 +526,11 @@ fn app_ports(ports: &BTreeMap<u16, u16>, vars: &mut Vec<Var>) {
         let mut hit = false;
         for v in vars.iter_mut().filter(|v| v.name.ends_with("PORT") && v.value.trim() == pod.to_string()) {
             v.value = here.to_string();
-            v.changed = true;
             hit = true;
         }
+        // 8080 ist der Standardport von Spring Boot; ohne Variable dafür legt ocdeck sie an.
         if !hit && pod == 8080 && !vars.iter().any(|v| v.name == "SERVER_PORT") {
-            vars.push(Var { name: "SERVER_PORT".into(), value: here.to_string(), source: "Port auf dem Rechner".into(), secret: false, changed: true, pod_value: None });
+            vars.push(Var { name: "SERVER_PORT".into(), value: here.to_string(), source: "Port auf dem Rechner".into(), ..Default::default() });
         }
     }
 }
@@ -559,19 +545,15 @@ fn kafka_agent(files_dir: &str, vars: &mut Vec<Var>) {
                 v.value.push(' ');
             }
             v.value.push_str(&word);
-            v.changed = true;
         }
-        None => vars.push(Var { name: "JAVA_TOOL_OPTIONS".into(), value: word, source: "ocdeck".into(), secret: false, changed: true, pod_value: None }),
+        None => vars.push(Var { name: "JAVA_TOOL_OPTIONS".into(), value: word, source: "ocdeck".into(), ..Default::default() }),
     }
 }
 
 fn set_var(vars: &mut Vec<Var>, name: &str, value: String, source: &str) {
     match vars.iter_mut().find(|v| v.name == name) {
-        Some(v) => {
-            v.value = value;
-            v.changed = true;
-        }
-        None => vars.push(Var { name: name.into(), value, source: source.into(), secret: false, changed: false, pod_value: None }),
+        Some(v) => v.value = value,
+        None => vars.push(Var { name: name.into(), value, source: source.into(), ..Default::default() }),
     }
 }
 
@@ -589,7 +571,7 @@ fn env_vars(inputs: &Inputs, skipped: &mut Vec<Skipped>, notes: &mut Vec<Note>) 
             match inputs.configmaps.get(&name) {
                 Some(cm) => {
                     for (k, v) in configmap_entries(cm) {
-                        put(&mut vars, Var { name: format!("{prefix}{k}"), value: v, source: format!("ConfigMap {name}"), secret: false, changed: false, pod_value: None });
+                        put(&mut vars, Var { name: format!("{prefix}{k}"), value: v, source: format!("ConfigMap {name}"), ..Default::default() });
                     }
                 }
                 None if optional("configMapRef") => {}
@@ -601,7 +583,7 @@ fn env_vars(inputs: &Inputs, skipped: &mut Vec<Skipped>, notes: &mut Vec<Note>) 
                 Some(secret) => {
                     for (k, v) in secret_entries(secret) {
                         match v {
-                            Some(v) => put(&mut vars, Var { name: format!("{prefix}{k}"), value: v, source: format!("Secret {name}"), secret: true, changed: false, pod_value: None }),
+                            Some(v) => put(&mut vars, Var { name: format!("{prefix}{k}"), value: v, source: format!("Secret {name}"), secret: true, ..Default::default() }),
                             None => skip(skipped, format!("{prefix}{k}"), format!("binär, aus Secret {name}")),
                         }
                     }
@@ -615,11 +597,11 @@ fn env_vars(inputs: &Inputs, skipped: &mut Vec<Skipped>, notes: &mut Vec<Note>) 
         let Some(name) = text(e, "/name") else { continue };
         if let Some(raw) = e.get("value").and_then(Value::as_str) {
             let defined: HashMap<String, String> = vars.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
-            put(&mut vars, Var { name, value: expand(raw, &defined), source: "Wert im Deployment".into(), secret: false, changed: false, pod_value: None });
+            put(&mut vars, Var { name, value: expand(raw, &defined), source: "Wert im Deployment".into(), ..Default::default() });
             continue;
         }
         if e.get("valueFrom").is_none() {
-            put(&mut vars, Var { name, value: String::new(), source: "Wert im Deployment".into(), secret: false, changed: false, pod_value: None });
+            put(&mut vars, Var { name, value: String::new(), source: "Wert im Deployment".into(), ..Default::default() });
             continue;
         }
         match value_from(inputs, e) {
@@ -635,7 +617,7 @@ fn env_vars(inputs: &Inputs, skipped: &mut Vec<Skipped>, notes: &mut Vec<Note>) 
 fn value_from(inputs: &Inputs, e: &Value) -> Result<Option<Var>, String> {
     let from = &e["valueFrom"];
     let optional = |kind: &str| from.pointer(&format!("/{kind}/optional")).and_then(Value::as_bool).unwrap_or(false);
-    let var = |value: String, source: String, secret: bool| Var { name: String::new(), value, source, secret, changed: false, pod_value: None };
+    let var = |value: String, source: String, secret: bool| Var { name: String::new(), value, source, secret, ..Default::default() };
     if let (Some(name), Some(key)) = (text(from, "/configMapKeyRef/name"), text(from, "/configMapKeyRef/key")) {
         let found = inputs.configmaps.get(&name).and_then(|cm| configmap_entries(cm).into_iter().find(|(k, _)| *k == key));
         return match found {
@@ -1492,6 +1474,11 @@ mod tests {
         }
         assert!(p.vars.iter().filter(|v| !v.changed).all(|v| v.pod_value.is_none()));
         assert_eq!(serde_json::to_value(var(&p, "CFG_NAME").unwrap()).unwrap().get("pod_value"), None);
+        // Was ocdeck selbst anlegt, ist neu, gleich in welchem Schritt.
+        for name in ["SERVER_PORT", "SPRING_CONFIG_ADDITIONAL_LOCATION", "SPRING_APPLICATION_JSON"] {
+            let v = var(&p, name).unwrap();
+            assert!(v.changed && v.pod_value.is_none(), "{v:?}");
+        }
     }
 
     #[test]
@@ -1511,7 +1498,8 @@ mod tests {
         let inputs = Inputs { namespace: "shop", workload: &workload, container: &workload["spec"]["template"]["spec"]["containers"][0], configmaps: &empty, secrets: &empty, services: &services, pods: &HashMap::new() };
         let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
         assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dfrom.opts=1");
-        assert!(var(&p, "JAVA_TOOL_OPTIONS").unwrap().pod_value.is_none(), "im Pod gab es JAVA_TOOL_OPTIONS nicht");
+        let built = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
+        assert!(built.changed && built.pod_value.is_none(), "im Pod gab es JAVA_TOOL_OPTIONS nicht: {built:?}");
         let reason = |name: &str| p.skipped.iter().find(|s| s.name == name).map(|s| s.reason.as_str()).unwrap_or("<fehlt>");
         assert_eq!(reason("_JAVA_OPTIONS"), "die -D-Optionen stehen in JAVA_TOOL_OPTIONS, der Rest gilt nur im Pod");
         assert_eq!(reason("JDK_JAVA_OPTIONS"), "JVM-Optionen gelten nur im Pod");
