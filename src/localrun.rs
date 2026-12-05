@@ -322,9 +322,8 @@ fn sync_routers(app: &App) -> Vec<String> {
     let distinct = hosts::distinct_loopback();
     let mut wanted: HashMap<SocketAddrV4, Vec<Target>> = HashMap::new();
     for run in app.local.list() {
-        for r in &run.hosts {
-            let addr = SocketAddrV4::new(hosts::ip_for(r.link.local_port, distinct), r.port);
-            wanted.entry(addr).or_default().push(Target { pod: r.link.pod.is_some(), host: r.host.clone(), forward_port: r.link.local_port });
+        for (addr, target) in hosts::listeners(&run.hosts, distinct) {
+            wanted.entry(addr).or_default().push(target);
         }
     }
     app.local.routers.sync(wanted)
