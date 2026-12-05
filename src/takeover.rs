@@ -37,7 +37,8 @@ use tokio::{
 
 use crate::{
     cluster::{self, list, text},
-    oc::{now_ms, Oc, OcError},
+    oc::{now_ms, Oc},
+    Error,
 };
 
 /// Annotation mit dem Stand von vor dem Umleiten.
@@ -366,10 +367,10 @@ pub fn relay_problem(pods: &Value) -> Option<String> {
 }
 
 /// Legt die ConfigMap mit dem Weiterleiter an oder bringt sie auf den Stand dieser Version.
-pub async fn put_configmap(oc: &Oc, context: &str, namespace: &str, workload: &Value, scratch: &Path) -> Result<(), OcError> {
+pub async fn put_configmap(oc: &Oc, context: &str, namespace: &str, workload: &Value, scratch: &Path) -> Result<(), Error> {
     let file = scratch.join(format!("relay-{}.json", uuid::Uuid::new_v4().simple()));
     crate::disk::write_private(&file, configmap(workload).to_string().as_bytes())
-        .map_err(|e| OcError::other(format!("{} lässt sich nicht schreiben: {e}", file.display())))?;
+        .map_err(|e| Error::other(format!("{} lässt sich nicht schreiben: {e}", file.display())))?;
     let ns = format!("--namespace={namespace}");
     let path = file.display().to_string();
     let result = oc.run(Some(context), &["apply", &ns, "-f", &path]).await;
@@ -388,7 +389,7 @@ pub async fn delete_configmap(oc: &Oc, context: &str, namespace: &str, workload_
 /// war er nicht (mehr) so umgeleitet, geschieht nichts. Ein Fehler heißt: Er ist noch umgeleitet,
 /// außer bei `NotFound` (es gibt ihn nicht mehr).
 /// Lassen sich danach nur die Pods mit dem Weiterleiter nicht löschen, kommt das als Hinweis zurück.
-pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<Option<String>, OcError> {
+pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<Option<String>, Error> {
     let workload = cluster::workload_json(oc, context, namespace, target).await?;
     let Some(old) = before(&workload) else { return Ok(None) };
     if expected.is_some_and(|(user, since)| old.user != user || old.since != since) {
@@ -412,7 +413,7 @@ pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expe
 }
 
 /// Löscht alle Pods mit dem Weiterleiter, auch wenn einer scheitert; der Fehler ist der erste.
-async fn delete_relay_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<(), OcError> {
+async fn delete_relay_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<(), Error> {
     let selector = cluster::workload_selector(workload);
     let pods = cluster::parse(&cluster::selected_pods(oc, context, namespace, &selector).await?)?;
     let ns = format!("--namespace={namespace}");

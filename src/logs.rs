@@ -11,7 +11,10 @@ use tokio::{
     sync::mpsc,
 };
 
-use crate::oc::{tidy_stderr, Oc, OcError};
+use crate::{
+    oc::{tidy_stderr, Oc},
+    Error,
+};
 
 /// Mehr gleichzeitige Log-Ströme lohnen nicht und kosten nur Prozesse.
 pub const MAX_PODS: usize = 12;
@@ -155,7 +158,7 @@ fn is_still_starting(error: &str) -> bool {
 }
 
 /// Logs des vorherigen Containers eines Pods, also des Laufs vor dem letzten Neustart.
-pub async fn previous(oc: &Oc, context: &str, namespace: &str, pod: &str, tail: u32) -> Result<Vec<LogLine>, OcError> {
+pub async fn previous(oc: &Oc, context: &str, namespace: &str, pod: &str, tail: u32) -> Result<Vec<LogLine>, Error> {
     let args = log_args(context, namespace, pod, Window::Tail(tail), &["--previous"]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     // `full_args` hat den Kontext schon eingesetzt.
@@ -181,7 +184,7 @@ pub async fn tail(
     container: &str,
     previous: bool,
     lines: u32,
-) -> Result<Vec<String>, OcError> {
+) -> Result<Vec<String>, Error> {
     let (ns, container, lines, target) =
         (format!("--namespace={namespace}"), format!("--container={container}"), format!("--tail={lines}"), format!("pod/{pod}"));
     let mut args = vec!["logs", &ns, &container, &lines];

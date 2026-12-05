@@ -16,8 +16,9 @@ use serde_json::Value;
 
 use crate::{
     disk,
-    oc::{Oc, OcError},
+    oc::Oc,
     profiles::{valid_resource_name, Profile},
+    Error,
 };
 
 /// Erste Zeile jeder von ocdeck geschriebenen Datei. Daran erkennt ocdeck seine eigenen Dateien wieder.
@@ -102,9 +103,9 @@ fn object_data(json: &str, source: Source) -> Result<HashMap<String, String>, St
 }
 
 /// Setzt Ports und die Werte aus dem Cluster ein.
-pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, OcError> {
+pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, Error> {
     let preview = profile.properties();
-    let wanted = lookups(&preview).map_err(OcError::other)?;
+    let wanted = lookups(&preview).map_err(Error::other)?;
     let ns = format!("--namespace={}", profile.namespace);
     let mut cache: HashMap<(Source, String), HashMap<String, String>> = HashMap::new();
     let mut text = preview;
@@ -113,14 +114,14 @@ pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, OcError> {
         if !cache.contains_key(&id) {
             let kind = if lookup.source == Source::Secret { "secret" } else { "configmap" };
             let json = oc.run(Some(&profile.context), &["get", kind, &lookup.name, &ns, "-o", "json"]).await?;
-            cache.insert(id.clone(), object_data(&json, lookup.source).map_err(OcError::other)?);
+            cache.insert(id.clone(), object_data(&json, lookup.source).map_err(Error::other)?);
         }
         let value = cache[&id]
             .get(&lookup.key)
-            .ok_or_else(|| OcError::other(format!("{} hat keinen als Text lesbaren Schlüssel „{}“.", lookup.name, lookup.key)))?;
+            .ok_or_else(|| Error::other(format!("{} hat keinen als Text lesbaren Schlüssel „{}“.", lookup.name, lookup.key)))?;
         let value = value.trim_end_matches(['\r', '\n']);
         if value.contains('\n') {
-            return Err(OcError::other(format!("Der Wert von {} ist mehrzeilig und passt nicht in eine Property.", lookup.token)));
+            return Err(Error::other(format!("Der Wert von {} ist mehrzeilig und passt nicht in eine Property.", lookup.token)));
         }
         text = text.replace(&lookup.token, value);
     }

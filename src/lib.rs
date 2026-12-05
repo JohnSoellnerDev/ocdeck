@@ -5,6 +5,7 @@ mod cluster;
 mod debug;
 mod diagnose;
 mod disk;
+mod error;
 mod events;
 mod files;
 mod forward;
@@ -24,6 +25,8 @@ mod settings;
 mod shell;
 mod takeover;
 mod watch;
+
+pub use error::{Error, ErrorKind};
 
 use std::{
     collections::HashMap,

@@ -20,7 +20,7 @@ use tokio::{
     sync::broadcast,
 };
 
-use crate::events::Event;
+use crate::{events::Event, Error, ErrorKind};
 
 const LOG_CAPACITY: usize = 200;
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(25);
@@ -39,48 +39,15 @@ pub struct CommandRecord {
     pub runs: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OcErrorKind {
-    /// `oc` wurde nicht gefunden oder ließ sich nicht starten.
-    NotInstalled,
-    /// Anmeldung fehlt oder ist abgelaufen.
-    Unauthorized,
-    /// Angemeldet, aber ohne Recht für diese Abfrage.
-    Forbidden,
-    /// Cluster nicht erreichbar (VPN, DNS, Zeitüberschreitung).
-    Unreachable,
-    /// Der Cluster kennt diesen Ressourcentyp nicht (z. B. Projekte außerhalb von OpenShift).
-    UnknownResource,
-    NotFound,
-    /// Es gibt gerade keinen bereiten Pod hinter dem Ziel.
-    NoPod,
-    /// Im Container gibt es schon etwas unter dem Namen, oder es wurde inzwischen geändert.
-    Conflict,
-    Other,
-}
-
-#[derive(Clone, Debug)]
-pub struct OcError {
-    pub kind: OcErrorKind,
-    pub message: String,
-}
-
-impl OcError {
-    pub fn other(message: impl Into<String>) -> Self {
-        Self { kind: OcErrorKind::Other, message: message.into() }
-    }
-}
-
 /// Ordnet die Fehlerausgabe von `oc` einer Ursache zu, damit die Oberfläche passend reagieren kann.
-pub fn classify(stderr: &str) -> OcErrorKind {
+pub fn classify(stderr: &str) -> ErrorKind {
     let s = stderr.to_lowercase();
     if s.contains("unauthorized") || s.contains("you must be logged in") || s.contains("token has expired") {
-        OcErrorKind::Unauthorized
+        ErrorKind::Unauthorized
     } else if s.contains("forbidden") {
-        OcErrorKind::Forbidden
+        ErrorKind::Forbidden
     } else if s.contains("doesn't have a resource type") || s.contains("no matches for kind") {
-        OcErrorKind::UnknownResource
+        ErrorKind::UnknownResource
     } else if s.contains("unable to connect to the server")
         || s.contains("dial tcp")
         || s.contains("no such host")
@@ -89,11 +56,11 @@ pub fn classify(stderr: &str) -> OcErrorKind {
         || s.contains("context deadline exceeded")
         || s.contains("was refused")
     {
-        OcErrorKind::Unreachable
+        ErrorKind::Unreachable
     } else if s.contains("notfound") || s.contains("not found") {
-        OcErrorKind::NotFound
+        ErrorKind::NotFound
     } else {
-        OcErrorKind::Other
+        ErrorKind::Other
     }
 }
 
@@ -284,7 +251,7 @@ impl Oc {
 
     /// Startet `oc` und trägt den Befehl ins Protokoll ein. `prepare` passt den Aufruf vorher an,
     /// etwa um die Eingabe zu öffnen.
-    pub fn start(&self, full_args: &[String], prepare: impl FnOnce(&mut Command)) -> Result<(Child, LogEntry), OcError> {
+    pub fn start(&self, full_args: &[String], prepare: impl FnOnce(&mut Command)) -> Result<(Child, LogEntry), Error> {
         let mut entry = self.log_start(full_args);
         let mut cmd = self.command(full_args);
         prepare(&mut cmd);
@@ -293,7 +260,7 @@ impl Oc {
             Err(e) => {
                 let message = format!("`{}` ließ sich nicht starten: {e}", self.bin);
                 entry.finish(None, Some(message.clone()));
-                Err(OcError { kind: OcErrorKind::NotInstalled, message })
+                Err(Error::new(ErrorKind::NotInstalled, message))
             }
         }
     }
@@ -304,12 +271,12 @@ impl Oc {
     }
 
     /// Führt einen kurzen Befehl aus und liefert seine Standardausgabe.
-    pub async fn run(&self, context: Option<&str>, args: &[&str]) -> Result<String, OcError> {
+    pub async fn run(&self, context: Option<&str>, args: &[&str]) -> Result<String, Error> {
         self.run_within(RUN_TIMEOUT, context, args).await
     }
 
     /// Wie `run`, aber mit eigener Wartezeit (z. B. für die Anmeldung im Browser).
-    pub async fn run_within(&self, limit: Duration, context: Option<&str>, args: &[&str]) -> Result<String, OcError> {
+    pub async fn run_within(&self, limit: Duration, context: Option<&str>, args: &[&str]) -> Result<String, Error> {
         let stdout = self.run_raw(limit, context, args, explain).await?;
         Ok(String::from_utf8_lossy(&stdout).into_owned())
     }
@@ -321,20 +288,20 @@ impl Oc {
         limit: Duration,
         context: Option<&str>,
         args: &[&str],
-        explain: impl FnOnce(&str, ExitStatus) -> OcError,
-    ) -> Result<Vec<u8>, OcError> {
+        explain: impl FnOnce(&str, ExitStatus) -> Error,
+    ) -> Result<Vec<u8>, Error> {
         let (child, mut entry) = self.start(&Self::full_args(context, args), |_| {})?;
         let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
             Ok(Ok(o)) => o,
             Ok(Err(e)) => {
                 let message = format!("Fehler beim Warten auf oc: {e}");
                 entry.finish(None, Some(message.clone()));
-                return Err(OcError::other(message));
+                return Err(Error::other(message));
             }
             Err(_) => {
                 let message = format!("Keine Antwort nach {} Sekunden", limit.as_secs());
                 entry.finish(None, Some(message.clone()));
-                return Err(OcError { kind: OcErrorKind::Unreachable, message });
+                return Err(Error::new(ErrorKind::Unreachable, message));
             }
         };
         if output.status.success() {
@@ -354,13 +321,13 @@ pub fn with_stdin(cmd: &mut Command) {
 }
 
 /// Die übliche Deutung einer Fehlerausgabe von `oc`.
-pub fn explain(stderr: &str, status: ExitStatus) -> OcError {
+pub fn explain(stderr: &str, status: ExitStatus) -> Error {
     let message = match tidy_stderr(stderr) {
         m if m.is_empty() => format!("oc endete mit {status}"),
         m => m,
     };
     // Die Ursache steht manchmal nur in den Protokollzeilen, deshalb die ganze Ausgabe einordnen.
-    OcError { kind: classify(stderr), message }
+    Error::new(classify(stderr), message)
 }
 
 /// Windows: startet ein Konsolenprogramm ohne eigenes Fenster.
@@ -383,18 +350,18 @@ mod tests {
 
     #[test]
     fn classifies_common_failures() {
-        assert_eq!(classify("error: You must be logged in to the server (Unauthorized)"), OcErrorKind::Unauthorized);
+        assert_eq!(classify("error: You must be logged in to the server (Unauthorized)"), ErrorKind::Unauthorized);
         assert_eq!(
             classify("Error from server (Forbidden): pods is forbidden: User \"x\" cannot list resource"),
-            OcErrorKind::Forbidden
+            ErrorKind::Forbidden
         );
-        assert_eq!(classify("error: the server doesn't have a resource type \"projects\""), OcErrorKind::UnknownResource);
+        assert_eq!(classify("error: the server doesn't have a resource type \"projects\""), ErrorKind::UnknownResource);
         assert_eq!(
             classify("Unable to connect to the server: dial tcp: lookup api.dev.example: no such host"),
-            OcErrorKind::Unreachable
+            ErrorKind::Unreachable
         );
-        assert_eq!(classify("Error from server (NotFound): services \"x\" not found"), OcErrorKind::NotFound);
-        assert_eq!(classify("something else"), OcErrorKind::Other);
+        assert_eq!(classify("Error from server (NotFound): services \"x\" not found"), ErrorKind::NotFound);
+        assert_eq!(classify("something else"), ErrorKind::Other);
     }
 
     #[test]

@@ -28,9 +28,10 @@ use tokio::{
 use crate::{
     cluster::{self, PortRef},
     events::Event,
-    oc::{classify, now_ms, tidy_line, tidy_stderr, with_stdin, LogEntry, Oc, OcError, OcErrorKind},
+    oc::{classify, now_ms, tidy_line, tidy_stderr, with_stdin, LogEntry, Oc},
     profiles::{valid_host, Forward, Profile},
     relay::{self, Pipe, Tool},
+    Error, ErrorKind,
 };
 
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
@@ -318,12 +319,12 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 /// Fehler, bei denen ein neuer Versuch nichts ändert, solange der Nutzer nicht eingreift.
-fn is_hopeless(kind: OcErrorKind) -> bool {
-    matches!(kind, OcErrorKind::Unauthorized | OcErrorKind::Forbidden | OcErrorKind::NotInstalled)
+fn is_hopeless(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::Unauthorized | ErrorKind::Forbidden | ErrorKind::NotInstalled)
 }
 
 /// Sucht den Pod aus, auf den weitergeleitet wird.
-async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, OcError> {
+async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
     let Some((kind, name)) = spec.target.split_once('/') else { return Ok(Plan::AsGiven) };
     let ns = format!("--namespace={}", spec.namespace);
     let context = Some(spec.context.as_str());
@@ -361,7 +362,7 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, OcError> {
         None => cluster::pick_pod(&json),
     };
     let Some(pod) = picked else {
-        return Err(OcError { kind: OcErrorKind::NoPod, message: format!("Hinter {} ist gerade kein Pod bereit", spec.target) });
+        return Err(Error::new(ErrorKind::NoPod, format!("Hinter {} ist gerade kein Pod bereit", spec.target)));
     };
     let port = match port {
         None => spec.remote_port,
@@ -476,7 +477,7 @@ async fn supervise(shared: Shared, spec: Spec, mut stop: watch::Receiver<bool>) 
             }
             Err(e) => {
                 attempt += 1;
-                let delay = if e.kind == OcErrorKind::NoPod { NO_POD_RETRY } else { backoff(attempt) };
+                let delay = if e.kind == ErrorKind::NoPod { NO_POD_RETRY } else { backoff(attempt) };
                 last_error = Some(e.message);
                 shared.set(&spec.key, FwState::Reconnecting, last_error.clone(), None, restarts);
                 if stopped_during(&mut stop, delay).await {
@@ -788,7 +789,7 @@ async fn stream(run: &mut Run<'_>, pod: &str, pod_ref: &str, pipe: Pipe, host: &
                 if is_hopeless(problem.kind) {
                     return Ended::Hopeless(problem.message);
                 }
-                if problem.kind == OcErrorKind::NotFound {
+                if problem.kind == ErrorKind::NotFound {
                     // Der Pod ist weg, ohne dass der Beobachter es gemeldet hat: neu aussuchen.
                     return Ended::Broken { message: problem.message, ran: true };
                 }
@@ -927,7 +928,7 @@ mod tests {
         assert!(is_hopeless(classify("error: You must be logged in to the server (Unauthorized)")));
         assert!(!is_hopeless(classify("error: lost connection to pod")));
         assert!(!is_hopeless(classify("Error from server (NotFound): services \"x\" not found")));
-        assert!(!is_hopeless(OcErrorKind::NoPod));
+        assert!(!is_hopeless(ErrorKind::NoPod));
     }
 
     #[test]
