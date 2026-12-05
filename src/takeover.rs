@@ -764,9 +764,9 @@ mod tests {
             .spawn()
             .unwrap();
         // Die lokale App: ein Echo mit Vorsilbe.
-        let app = tokio::net::TcpListener::bind(("127.0.0.1", local_app)).await.unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut s, _)) = app.accept().await {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", local_app)).await.unwrap();
+        let app = tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
                 tokio::spawn(async move {
                     let mut buf = [0u8; 64];
                     if let Ok(n) = s.read(&mut buf).await {
@@ -793,7 +793,17 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        assert!(first.starts_with("HTTP/1.1 503"), "{first}");
+        assert!(first.starts_with("HTTP/1.1 503") && first.contains("ocdeck ist nicht verbunden"), "{first}");
+
+        // Trägt die einzige Verbindung von ocdeck gerade eine Anfrage, ist ocdeck trotzdem verbunden.
+        let mut busy = TcpStream::connect(("127.0.0.1", tunnel)).await.unwrap();
+        let client = TcpStream::connect(("127.0.0.1", app_port)).await.unwrap();
+        assert_eq!(busy.read_u8().await.unwrap(), 1);
+        assert_eq!(busy.read_u16().await.unwrap(), app_port);
+        busy.write_u8(1).await.unwrap();
+        let answer = ready().await;
+        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Alle Verbindungen von ocdeck sind belegt"), "{answer}");
+        drop((busy, client));
 
         let pool = Arc::new(Pool::default());
         let task = spawn_pool(tunnel, BTreeMap::from([(app_port, local_app)]), pool.clone());
@@ -826,6 +836,16 @@ mod tests {
         assert!(pool.served.load(Ordering::SeqCst) >= 10);
 
         // Ist die App weg, ist der Pod nicht mehr bereit.
+        app.abort();
+        let end = until(10000);
+        while tokio::time::Instant::now() < end {
+            answer = ready().await;
+            if answer.starts_with("HTTP/1.1 503") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Die App antwortet nicht"), "{answer}");
         task.abort();
         let _ = relay.kill().await;
         std::fs::remove_dir_all(dir).unwrap();
