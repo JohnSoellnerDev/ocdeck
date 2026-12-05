@@ -38,6 +38,14 @@ function redisPing(port) {
   });
 }
 
+/** Prüft, ob alle `locators` binnen je `timeout` ms erscheinen; sonst steht die Meldung von Playwright dabei. */
+async function checkVisible(name, timeout, ...locators) {
+  for (const locator of locators) {
+    const error = await locator.waitFor({ timeout }).then(() => null, (e) => e.message.split('\n').slice(0, 3).join(' | '));
+    if (error) return check(name, false, error);
+  }
+  check(name, true);
+}
 const portForwards = () => ocProcesses(/port-forward /);
 
 let browser = null;
@@ -81,8 +89,8 @@ run(async () => {
 
   const row = (target) => page.locator(`[data-forward="${target}"]`);
   const stateOf = (target) => row(target).locator('[data-state]').getAttribute('data-state');
-  const waitState = (target, state, timeout = 20000) =>
-    row(target).locator(`[data-state="${state}"]`).waitFor({ timeout });
+  const stateDot = (target, state) => row(target).locator(`[data-state="${state}"]`);
+  const waitState = (target, state, timeout = 20000) => stateDot(target, state).waitFor({ timeout });
   const button = (name) => page.getByRole('button', { name, exact: true });
   const field = (scope, name) => scope.getByLabel(name, { exact: true });
   const menu = async (item) => {
@@ -104,8 +112,7 @@ run(async () => {
 
     // --- Start ohne und mit Link ---
     await page.goto(`http://127.0.0.1:${PORT}/`);
-    await page.getByText('Start-Link').waitFor({ timeout: 5000 });
-    check('Ohne Start-Link erklärt die Seite, was fehlt', true);
+    await checkVisible('Ohne Start-Link erklärt die Seite, was fehlt', 5000, page.getByText('Start-Link'));
 
     await page.goto(`http://127.0.0.1:${PORT}/#t=${TOKEN}`);
     await page.reload();
@@ -168,9 +175,7 @@ run(async () => {
     await page.locator('.toast', { hasText: 'Properties geschrieben' }).waitFor({ timeout: 10000 });
     const fileText = fs.readFileSync(propsFile, 'utf8');
     check('Start schreibt die Properties-Datei mit dem Secret-Wert', fileText.startsWith('# ocdeck:') && fileText.endsWith(resolvedProps + '\n'), fileText.slice(0, 80));
-    await waitState('svc/payment-api', 'active');
-    await waitState('svc/redis', 'active');
-    check('Beide Forwards werden aktiv', true);
+    await checkVisible('Beide Forwards werden aktiv', 20000, stateDot('svc/payment-api', 'active'), stateDot('svc/redis', 'active'));
     check('Seitenleiste zählt die aktiven Forwards', (await page.locator('.side .nav[data-profile] .count').innerText()) === '2/2');
     const body = await httpGet(API_PORT);
     check('HTTP über den Forward erreicht den Pod', body === 'payment-api in payments-dev', String(body));
@@ -220,8 +225,7 @@ run(async () => {
     await done.waitFor({ timeout: 10000 });
     check('Vorhandener Forward ist am Service markiert', (await done.innerText()).replace(/\s+/g, ' ').includes(`8080 → ${API_PORT}`));
     await done.click();
-    await page.getByRole('heading', { name: 'SIT payments' }).waitFor({ timeout: 5000 });
-    check('Klick darauf führt zum Profil', true);
+    await checkVisible('Klick darauf führt zum Profil', 5000, page.getByRole('heading', { name: 'SIT payments' }));
 
     // --- Stoppen räumt die Prozesse weg ---
     await button('Stoppen').click();
@@ -251,8 +255,7 @@ run(async () => {
     await menu('Bearbeiten');
     await field(page.locator('.fwedit').first(), 'Ziel').fill('--kubeconfig=/etc/passwd');
     await button('Speichern').click();
-    await page.getByText('ist kein gültiges Ziel').waitFor({ timeout: 5000 });
-    check('Ungültiges Ziel wird abgelehnt und erklärt', true);
+    await checkVisible('Ungültiges Ziel wird abgelehnt und erklärt', 5000, page.getByText('ist kein gültiges Ziel'));
     await button('Abbrechen').click();
 
     // --- Nicht vorhandener Service: Fehler sichtbar, kein Absturz ---
@@ -310,8 +313,7 @@ run(async () => {
     await until(async () => /2\/2/.test(await group('payment-api').innerText()), 60000, 500);
     check('Pods sind nach Dienst gruppiert', /payment-api\s*2\/2/.test((await group('payment-api').innerText()).replace(/\n/g, ' ')));
     await page.locator('[data-pod^="notification-worker-"]').click();
-    await panel.getByText('Zuletzt: Error, Exit-Code 1').waitFor({ timeout: 10000 });
-    check('Pod-Details nennen das Ende des letzten Laufs', true);
+    await checkVisible('Pod-Details nennen das Ende des letzten Laufs', 10000, panel.getByText('Zuletzt: Error, Exit-Code 1'));
     check('Pod-Details zeigen die Ereignisse', (await panel.getByText('BackOff').count()) > 0);
     await shot('10-pod-details');
 
@@ -333,9 +335,7 @@ run(async () => {
     check('Logs des vorherigen Laufs', (await page.locator('.chipnote').count()) === 1);
     await button('Zurück zu den laufenden Logs').click();
     await page.getByLabel('Pods auswählen').selectOption('all');
-    await logview.getByText('Ready to accept connections').first().waitFor({ timeout: 15000 });
-    await logview.getByText('server is listening').first().waitFor({ timeout: 15000 });
-    check('Live-Logs aller Pods in einer Ansicht', true);
+    await checkVisible('Live-Logs aller Pods in einer Ansicht', 15000, logview.getByText('Ready to accept connections').first(), logview.getByText('server is listening').first());
     await page.waitForTimeout(500);
     // Verglichen wird der volle Zeitstempel: Die angezeigte Uhrzeit allein springt über Mitternacht zurück.
     const stamps = await logview.locator('.lt').evaluateAll((els) => els.map((e) => ({ at: e.dataset.t, shown: e.textContent })));
@@ -509,8 +509,7 @@ run(async () => {
 
     const noShellPod = await page.locator('[data-pod^="ledger-service-"]').first().getAttribute('data-pod');
     await openFilesOf(noShellPod);
-    await fwin.getByText('keine Shell').waitFor({ timeout: 15000 });
-    check('Container ohne Shell: Meldung statt leerer Ansicht', true);
+    await checkVisible('Container ohne Shell: Meldung statt leerer Ansicht', 15000, fwin.getByText('keine Shell'));
     await shot('17-dateien-ohne-shell');
     await page.keyboard.press('Escape');
     check('Escape schließt die Dateien', !!(await until(async () => (await fwin.count()) === 0, 3000)));
@@ -775,9 +774,7 @@ run(async () => {
     await page.locator('.result', { hasText: 'Namespace' }).waitFor({ timeout: 5000 });
     await shot('08-suche');
     await page.keyboard.press('Enter');
-    await page.getByRole('heading', { name: 'payments-test' }).waitFor({ timeout: 5000 });
-    await page.locator('[data-pod^="payment-api-"]').first().waitFor({ timeout: 15000 });
-    check('Schnellsuche springt zu einem Namespace', true);
+    await checkVisible('Schnellsuche springt zu einem Namespace', 15000, page.getByRole('heading', { name: 'payments-test' }), page.locator('[data-pod^="payment-api-"]').first());
     await page.keyboard.press('Control+k');
     await page.locator('.palette input').fill('sit payments stoppen');
     await page.keyboard.press('Enter');
@@ -857,8 +854,7 @@ run(async () => {
     await server.stop('SIGHUP');
     check('Beenden räumt alle port-forward-Prozesse weg', portForwards() === 0, portForwards());
     check('Profile überleben das Beenden', JSON.parse(fs.readFileSync(path.join(configDir, 'profiles.json'), 'utf8')).profiles[0].name === 'SIT payments');
-    await page.getByText('ocdeck antwortet nicht mehr').waitFor({ timeout: 10000 });
-    check('Oberfläche meldet, wenn ocdeck nicht mehr läuft', true);
+    await checkVisible('Oberfläche meldet, wenn ocdeck nicht mehr läuft', 10000, page.getByText('ocdeck antwortet nicht mehr'));
 
     check('Oberfläche spricht nur mit dem lokalen ocdeck', traffic.total > 20 && traffic.foreign.length === 0, traffic.foreign.slice(0, 3).join(' | ') || `${traffic.total} Anfragen`);
     const unexpected = pageErrors.filter((e) => !/Failed to load resource|ERR_CONNECTION_REFUSED|net::ERR/.test(e));
