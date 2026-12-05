@@ -242,27 +242,27 @@
 {#snippet branch(dir: string, depth: number)}
   {@const l = dirs[dir]}
   {#if l?.error}
-    <div class="tnote err" style:padding-left="{depth * 14 + 24}px">{l.error}</div>
+    <div class="hint err" style:padding-left="{depth * 14 + 24}px">{l.error}</div>
   {:else if l}
     {#each l.entries as e (e.name)}
       {@const p = join(dir, e.name)}
-      <div class="tnode" class:on={selection.path === p} class:dim={e.name.startsWith('.')} style:padding-left="{depth * 14}px">
+      <div class="node" class:on={selection.path === p} class:dim={e.name.startsWith('.')} style:padding-left="{depth * 14}px">
         {#if e.kind === 'dir'}
-          <button class="tchev" class:open={open[p]} tabindex="-1" aria-label={open[p] ? 'Zuklappen' : 'Aufklappen'} onclick={() => toggle(p)}>
+          <button class="toggle" class:open={open[p]} tabindex="-1" aria-label={open[p] ? 'Zuklappen' : 'Aufklappen'} onclick={() => toggle(p)}>
             <Icon name="chevron" size={12} />
           </button>
         {:else}
-          <span class="tchev"></span>
+          <span class="toggle"></span>
         {/if}
-        <button class="tname" data-path={p} title={p} onclick={() => pick(p, e, true)}><FileEntryLabel entry={e} /></button>
+        <button class="name" data-path={p} title={p} onclick={() => pick(p, e, true)}><FileEntryLabel entry={e} /></button>
       </div>
       {#if e.kind === 'dir' && open[p]}{@render branch(p, depth + 1)}{/if}
     {/each}
     {#if l.entries.length === 0}
-      <div class="tnote faint" style:padding-left="{depth * 14 + 24}px">leer</div>
+      <div class="hint faint" style:padding-left="{depth * 14 + 24}px">leer</div>
     {/if}
   {:else if loading[dir]}
-    <div class="tnote faint" style:padding-left="{depth * 14 + 24}px">lädt …</div>
+    <div class="hint faint" style:padding-left="{depth * 14 + 24}px">lädt …</div>
   {/if}
 {/snippet}
 
@@ -294,7 +294,7 @@
     </header>
 
     {#if pending}
-      <div class="fbar">
+      <div class="bar">
         <span class="grow">Änderungen an <code>{baseName(selection.path)}</code> sind nicht gespeichert.</span>
         <button class="btn sm pri" disabled={editor?.isSaving()} onclick={saveAndContinue}>Speichern</button>
         <button class="btn sm" onclick={discardAndContinue}>Verwerfen</button>
@@ -310,17 +310,17 @@
     {:else if starting}
       <div class="fempty faint">lädt …</div>
     {:else}
-      <div class="fbody">
-        <div class="ftree">
-          <form class="fjump" onsubmit={go}>
+      <div class="body">
+        <div class="treepane">
+          <form class="jump" onsubmit={go}>
             <input class="in" bind:value={jump} placeholder="Gehe zu /pfad" aria-label="Pfad öffnen" spellcheck="false" />
           </form>
           <div class="tree" role="tree" aria-label="Ordner">
-            <div class="tnode" class:on={selection.path === '/'}>
-              <button class="tchev" class:open={open['/']} tabindex="-1" aria-label="Wurzel aufklappen" onclick={() => toggle('/')}>
+            <div class="node" class:on={selection.path === '/'}>
+              <button class="toggle" class:open={open['/']} tabindex="-1" aria-label="Wurzel aufklappen" onclick={() => toggle('/')}>
                 <Icon name="chevron" size={12} />
               </button>
-              <button class="tname" data-path="/" onclick={() => guard(() => openDir('/', true))}>
+              <button class="name" data-path="/" onclick={() => guard(() => openDir('/', true))}>
                 <span class="fico dir"><Icon name="folder" size={14} /></span><span>/</span>
               </button>
             </div>
@@ -373,7 +373,7 @@
     padding: 8px 10px 8px 14px;
     border-bottom: 1px solid var(--line);
   }
-  .fbar {
+  .bar {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -381,23 +381,23 @@
     border-bottom: 1px solid var(--line);
     background: color-mix(in srgb, var(--warn) 12%, var(--bg));
   }
-  .fbody {
+  .body {
     flex: 1;
     min-height: 0;
     display: grid;
     grid-template-columns: 280px minmax(0, 1fr);
   }
-  .ftree {
+  .treepane {
     display: flex;
     flex-direction: column;
     min-height: 0;
     border-right: 1px solid var(--line);
     background: var(--side);
   }
-  .fjump {
+  .jump {
     padding: 10px 10px 6px;
   }
-  .fjump .in {
+  .jump .in {
     height: 30px;
     font-family: var(--mono);
     font-size: var(--fs-sm);
@@ -408,19 +408,19 @@
     padding: 2px 6px 14px;
     overflow: auto;
   }
-  .tnode {
+  .node {
     display: flex;
     align-items: center;
     height: 26px;
     border-radius: var(--r-sm);
   }
-  .tnode:hover {
+  .node:hover {
     background: var(--hover);
   }
-  .tnode.on {
+  .node.on {
     background: var(--active);
   }
-  .tchev {
+  .toggle {
     display: grid;
     place-items: center;
     width: 18px;
@@ -431,14 +431,14 @@
     background: none;
     color: var(--fg3);
   }
-  .tchev :global(svg) {
+  .toggle :global(svg) {
     transform: rotate(-90deg);
     transition: transform 0.12s;
   }
-  .tchev.open :global(svg) {
+  .toggle.open :global(svg) {
     transform: none;
   }
-  .tname {
+  .name {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -451,10 +451,10 @@
     font-size: var(--fs-md);
     text-align: left;
   }
-  .tnode.on .tname {
+  .node.on .name {
     font-weight: 550;
   }
-  .tnote {
+  .hint {
     padding: 3px 8px;
     font-size: var(--fs-sm);
   }
@@ -481,7 +481,7 @@
     color: var(--fg);
     font-weight: 600;
   }
-  .dim .tname {
+  .dim .name {
     color: var(--fg2);
   }
 </style>

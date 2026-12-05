@@ -105,7 +105,7 @@
   </div>
 
   {#if newFolder !== null}
-    <form class="fnew" onsubmit={makeFolder}>
+    <form class="new" onsubmit={makeFolder}>
       <!-- svelte-ignore a11y_autofocus -->
       <input class="in" bind:value={newFolder} placeholder="Name des neuen Ordners" aria-label="Name des neuen Ordners" autofocus />
       <button class="btn sm pri">Anlegen</button>
@@ -121,13 +121,13 @@
   {/if}
   {#if listing?.error}<div class="banner err">{listing.error}</div>{/if}
 
-  <div class="flist">
+  <div class="list">
     {#if listing && !listing.error}
-      <div class="fcols"><span>Name</span><span class="num">Größe</span><span>Geändert</span><span>Rechte</span><span>Besitzer</span><span></span></div>
+      <div class="cols"><span>Name</span><span class="num">Größe</span><span>Geändert</span><span>Rechte</span><span>Besitzer</span><span></span></div>
       {#each listing.entries as e (e.name)}
         {@const p = join(path, e.name)}
-        <div class="frow" class:dim={e.name.startsWith('.')} data-entry={e.name}>
-          <button class="fname" onclick={() => onpick(p, e)}><FileEntryLabel entry={e} /></button>
+        <div class="entry" class:dim={e.name.startsWith('.')} data-entry={e.name}>
+          <button class="name" onclick={() => onpick(p, e)}><FileEntryLabel entry={e} /></button>
           <span class="num mut">{e.kind === 'dir' ? '' : byteSize(e.size)}</span>
           <span class="mut">{dateTime(e.modified)}</span>
           <code class="mut">{e.mode ?? ''}</code>
@@ -144,11 +144,11 @@
           </span>
         </div>
       {:else}
-        <p class="faint fpad">Der Ordner ist leer.{locked ? '' : ' Dateien hierher ziehen, um sie hochzuladen.'}</p>
+        <p class="faint pad">Der Ordner ist leer.{locked ? '' : ' Dateien hierher ziehen, um sie hochzuladen.'}</p>
       {/each}
-      {#if listing.truncated}<p class="faint fpad">Es werden nur die ersten 5000 Einträge gezeigt.</p>{/if}
+      {#if listing.truncated}<p class="faint pad">Es werden nur die ersten 5000 Einträge gezeigt.</p>{/if}
     {:else if loading}
-      <p class="faint fpad">lädt …</p>
+      <p class="faint pad">lädt …</p>
     {/if}
   </div>
 </section>
@@ -159,47 +159,47 @@
     outline-offset: -8px;
     background: color-mix(in srgb, var(--accent) 5%, var(--bg));
   }
-  .fnew {
+  .new {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 10px 14px 0;
   }
-  .fnew .in {
+  .new .in {
     max-width: 300px;
     height: 30px;
   }
-  .flist {
+  .list {
     flex: 1;
     min-height: 0;
     padding: 4px 8px 14px;
     overflow: auto;
   }
-  .fcols,
-  .frow {
+  .cols,
+  .entry {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 76px 124px 92px minmax(0, 120px) 64px;
     column-gap: 12px;
     align-items: center;
   }
-  .fcols {
+  .cols {
     padding: 8px 8px 4px;
     font-size: var(--fs-sm);
     color: var(--fg2);
   }
-  .frow {
+  .entry {
     min-height: 32px;
     padding: 0 4px 0 8px;
     border-radius: var(--r-md);
     font-size: var(--fs-md);
   }
-  .frow:hover {
+  .entry:hover {
     background: var(--hover);
   }
-  .frow code {
+  .entry code {
     font-size: var(--fs-xs);
   }
-  .fname {
+  .name {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -210,16 +210,16 @@
     background: none;
     text-align: left;
   }
-  .frow .tools {
+  .entry .tools {
     justify-content: flex-end;
   }
-  .frow:hover .tools {
+  .entry:hover .tools {
     opacity: 1;
   }
-  .fpad {
+  .pad {
     padding: 12px 8px;
   }
-  .dim .fname {
+  .dim .name {
     color: var(--fg2);
   }
 </style>

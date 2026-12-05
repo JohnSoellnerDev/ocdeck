@@ -74,7 +74,7 @@
 
 <!-- Die beiden Snippets stehen bewusst auf einer Zeile: Jeder Umbruch würde zwischen den Teilen eines Werts ein Leerzeichen einfügen. -->
 {#snippet value(text: string, before?: string)}
-  {#each segmentsOf(text, before) as p, i (i)}{#if p.copy}<ins class="lsins lscopy" title={p.title}>{p.text}</ins>{:else if p.mark}<ins class="lsins" title={p.title}>{p.text}</ins>{:else}{p.text}{/if}{/each}
+  {#each segmentsOf(text, before) as p, i (i)}{#if p.copy}<ins class="mark copied" title={p.title}>{p.text}</ins>{:else if p.mark}<ins class="mark" title={p.title}>{p.text}</ins>{:else}{p.text}{/if}{/each}
 {/snippet}
 
 {#snippet chip(it: Item, was?: string)}
@@ -82,12 +82,12 @@
 {/snippet}
 
 <div class="box" data-local-vars>
-  <div class="lsvtools">
+  <div class="bar">
     <label class="search sm">
       <Icon name="search" size={13} />
       <input bind:value={query} placeholder="Filtern …" aria-label="Variablen filtern" />
     </label>
-    <div class="lsseg" role="group" aria-label="Welche Variablen">
+    <div class="seg" role="group" aria-label="Welche Variablen">
       {#each segments as [key, text] (key)}
         {#if key === 'all' || counts[key] > 0}
           <button class:on={filter === key} aria-pressed={filter === key} onclick={() => (filter = key)}>
@@ -98,9 +98,9 @@
     </div>
   </div>
 
-  <div class="lsvlist">
+  <div class="list">
     {#each groups as g (g.key)}
-      <div class="lsgroup">
+      <div class="group">
         {g.label}
         {#if g.name}<code>{g.name}</code>{/if}
         <span>· {g.vars.length}</span>
@@ -108,43 +108,43 @@
       {#each g.vars as v (v.name)}
         {@const list = v.secret ? null : itemsOf(v.name, v.value)}
         {@const d = list ? listDiff(v, list, filesDir) : null}
-        <div class="lsvar" class:changed={v.changed} data-var={v.name}>
-          <div class="lsname">
+        <div class="var" class:changed={v.changed} data-var={v.name}>
+          <div class="name">
             <code>{v.name}</code>
-            {#if v.secret}<span class="lslock" title="Aus einem Secret, hier verdeckt"><Icon name="lock" size={12} /></span>{/if}
+            {#if v.secret}<span class="secret" title="Aus einem Secret, hier verdeckt"><Icon name="lock" size={12} /></span>{/if}
             {#if v.changed}<span class="lsbadge acc">{v.pod_value === undefined ? 'neu' : 'angepasst'}</span>{/if}
           </div>
-          <div class="lsval">
+          <div class="val">
             {#if v.secret}
               <span class="faint">{v.value}</span>
             {:else if d}
-              <span class="lsopts">
+              <span class="opts">
                 {#each d.items as x, i (i)}
-                  <span class="lsopt" class:ins={x.added} title={x.added ? 'Neu auf dem Rechner' : undefined}>{@render chip(x.it, x.was)}</span>
+                  <span class="opt" class:ins={x.added} title={x.added ? 'Neu auf dem Rechner' : undefined}>{@render chip(x.it, x.was)}</span>
                 {/each}
               </span>
               {#if d.raw}
-                <span class="lsold">im Pod: <s>{v.pod_value}</s></span>
+                <span class="old">im Pod: <s>{v.pod_value}</s></span>
               {:else if d.gone.length > 0}
-                <span class="lsold">{d.label}: {#each d.gone as g, i (i)}{#if i > 0}{' '}{/if}<s class="lsopt">{@render chip(g)}</s>{/each}</span>
+                <span class="old">{d.label}: {#each d.gone as g, i (i)}{#if i > 0}{' '}{/if}<s class="opt">{@render chip(g)}</s>{/each}</span>
               {/if}
             {:else if v.value === ''}
               <span class="faint">(leer)</span>
-              {#if v.pod_value !== undefined}<span class="lsold">im Pod: <s>{v.pod_value}</s></span>{/if}
+              {#if v.pod_value !== undefined}<span class="old">im Pod: <s>{v.pod_value}</s></span>{/if}
             {:else if v.changed && v.pod_value === undefined}
-              <span class="lsnew">{@render value(v.value)}</span>
+              <span class="new">{@render value(v.value)}</span>
             {:else}
               <span>{@render value(v.value, v.pod_value)}</span>
               {#if v.pod_value !== undefined}
-                <span class="lsold">im Pod: <s>{v.pod_value === '' ? '(leer)' : v.pod_value}</s></span>
+                <span class="old">im Pod: <s>{v.pod_value === '' ? '(leer)' : v.pod_value}</s></span>
               {/if}
             {/if}
             {#each notesFor(v.name) as n (n.text)}
-              <span class="iconnote lsnote"><Icon name="info" size={12} />{n.text}</span>
+              <span class="iconnote hint"><Icon name="info" size={12} />{n.text}</span>
             {/each}
           </div>
           {#if !v.secret && v.value !== ''}
-            <button class="icon lscp" aria-label="Wert von {v.name} kopieren" onclick={() => copyText(v.value, `${v.name} kopiert`)}>
+            <button class="icon copy" aria-label="Wert von {v.name} kopieren" onclick={() => copyText(v.value, `${v.name} kopiert`)}>
               <Icon name="copy" size={13} />
             </button>
           {/if}
@@ -153,7 +153,7 @@
     {/each}
 
     {#if left.length > 0}
-      <div class="lsgroup warn">
+      <div class="group warn">
         Nicht übernommen <span>· {left.length}</span>
         <Info label="Warum nicht übernommen">
           Dafür gilt auf dem Rechner die Konfiguration deiner App, etwa aus ihrer application.yml. Dateien fehlen meist, weil
@@ -162,21 +162,21 @@
         </Info>
       </div>
       {#each left as s (s.name)}
-        <div class="lsvar skip" data-skipped={s.name}>
-          <div class="lsname"><code>{s.name}</code></div>
-          <div class="lsval">{s.reason}</div>
+        <div class="var skip" data-skipped={s.name}>
+          <div class="name"><code>{s.name}</code></div>
+          <div class="val">{s.reason}</div>
         </div>
       {/each}
     {/if}
 
     {#if groups.length === 0 && left.length === 0}
-      <div class="lsempty faint">Keine Variable passt.</div>
+      <div class="nomatch faint">Keine Variable passt.</div>
     {/if}
   </div>
 </div>
 
 <style>
-  .lsvtools {
+  .bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -184,16 +184,16 @@
     padding: 8px 10px;
     border-bottom: 1px solid var(--line);
   }
-  .lsvtools .search {
+  .bar .search {
     flex: 1 1 160px;
   }
-  .lsseg {
+  .seg {
     display: flex;
     overflow: hidden;
     border: 1px solid var(--line);
     border-radius: var(--r-md);
   }
-  .lsseg button {
+  .seg button {
     height: 26px;
     padding: 0 9px;
     border: 0;
@@ -203,25 +203,25 @@
     font-size: var(--fs-sm);
     white-space: nowrap;
   }
-  .lsseg button:last-child {
+  .seg button:last-child {
     border-right: 0;
   }
-  .lsseg button span {
+  .seg button span {
     color: var(--fg3);
   }
-  .lsseg button:hover {
+  .seg button:hover {
     background: var(--hover);
   }
-  .lsseg button.on {
+  .seg button.on {
     background: var(--active);
     color: var(--fg);
   }
-  .lsvlist {
+  .list {
     max-height: 46vh;
     overflow: auto;
     padding-bottom: 6px;
   }
-  .lsgroup {
+  .group {
     position: sticky;
     top: 0;
     z-index: 1;
@@ -236,31 +236,31 @@
     letter-spacing: 0.04em;
     text-transform: uppercase;
   }
-  .lsgroup code {
+  .group code {
     color: var(--fg);
     font-size: var(--fs-2xs);
     font-weight: 500;
     letter-spacing: 0;
     text-transform: none;
   }
-  .lsgroup span {
+  .group span {
     font-weight: 500;
     letter-spacing: 0;
   }
-  .lsgroup.warn {
+  .group.warn {
     color: var(--warn);
   }
-  .lsvar {
+  .var {
     display: grid;
     grid-template-columns: minmax(130px, 34%) minmax(0, 1fr) 24px;
     gap: 10px;
     align-items: start;
     padding: 5px 8px 5px 12px;
   }
-  .lsvar:hover {
+  .var:hover {
     background: var(--hover);
   }
-  .lsname {
+  .name {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -268,15 +268,15 @@
     min-width: 0;
     padding-top: 1px;
   }
-  .lsname code {
+  .name code {
     font-weight: 600;
     overflow-wrap: anywhere;
   }
-  .lslock {
+  .secret {
     display: inline-flex;
     color: var(--fg3);
   }
-  .lsval {
+  .val {
     display: flex;
     flex-direction: column;
     gap: 3px;
@@ -286,45 +286,45 @@
     font-size: var(--fs-sm);
     overflow-wrap: anywhere;
   }
-  .lsnew {
+  .new {
     color: var(--accent);
   }
-  .lsold {
+  .old {
     color: var(--fg2);
     font-size: var(--fs-xs);
   }
-  .lsold s {
+  .old s {
     text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
   }
   /* Was ocdeck an einem Wert geändert hat */
-  .lsins {
+  .mark {
     padding: 0 2px;
     border-radius: var(--r-2xs);
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--accent);
     text-decoration: none;
   }
-  .lsopts {
+  .opts {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
   }
-  .lsopt {
+  .opt {
     padding: 1px 6px;
     border: 1px solid var(--line);
     border-radius: var(--r-xs);
     background: var(--code);
     font-size: var(--fs-xs);
   }
-  .lsopt i {
+  .opt i {
     font-style: normal;
     color: var(--fg3);
   }
-  .lsopt.ins {
+  .opt.ins {
     border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
     background: color-mix(in srgb, var(--accent) 8%, var(--code));
   }
-  .lsold .lsopt {
+  .old .opt {
     display: inline-block;
     margin-top: 1px;
     background: transparent;
@@ -333,36 +333,36 @@
     text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
   }
   /* Ein Hinweis ist Text, kein Wert: Er steht zwar im Wert (Monospace), aber in normaler Schrift. */
-  .lsnote {
+  .hint {
     color: var(--fg2);
     font-family: var(--sans);
   }
-  .lscp {
+  .copy {
     width: 24px;
     height: 22px;
     opacity: 0;
   }
-  .lsvar:hover .lscp,
-  .lscp:focus-visible {
+  .var:hover .copy,
+  .copy:focus-visible {
     opacity: 1;
   }
-  .lsvar.skip .lsname code {
+  .var.skip .name code {
     color: var(--fg2);
     font-weight: 500;
     text-decoration: line-through;
   }
-  .lsvar.skip .lsval {
+  .var.skip .val {
     color: var(--warn);
     font-family: inherit;
   }
-  .lsempty {
+  .nomatch {
     padding: 14px 12px 8px;
   }
   @media (max-width: 560px) {
-    .lsvar {
+    .var {
       grid-template-columns: minmax(0, 1fr) 24px;
     }
-    .lsval {
+    .val {
       grid-column: 1;
     }
   }

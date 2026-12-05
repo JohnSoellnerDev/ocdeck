@@ -106,7 +106,7 @@
     color: var(--accent);
     background: var(--hover);
   }
-  /* Die Erklärung hängt im DOM bei ihrem ⓘ, etwa in einem Gruppenkopf in Großbuchstaben (.lsgroup);
+  /* Die Erklärung hängt im DOM bei ihrem ⓘ, etwa im Gruppenkopf der Variablen in Großbuchstaben;
      deshalb setzt sie Schrift und Umbruch zurück. */
   .infotip {
     position: fixed;

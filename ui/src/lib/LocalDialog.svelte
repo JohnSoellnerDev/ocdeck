@@ -152,7 +152,7 @@
 </script>
 
 {#snippet envFile(path: string)}
-  <div class="lsenv">
+  <div class="env">
     <span class="faint">Env-Datei</span>
     <code class="grow ell" title={path}>{path}</code>
     <button class="icon" aria-label="Pfad der Env-Datei kopieren" onclick={() => copyText(path, 'Pfad kopiert')}><Icon name="copy" size={14} /></button>
@@ -171,9 +171,9 @@
     {:else if !preview}
       <div class="mut">Lese die Konfiguration aus dem Cluster …</div>
     {:else if result}
-      <div class="lsdone" data-local-done>
-        <div class="lsdonehead">
-          <span class="lsok"><Icon name="check" size={17} /></span>
+      <div class="done" data-local-done>
+        <div class="donehead">
+          <span class="tick"><Icon name="check" size={17} /></span>
           <b>{viaIde && result.written.length > 0 ? 'Eingerichtet' : 'Gestartet'}</b>
           <Info label="Was ocdeck eingerichtet hat">
             {#if viaIde && result.written.length > 0}
@@ -188,7 +188,7 @@
           </Info>
         </div>
         {#if viaIde && result.written.length > 0}
-          <ol class="lssteps">
+          <ol class="steps">
             <li><span>1</span>In IntelliJ <code>{result.run_config}</code> wählen</li>
             <li>
               <span>2</span>Run oder Debug drücken. ocdeck holt vorher die Werte und öffnet die Forwards{result.setup.intercept
@@ -197,7 +197,7 @@
             </li>
           </ol>
         {:else}
-          <ol class="lssteps">
+          <ol class="steps">
             <li><span>1</span>Die Forwards sind offen{result.setup.intercept ? ', die Umleitung startet' : ''}.</li>
             <li><span>2</span>Starte deine App mit den Werten aus der Env-Datei.</li>
           </ol>
@@ -213,8 +213,8 @@
         <div class="banner warn" data-other-user>Der Dienst läuft gerade lokal bei {otherUser}.</div>
       {/if}
 
-      <section class="lssec">
-        <div class="lshead">
+      <section class="sec">
+        <div class="head">
           <h3>Übernommen aus dem Cluster</h3>
           <Info label="Was ocdeck übernimmt">
             Die Konfiguration des Pods: Variablen, ConfigMaps, Secrets und eingebundene Dateien. Adressen anderer Dienste zeigen
@@ -222,9 +222,9 @@
             Env-Datei stehen sie im Klartext, nur für dich lesbar.
           </Info>
         </div>
-        <div class="lstabs">
+        <div class="tabs">
           <button
-            class="lstab"
+            class="tab"
             class:on={tab === 'vars' && varFilter !== 'skipped'}
             aria-expanded={tab === 'vars' && varFilter !== 'skipped'}
             onclick={() => toggleVars(false)}
@@ -233,20 +233,20 @@
             {#if changedVars}<span class="lsbadge acc">{changedVars} angepasst</span>{/if}
           </button>
           {#if preview.links.length > 0}
-            <button class="lstab" class:on={tab === 'links'} aria-expanded={tab === 'links'} onclick={() => toggle('links')}>
+            <button class="tab" class:on={tab === 'links'} aria-expanded={tab === 'links'} onclick={() => toggle('links')}>
               <Icon name="link" size={14} /><b>{preview.links.length}</b>
               {preview.links.length === 1 ? 'Dienst' : 'Dienste'}
             </button>
           {/if}
           {#if preview.files.length > 0}
-            <button class="lstab" class:on={tab === 'files'} aria-expanded={tab === 'files'} onclick={() => toggle('files')}>
+            <button class="tab" class:on={tab === 'files'} aria-expanded={tab === 'files'} onclick={() => toggle('files')}>
               <Icon name="file" size={14} /><b>{preview.files.length}</b>
               {preview.files.length === 1 ? 'Datei' : 'Dateien'}
             </button>
           {/if}
           {#if preview.skipped.length > 0}
             <button
-              class="lstab warn"
+              class="tab warn"
               class:on={tab === 'vars' && varFilter === 'skipped'}
               aria-expanded={tab === 'vars' && varFilter === 'skipped'}
               data-local-skipped
@@ -256,7 +256,7 @@
             </button>
           {/if}
           {#if looseNotes.length > 0}
-            <button class="lstab warn" class:on={tab === 'notes'} aria-expanded={tab === 'notes'} onclick={() => toggle('notes')}>
+            <button class="tab warn" class:on={tab === 'notes'} aria-expanded={tab === 'notes'} onclick={() => toggle('notes')}>
               <Icon name="info" size={14} /><b>{looseNotes.length}</b>
               {looseNotes.length === 1 ? 'Hinweis' : 'Hinweise'}
             </button>
@@ -274,18 +274,18 @@
             bind:filter={varFilter}
           />
         {:else if tab === 'links'}
-          <div class="box lslinks" data-local-links>
+          <div class="box links" data-local-links>
             {#each preview.links as l (`${l.namespace}/${l.pod ?? ''}/${l.service}:${l.port}`)}
               {@const kept = keptNames(l)}
               {@const users = usedBy(l)}
-              <code class="lssvc">{l.pod ? `${l.pod}.` : ''}{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port}</code>
-              <span class="lsline" aria-label="über einen Forward nach"></span>
+              <code class="svc">{l.pod ? `${l.pod}.` : ''}{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port}</code>
+              <span class="line" aria-label="über einen Forward nach"></span>
               {#if kept.length > 0}
-                <code class="lslocal" title={kept.join('\n')} data-kept>Name bleibt</code>
+                <code class="local" title={kept.join('\n')} data-kept>Name bleibt</code>
               {:else}
-                <code class="lslocal">localhost:{l.local_port}</code>
+                <code class="local">localhost:{l.local_port}</code>
               {/if}
-              <span class="lsused">
+              <span class="used">
                 {#each users as name (name)}<span class="lsbadge">{name}</span>{/each}
                 {#if l.pod && users.length === 0}<span class="lsbadge">Broker</span>{/if}
               </span>
@@ -295,26 +295,26 @@
           <div class="box" data-local-files>
             {#each preview.files as f (f.pod_path)}
               {@const fileNotes = preview.notes.filter((n) => n.about === f.pod_path)}
-              <div class="lsfile">
+              <div class="file">
                 <Icon name={f.secret ? 'lock' : 'file'} size={13} />
                 <code class="grow">{f.pod_path}</code>
                 {#if f.secret}<span class="lsbadge">Secret</span>{/if}
-                {#each fileNotes as n (n.text)}<span class="iconnote lsfnote"><Icon name="warn" size={12} />{n.text}</span>{/each}
+                {#each fileNotes as n (n.text)}<span class="iconnote filenote"><Icon name="warn" size={12} />{n.text}</span>{/each}
               </div>
             {/each}
-            <div class="lsfoot faint">Kopien unter <code title={preview.files_dir}>{preview.files_dir_short}</code></div>
+            <div class="foot faint">Kopien unter <code title={preview.files_dir}>{preview.files_dir_short}</code></div>
           </div>
         {:else if tab === 'notes'}
           <div class="box" data-local-notes>
             {#each looseNotes as n (`${n.about} ${n.text}`)}
-              <div class="lsfile"><Icon name="warn" size={13} /><code>{n.about}</code><span>{n.text}</span></div>
+              <div class="file"><Icon name="warn" size={13} /><code>{n.about}</code><span>{n.text}</span></div>
             {/each}
           </div>
         {/if}
       </section>
 
-      <section class="lssec">
-        <div class="lshead">
+      <section class="sec">
+        <div class="head">
           <h3>IntelliJ-Projekt</h3>
           <Info label="Was im Projekt landet">
             ocdeck legt im Projekt unter <code>.run/</code> eine Run-Konfiguration an. Vor jedem Start holt sie die Werte aus dem
@@ -333,8 +333,8 @@
           {#each preview.projects as dir (dir)}<option value={dir}></option>{/each}
         </datalist>
         {#if found}
-          <span class="lsfound" data-project-found title={found.main_class}>
-            <span class="lsok"><Icon name="check" size={13} /></span>
+          <span class="found" data-project-found title={found.main_class}>
+            <span class="tick"><Icon name="check" size={13} /></span>
             <code>{shortClass(found.main_class)}</code>
             <span class="faint">· Modul</span>
             <code>{found.module}</code>
@@ -345,20 +345,20 @@
       </section>
 
       {#if appPorts.length > 0}
-        <section class="lssec">
-          <div class="lshead">
+        <section class="sec">
+          <div class="head">
             <h3>Ports deiner App</h3>
             <Info label="Wozu die Ports">
               Auf diesen Ports lauscht deine App auf dem Rechner; ocdeck setzt <code>SERVER_PORT</code> und passende Variablen.
               Ist ein Port bei dir schon belegt, nimm einen anderen.
             </Info>
           </div>
-          <div class="lsports">
+          <div class="ports">
             {#each appPorts as p (p.port)}
               <span class="ell">{p.name ?? 'Port'}</span>
               <code class="faint">Pod {p.port}</code>
               <span class="faint">→</span>
-              <label class="lsport">
+              <label class="port">
                 <code class="faint">localhost:</code>
                 <input
                   class="in sm"
@@ -375,8 +375,8 @@
         </section>
       {/if}
 
-      <section class="lssec">
-        <div class="lsintercept">
+      <section class="sec">
+        <div class="intercept">
           <!-- Den Namen gibt das <label for> daneben; das erkennt die Prüfung bei Buttons nicht. -->
           <!-- svelte-ignore a11y_consider_explicit_label -->
           <button
@@ -389,7 +389,7 @@
             data-intercept><span></span></button
           >
           <div class="grow">
-            <div class="row lstitle">
+            <div class="row title">
               <label for="local-intercept"><b>{appPorts.length === 0 ? 'Pods stoppen, solange meine App läuft' : 'Anfragen aus dem Cluster zu mir umleiten'}</b></label>
               <Info label="So funktioniert das Umleiten">
                 {#if appPorts.length === 0}
@@ -403,7 +403,7 @@
                 <p>Antwortet deine App 10 Minuten nicht oder endet ocdeck, läuft der Dienst von selbst wieder im Cluster.</p>
               </Info>
             </div>
-            <span class="faint lshint">
+            <span class="faint hint">
               {#if preview.protected}
                 Geht nicht: Der Cluster ist schreibgeschützt.
               {:else if preview.debug}
@@ -462,23 +462,23 @@
   .localwin .banner {
     margin: 0;
   }
-  .lssec {
+  .sec {
     display: flex;
     flex-direction: column;
     gap: 7px;
   }
-  .lshead {
+  .head {
     display: flex;
     align-items: center;
     gap: 5px;
   }
   /* Was aus dem Cluster kommt: Reiter mit Zahlen */
-  .lstabs {
+  .tabs {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
   }
-  .lstab {
+  .tab {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -489,60 +489,60 @@
     background: none;
     font-size: var(--fs-md);
   }
-  .lstab :global(svg) {
+  .tab :global(svg) {
     color: var(--fg3);
   }
-  .lstab b {
+  .tab b {
     font-weight: 650;
   }
-  .lstab:hover {
+  .tab:hover {
     border-color: var(--fg3);
     background: var(--hover);
   }
-  .lstab.on {
+  .tab.on {
     border-color: var(--accent);
     background: var(--active);
   }
-  .lstab.warn {
+  .tab.warn {
     border-color: color-mix(in srgb, var(--warn) 45%, transparent);
   }
-  .lstab.warn :global(svg) {
+  .tab.warn :global(svg) {
     color: var(--warn);
   }
-  .lstab.warn.on {
+  .tab.warn.on {
     border-color: var(--warn);
   }
-  .lsfnote {
+  .filenote {
     flex-basis: 100%;
     padding-left: 19px;
     color: var(--warn);
   }
-  .lslinks {
+  .links {
     display: grid;
     grid-template-columns: auto minmax(28px, 1fr) auto minmax(0, auto);
     gap: 8px 10px;
     align-items: center;
     padding: 10px 12px;
   }
-  .lssvc,
-  .lslocal {
+  .svc,
+  .local {
     padding: 2px 7px;
     border-radius: var(--r-sm);
     white-space: nowrap;
   }
-  .lssvc {
+  .svc {
     border: 1px solid var(--line);
   }
-  .lslocal {
+  .local {
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: var(--accent);
   }
-  .lsline {
+  .line {
     position: relative;
     height: 1px;
     background: linear-gradient(90deg, var(--line), var(--accent));
   }
-  .lsline::after {
+  .line::after {
     content: '';
     position: absolute;
     top: -3.5px;
@@ -551,12 +551,12 @@
     border-left: 6px solid var(--accent);
     border-right: 0;
   }
-  .lsused {
+  .used {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
   }
-  .lsfile {
+  .file {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -564,73 +564,73 @@
     padding: 6px 12px;
     border-bottom: 1px solid var(--line);
   }
-  .lsfile > :global(svg) {
+  .file > :global(svg) {
     color: var(--fg3);
   }
-  .lsfile code {
+  .file code {
     overflow-wrap: anywhere;
   }
-  .lsfoot {
+  .foot {
     padding: 7px 12px;
     font-size: var(--fs-xs);
     overflow-wrap: anywhere;
   }
-  .lsfound {
+  .found {
     display: flex;
     align-items: center;
     gap: 6px;
     font-size: var(--fs-sm);
   }
-  .lsok {
+  .tick {
     display: inline-flex;
     color: var(--ok);
   }
-  .lsports {
+  .ports {
     display: grid;
     grid-template-columns: auto auto auto 1fr;
     gap: 6px 10px;
     align-items: center;
   }
-  .lsport {
+  .port {
     display: flex;
     align-items: center;
     gap: 4px;
   }
-  .lsport .in {
+  .port .in {
     width: 88px;
     font-family: var(--mono);
     font-size: var(--fs-sm);
   }
-  .lsintercept {
+  .intercept {
     display: flex;
     align-items: flex-start;
     gap: 10px;
   }
-  .lsintercept label {
+  .intercept label {
     cursor: pointer;
   }
-  .lstitle {
+  .title {
     gap: 4px;
   }
-  .lshint {
+  .hint {
     font-size: var(--fs-sm);
   }
   /* Auf einer Linie mit der ersten Textzeile daneben. */
-  .lsintercept .switch {
+  .intercept .switch {
     margin-top: 1px;
   }
-  .lsdone {
+  .done {
     display: flex;
     flex-direction: column;
     gap: 12px;
   }
-  .lsdonehead {
+  .donehead {
     display: flex;
     align-items: center;
     gap: 7px;
     font-size: var(--fs-lg);
   }
-  .lssteps {
+  .steps {
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -638,12 +638,12 @@
     padding: 0;
     list-style: none;
   }
-  .lssteps li {
+  .steps li {
     display: flex;
     align-items: baseline;
     gap: 10px;
   }
-  .lssteps li > span {
+  .steps li > span {
     display: inline-grid;
     place-items: center;
     width: 20px;
@@ -655,7 +655,7 @@
     font-weight: 700;
     transform: translateY(-1px);
   }
-  .lsenv {
+  .env {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -663,18 +663,18 @@
     border-radius: var(--r-md);
     background: var(--code);
   }
-  .lsenv .faint {
+  .env .faint {
     font-size: var(--fs-sm);
     white-space: nowrap;
   }
   @media (max-width: 560px) {
-    .lslinks {
+    .links {
       grid-template-columns: auto minmax(20px, 1fr) auto;
     }
-    .lsused {
+    .used {
       grid-column: 1 / -1;
     }
-    .lsports {
+    .ports {
       grid-template-columns: auto auto;
     }
   }

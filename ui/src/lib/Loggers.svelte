@@ -140,9 +140,9 @@
     {:else}
       {@const { levels, pods } = reply}
       <input class="in" bind:this={search} bind:value={filter} placeholder="Logger oder Paket" aria-label="Logger suchen" />
-      <div class="lglist">
+      <div class="list">
         {#each matches.slice(0, LIMIT) as l (`${l.group}:${l.name}`)}
-          <div class="lgrow" data-logger={l.name}>
+          <div class="logger" data-logger={l.name}>
             <code class="grow ell" title={l.name}>{l.name}</code>
             {#if l.group}<span class="faint">Gruppe</span>{/if}
             <select
@@ -166,7 +166,7 @@
           </div>
         {/each}
         {#if fresh}
-          <div class="lgrow" data-logger={fresh}>
+          <div class="logger" data-logger={fresh}>
             <code class="grow ell" title={fresh}>{fresh}</code>
             <select class="in sm inherited" value="" disabled={busy.on} aria-label="Level von {fresh}" onchange={(e) => set(fresh, e.currentTarget.value)}>
               <option value="" disabled>Level</option>
@@ -204,27 +204,27 @@
   .logwin .banner {
     margin: 0;
   }
-  .lglist {
+  .list {
     display: flex;
     flex-direction: column;
     min-height: 0;
     overflow: auto;
   }
-  .lgrow {
+  .logger {
     display: flex;
     align-items: center;
     gap: 8px;
     min-height: 36px;
     border-bottom: 1px solid var(--line);
   }
-  .lgrow select.in {
+  .logger select.in {
     width: 104px;
     padding: 0 6px;
   }
-  .lgrow select.inherited {
+  .logger select.inherited {
     color: var(--fg2);
   }
-  .lgrow .gap {
+  .logger .gap {
     width: 28px;
     flex: none;
   }
