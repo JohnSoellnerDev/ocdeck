@@ -123,7 +123,7 @@ pub fn distinct_loopback() -> bool {
 
 /// Die Adresse auf dem Rechner für ein Ziel: aus dem lokalen Port seines Forwards, also eindeutig
 /// und über Neustarts gleich (die Ports merkt sich ocdeck).
-pub fn ip_for(local_port: u16, distinct: bool) -> Ipv4Addr {
+fn ip_for(local_port: u16, distinct: bool) -> Ipv4Addr {
     let [hi, lo] = local_port.to_be_bytes();
     if !distinct || (hi == 0 && lo <= 1) {
         return Ipv4Addr::LOCALHOST;
@@ -131,16 +131,39 @@ pub fn ip_for(local_port: u16, distinct: bool) -> Ipv4Addr {
     Ipv4Addr::new(127, 0, hi, lo)
 }
 
-/// Die Datei für den Agenten, Zeilen wie in /etc/hosts.
-pub fn hosts_file(routes: &[HostRoute], distinct: bool) -> String {
-    let mut out = String::from("# Von ocdeck geschrieben: Namen aus dem Cluster, die der Agent auf den Rechner zeigen lässt.\n");
-    let mut seen = std::collections::BTreeSet::new();
+/// Die Adresse auf dem Rechner je Name, in der Reihenfolge von `routes`. Ein Name löst sich nur
+/// auf eine Adresse auf: Steht er mit mehreren Ports da (Kafka mit und ohne TLS), gilt für alle
+/// die des ersten.
+fn addresses(routes: &[HostRoute], distinct: bool) -> Vec<(&str, Ipv4Addr)> {
+    let mut out: Vec<(&str, Ipv4Addr)> = Vec::new();
     for r in routes {
-        if seen.insert(r.host.clone()) {
-            out.push_str(&format!("{} {}\n", ip_for(r.link.local_port, distinct), r.host));
+        if !out.iter().any(|(host, _)| *host == r.host) {
+            out.push((&r.host, ip_for(r.link.local_port, distinct)));
         }
     }
     out
+}
+
+/// Die Datei für den Agenten, Zeilen wie in /etc/hosts.
+pub fn hosts_file(routes: &[HostRoute], distinct: bool) -> String {
+    let mut out = String::from("# Von ocdeck geschrieben: Namen aus dem Cluster, die der Agent auf den Rechner zeigen lässt.\n");
+    for (host, ip) in addresses(routes, distinct) {
+        out.push_str(&format!("{ip} {host}\n"));
+    }
+    out
+}
+
+/// Wo ocdeck für diese Namen annimmt: je Name und Port die Adresse aus `hosts_file` mit dem Ziel.
+pub fn listeners(routes: &[HostRoute], distinct: bool) -> Vec<(SocketAddrV4, Target)> {
+    let addresses = addresses(routes, distinct);
+    routes
+        .iter()
+        .filter_map(|r| {
+            let (_, ip) = addresses.iter().find(|(host, _)| *host == r.host)?;
+            let target = Target { pod: r.link.pod.is_some(), host: r.host.clone(), forward_port: r.link.local_port };
+            Some((SocketAddrV4::new(*ip, r.port), target))
+        })
+        .collect()
 }
 
 /// Der Name aus dem TLS-ClientHello (SNI), sobald er vollständig da ist. `Err(())`: Das ist kein
@@ -413,6 +436,23 @@ mod tests {
         let text = hosts_file(&routes, true);
         assert!(text.contains("\n127.0.58.156 kafka.ns.svc\n127.0.58.157 kafka-0.kafka-brokers.ns.svc\n"), "{text}");
         assert!(hosts_file(&routes, false).contains("\n127.0.0.1 kafka.ns.svc\n"));
+    }
+
+    #[test]
+    fn a_name_with_two_ports_listens_on_one_address() {
+        let link = |port: u16, local_port: u16| Link { namespace: "ns".into(), service: "kafka".into(), port, local_port, pod: None };
+        let routes = vec![
+            HostRoute { host: "kafka.ns.svc".into(), port: 9092, link: link(9092, 15004) },
+            HostRoute { host: "kafka.ns.svc".into(), port: 9093, link: link(9093, 15005) },
+        ];
+        // Die JVM bekommt für den Namen eine Adresse; dort müssen beide Ports offen sein.
+        assert_eq!(hosts_file(&routes, true).matches("kafka.ns.svc").count(), 1);
+        let ip = Ipv4Addr::new(127, 0, 58, 156);
+        let target = |forward_port: u16| Target { pod: false, host: "kafka.ns.svc".into(), forward_port };
+        assert_eq!(
+            listeners(&routes, true),
+            vec![(SocketAddrV4::new(ip, 9092), target(15004)), (SocketAddrV4::new(ip, 9093), target(15005))]
+        );
     }
 
     #[test]

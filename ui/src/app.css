@@ -761,10 +761,6 @@ td:last-child {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.pods td:first-child {
-  width: 100%;
-  max-width: 0;
-}
 .name {
   display: flex;
   align-items: center;
@@ -871,9 +867,6 @@ td:last-child {
   font-size: 11.5px;
   overflow-wrap: anywhere;
 }
-.hrow .detail {
-  grid-column: 2 / -1;
-}
 
 /* Schnellsuche */
 .backdrop {
@@ -976,6 +969,10 @@ td:last-child {
   background: var(--err);
   border-color: transparent;
   color: #fff;
+}
+.btn.danger:hover:not(:disabled) {
+  background: var(--err);
+  filter: brightness(1.1);
 }
 .icon.active {
   color: var(--accent);
@@ -1283,12 +1280,6 @@ button.v:hover {
   white-space: pre;
   overflow: auto;
 }
-.ll.err {
-  color: var(--err);
-}
-.ll.warn {
-  color: var(--warn);
-}
 .lt {
   margin-right: 10px;
   color: var(--fg3);
@@ -1458,9 +1449,6 @@ button.v:hover {
   color: var(--accent);
   background: var(--hover);
 }
-.info.warn {
-  color: var(--warn);
-}
 .infotip {
   position: fixed;
   z-index: 60;
@@ -1482,9 +1470,6 @@ button.v:hover {
   text-transform: none;
   letter-spacing: 0;
   white-space: normal;
-}
-.infotip p {
-  margin: 0;
 }
 .infotip code {
   font-size: 11.5px;
@@ -1915,10 +1900,6 @@ button.v:hover {
   cursor: not-allowed;
   opacity: 0.45;
 }
-.lsswitch:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
 
 /* Eingerichtet */
 .lsdone {
@@ -1988,9 +1969,6 @@ button.v:hover {
 }
 
 /* Zeile unter dem Dienst */
-.gnote.lsstate .row {
-  gap: 8px;
-}
 .lslabel {
   font-weight: 600;
   white-space: nowrap;
