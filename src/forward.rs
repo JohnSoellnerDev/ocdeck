@@ -370,9 +370,8 @@ fn pod_is_gone(line: &str, drain: bool) -> bool {
 
 /// Beobachtet einen Pod und meldet über `gone`, sobald er beendet wird (mit `drain`: sobald er weg ist).
 async fn watch_pod(shared: Shared, context: String, namespace: String, pod: String, drain: bool, gone: Arc<Notify>) {
-    let ns = format!("--namespace={namespace}");
     let template = r#"jsonpath={.type}|{.object.metadata.deletionTimestamp}|{.object.status.phase}{"\n"}"#;
-    let args = Oc::full_args(Some(&context), &["get", "pod", &pod, &ns, "--watch", "--output-watch-events", "-o", template]);
+    let args = Oc::in_namespace(&context, &namespace, &["get", "pod", &pod], &["--watch", "--output-watch-events", "-o", template]);
     let mut silent_runs = 0;
     loop {
         let quiet = |cmd: &mut Command| {
@@ -513,9 +512,8 @@ async fn supervise(shared: Shared, spec: Spec, mut stop: watch::Receiver<bool>) 
 /// Mit `listener` läuft der Forward auf ein `socat` im Pod; dessen Ende beendet auch den Forward.
 async fn port_forward(run: &mut Run<'_>, target: &str, remote: u16, mut listener: Option<&mut PodListener>) -> Ended {
     let (shared, spec) = (run.shared, run.spec);
-    let ns = format!("--namespace={}", spec.namespace);
     let ports = format!("{}:{remote}", spec.local_port);
-    let args = Oc::full_args(Some(&spec.context), &["port-forward", &ns, target, &ports]);
+    let args = Oc::in_namespace(&spec.context, &spec.namespace, &["port-forward"], &[target, &ports]);
     let (mut child, mut entry) = match shared.oc.start(&args, |_| {}) {
         Ok(started) => started,
         Err(e) => return Ended::Hopeless(e.message),
@@ -652,12 +650,11 @@ async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
         return Ended::Hopeless(format!("Für {} ließ sich kein Pod bestimmen, über den die Verbindung laufen kann", spec.target));
     };
     let address = format!("{host}:{}", spec.remote_port);
-    let ns = format!("--namespace={}", spec.namespace);
     let pod_ref = format!("pod/{pod}");
     let script = relay::probe_script(host, spec.remote_port);
-    let probe_args = ["exec", &ns, &pod_ref, "--", "sh", "-c", &script];
+    let probe_args = Oc::in_namespace(&spec.context, &spec.namespace, &["exec"], &[&pod_ref, "--", "sh", "-c", &script]);
     let probed = tokio::select! {
-        r = shared.oc.run_within(PROBE_TIMEOUT, Some(&spec.context), &probe_args) => r,
+        r = shared.oc.run_within(PROBE_TIMEOUT, &probe_args) => r,
         _ = stopped(run.stop) => return Ended::Stopped,
         _ = run.gone.notified() => return Ended::PodGone,
     };
@@ -699,11 +696,10 @@ async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
 
 /// Startet `socat` im Pod und wartet, bis es lauscht. Ist der gewürfelte Port dort belegt, kommt der nächste dran.
 async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str) -> Result<PodListener, Error> {
-    let ns = format!("--namespace={}", spec.namespace);
     for _ in 0..3 {
         let port = relay::random_port();
         let script = relay::listener_script(port, host, spec.remote_port);
-        let args = Oc::full_args(Some(&spec.context), &["exec", "-i", &ns, pod_ref, "--", "sh", "-c", &script]);
+        let args = Oc::in_namespace(&spec.context, &spec.namespace, &["exec", "-i"], &[pod_ref, "--", "sh", "-c", &script]);
         let (mut child, mut entry) = shared.oc.start(&args, with_stdin)?;
         let stdin = child.stdin.take();
         let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
@@ -755,8 +751,7 @@ async fn stream(run: &mut Run<'_>, pod: &str, pod_ref: &str, pipe: Pipe, host: &
     if let Ok(l) = tokio::net::TcpListener::bind(("::1", spec.local_port)).await {
         listeners.push(l);
     }
-    let ns = format!("--namespace={}", spec.namespace);
-    let mut args = Oc::full_args(Some(&spec.context), &["exec", "-i", &ns, pod_ref, "--"]);
+    let mut args = Oc::in_namespace(&spec.context, &spec.namespace, &["exec", "-i"], &[pod_ref, "--"]);
     args.extend(relay::stream_command(pipe, host, spec.remote_port));
     let (problems_tx, mut problems) = mpsc::unbounded_channel();
     let serving = relay::serve(listeners, shared.oc.clone(), args, problems_tx);

@@ -70,16 +70,15 @@ pub enum Window {
 }
 
 fn log_args(context: &str, namespace: &str, pod: &str, window: Window, extra: &[&str]) -> Vec<String> {
-    let ns = format!("--namespace={namespace}");
     let window = match window {
         Window::Tail(n) => format!("--tail={n}"),
         Window::Since(secs) => format!("--since={secs}s"),
     };
     let target = format!("pod/{pod}");
-    let mut args = vec!["logs", &ns, "--timestamps", "--prefix", "--all-containers", &window];
+    let mut args = vec!["--timestamps", "--prefix", "--all-containers", &window];
     args.extend_from_slice(extra);
     args.push(&target);
-    Oc::full_args(Some(context), &args)
+    Oc::in_namespace(context, namespace, &["logs"], &args)
 }
 
 /// Startet das Mitlesen. Der Strom endet, sobald der Empfänger fallen gelassen wird;
@@ -159,19 +158,14 @@ fn is_still_starting(error: &str) -> bool {
 
 /// Logs des vorherigen Containers eines Pods, also des Laufs vor dem letzten Neustart.
 pub async fn previous(oc: &Oc, context: &str, namespace: &str, pod: &str, tail: u32) -> Result<Vec<LogLine>, Error> {
-    let args = log_args(context, namespace, pod, Window::Tail(tail), &["--previous"]);
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    // `full_args` hat den Kontext schon eingesetzt.
-    let text = oc.run(None, &refs).await?;
+    let text = oc.run(&log_args(context, namespace, pod, Window::Tail(tail), &["--previous"])).await?;
     let lines: Vec<LogLine> = text.lines().filter(|l| !l.is_empty()).map(|l| parse_line(l, pod)).collect();
     if !previous_is_gone(&lines) {
         return Ok(lines);
     }
     // Wartet der Container auf seinen Neustart, ist sein letzter Lauf der aktuelle; `--previous`
     // meint dann den Lauf davor, den der Cluster oft schon weggeräumt hat.
-    let args = log_args(context, namespace, pod, Window::Tail(tail), &[]);
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let text = oc.run(None, &refs).await?;
+    let text = oc.run(&log_args(context, namespace, pod, Window::Tail(tail), &[])).await?;
     Ok(text.lines().filter(|l| !l.is_empty()).map(|l| parse_line(l, pod)).collect())
 }
 
@@ -185,14 +179,13 @@ pub async fn tail(
     previous: bool,
     lines: u32,
 ) -> Result<Vec<String>, Error> {
-    let (ns, container, lines, target) =
-        (format!("--namespace={namespace}"), format!("--container={container}"), format!("--tail={lines}"), format!("pod/{pod}"));
-    let mut args = vec!["logs", &ns, &container, &lines];
+    let (container, lines, target) = (format!("--container={container}"), format!("--tail={lines}"), format!("pod/{pod}"));
+    let mut args = vec![container.as_str(), &lines];
     if previous {
         args.push("--previous");
     }
     args.push(&target);
-    let text = oc.run(Some(context), &args).await?;
+    let text = oc.run(&Oc::in_namespace(context, namespace, &["logs"], &args)).await?;
     // Hat der Cluster den Lauf schon weggeräumt, kommt statt Zeilen nur diese Meldung.
     Ok(text.lines().filter(|l| !l.starts_with("unable to retrieve container logs")).map(str::to_string).collect())
 }

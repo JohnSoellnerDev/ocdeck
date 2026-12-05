@@ -294,7 +294,7 @@ async fn login(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
         .map(|c| c.server)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Error::invalid("Für diesen Cluster steht keine Adresse in der kubeconfig."))?;
-    app.oc.run_within(Duration::from_secs(180), None, &["login", "--web", &format!("--server={server}")]).await?;
+    app.oc.run_within(Duration::from_secs(180), &Oc::args(None, &["login", "--web", &format!("--server={server}")])).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -322,8 +322,7 @@ async fn pod(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
 async fn delete_pod(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
     app.settings.ensure_writable(context)?;
-    let ns = format!("--namespace={namespace}");
-    app.oc.run(Some(context), &["delete", "pod", name, &ns, "--wait=false"]).await?;
+    app.oc.run(&Oc::in_namespace(context, namespace, &["delete", "pod", name], &["--wait=false"])).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -349,10 +348,9 @@ async fn workloads(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiRe
 async fn restart_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     app.settings.ensure_writable(context)?;
-    let ns = format!("--namespace={namespace}");
     // DeploymentConfigs kennen kein "restart"; dort löst ein neuer Rollout dasselbe aus.
     let action = if target.starts_with("deploymentconfig/") { "latest" } else { "restart" };
-    app.oc.run(Some(context), &["rollout", action, &target, &ns]).await?;
+    app.oc.run(&Oc::in_namespace(context, namespace, &["rollout", action, &target], &[])).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -360,8 +358,7 @@ async fn scale_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> Ap
     let (context, namespace, target) = (q.context()?, q.namespace()?, q.workload()?);
     let replicas = q.replicas.filter(|r| *r <= 50).ok_or_else(|| Error::invalid("Anzahl zwischen 0 und 50 angeben."))?;
     app.settings.ensure_writable(context)?;
-    let ns = format!("--namespace={namespace}");
-    app.oc.run(Some(context), &["scale", &target, &ns, &format!("--replicas={replicas}")]).await?;
+    app.oc.run(&Oc::in_namespace(context, namespace, &["scale", &target], &[&format!("--replicas={replicas}")])).await?;
     Ok(Json(json!({"ok": true})))
 }
 

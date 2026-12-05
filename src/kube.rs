@@ -15,9 +15,7 @@ pub fn parse(json: &str) -> Result<Value, Error> {
 
 /// `oc get` im Namespace als JSON, etwa für `["deployment/payment-api"]` oder `["pods", "--selector=app=x"]`.
 pub async fn get_json(oc: &Oc, context: &str, namespace: &str, what: &[&str]) -> Result<Value, Error> {
-    let ns = format!("--namespace={namespace}");
-    let args: Vec<&str> = ["get"].into_iter().chain(what.iter().copied()).chain([ns.as_str(), "-o", "json"]).collect();
-    parse(&oc.run(Some(context), &args).await?)
+    parse(&oc.run(&Oc::in_namespace(context, namespace, &[&["get"], what].concat(), &["-o", "json"])).await?)
 }
 
 /// Die Pods, die ein Workload oder Service über seinen Selector auswählt. Ohne Selector sind es

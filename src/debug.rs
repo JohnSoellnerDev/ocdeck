@@ -221,11 +221,10 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
 /// nicht (kein `printenv` im Image, kein Recht auf `oc exec`), werden die Quellen von `envFrom`
 /// durchgesehen. Was im Image steht, bleibt dann unbemerkt.
 pub async fn set_elsewhere(oc: &Oc, context: &str, namespace: &str, container: &Value, pod: Option<&Value>) -> bool {
-    let ns = format!("--namespace={namespace}");
     let name = text(container, "/name").unwrap_or_default();
     if let Some(pod) = pod.and_then(|p| text(p, "/metadata/name")).filter(|_| valid_resource_name(&name)) {
         let c = format!("--container={name}");
-        match oc.run(Some(context), &["exec", &ns, &pod, &c, "--", "printenv", VAR]).await {
+        match oc.run(&Oc::in_namespace(context, namespace, &["exec"], &[&pod, &c, "--", "printenv", VAR])).await {
             Ok(value) => return !value.trim().is_empty(),
             // printenv endet mit 1, wenn es die Variable nicht gibt.
             Err(e) if e.message.ends_with("exit code 1") => return false,
@@ -246,7 +245,7 @@ pub async fn set_elsewhere(oc: &Oc, context: &str, namespace: &str, container: &
         }
         // Nur die Schlüssel; Werte aus Secrets braucht es dafür nicht.
         let keys = r#"go-template={{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}"#;
-        if let Ok(out) = oc.run(Some(context), &["get", kind, &source_name, &ns, "-o", keys]).await {
+        if let Ok(out) = oc.run(&Oc::in_namespace(context, namespace, &["get", kind, &source_name], &["-o", keys])).await {
             if out.lines().any(|l| l.trim() == key) {
                 return true;
             }
@@ -273,9 +272,8 @@ pub fn replacing(value: &Value, current: Option<&Value>) -> Value {
 /// Wendet einen Strategic-Merge-Patch am Workload an, beim Debuggen wie beim Umleiten (`takeover`).
 /// Das startet seine Pods neu.
 pub async fn apply(oc: &Oc, context: &str, namespace: &str, target: &str, patch: &Value) -> Result<(), Error> {
-    let ns = format!("--namespace={namespace}");
     let body = patch.to_string();
-    oc.run(Some(context), &["patch", target, &ns, "--type=strategic", "-p", &body]).await.map(|_| ())
+    oc.run(&Oc::in_namespace(context, namespace, &["patch", target], &["--type=strategic", "-p", &body])).await.map(|_| ())
 }
 
 /// Wie weit die IDE ist.

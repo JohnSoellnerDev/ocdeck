@@ -124,21 +124,17 @@ pub struct Target {
 impl Target {
     /// Vollständige Argumente für `oc exec`, das `script` mit `args` ausführt.
     fn args(&self, stdin: bool, script: &str, args: &[&str]) -> Vec<String> {
-        let ns = format!("--namespace={}", self.namespace);
         let pod = format!("pod/{}", self.pod);
         let container = self.container.as_ref().map(|c| format!("--container={c}"));
-        let mut all = vec!["exec"];
-        if stdin {
-            all.push("--stdin");
-        }
-        all.extend([ns.as_str(), pod.as_str()]);
+        let mut all = vec![pod.as_str()];
         if let Some(c) = &container {
             all.push(c);
         }
         // Das `sh` nach dem Skript wird zu `$0`; die Pfade folgen als `$1`, `$2` ...
         all.extend(["--", "sh", "-c", script, "sh"]);
         all.extend(args);
-        Oc::full_args(Some(&self.context), &all)
+        let head: &[&str] = if stdin { &["exec", "--stdin"] } else { &["exec"] };
+        Oc::in_namespace(&self.context, &self.namespace, head, &all)
     }
 }
 
@@ -345,10 +341,7 @@ fn split_stat(line: &str) -> (Option<u64>, Option<u64>) {
 }
 
 async fn exec(oc: &Oc, target: &Target, script: &str, args: &[&str]) -> Result<Vec<u8>, Error> {
-    let full = target.args(false, script, args);
-    let full: Vec<&str> = full.iter().map(String::as_str).collect();
-    // Der Kontext steckt schon in den Argumenten.
-    oc.run_raw(RUN_TIMEOUT, None, &full, |stderr, status| explain(stderr, Some(status))).await
+    oc.run_raw(RUN_TIMEOUT, &target.args(false, script, args), |stderr, status| explain(stderr, Some(status))).await
 }
 
 /// Listet Ordner; ohne Pfad das Arbeitsverzeichnis des Containers.
@@ -526,9 +519,7 @@ impl Tickets {
 /// Prüft, ob sich der Download starten lässt, damit Fehler in der Oberfläche erscheinen und
 /// nicht erst als abgebrochener Download im Browser.
 pub async fn check_download(oc: &Oc, download: &Download) -> Result<(), Error> {
-    let full = download.args(true);
-    let full: Vec<&str> = full.iter().map(String::as_str).collect();
-    oc.run_raw(RUN_TIMEOUT, None, &full, |stderr, status| explain(stderr, Some(status))).await.map(|_| ())
+    oc.run_raw(RUN_TIMEOUT, &download.args(true), |stderr, status| explain(stderr, Some(status))).await.map(|_| ())
 }
 
 /// Liest höchstens `cap` Bytes und verwirft den Rest, damit der Prozess nie an einer vollen Pipe hängt.

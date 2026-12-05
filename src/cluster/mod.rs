@@ -110,12 +110,12 @@ fn parse_workloads(v: &Value, kind: &'static str) -> Vec<WorkloadInfo> {
 }
 
 pub async fn contexts(oc: &Oc) -> Result<Vec<ContextInfo>, Error> {
-    Ok(parse_contexts(&kube::parse(&oc.run(None, &["config", "view", "-o", "json"]).await?)?))
+    Ok(parse_contexts(&kube::parse(&oc.run(&Oc::args(None, &["config", "view", "-o", "json"])).await?)?))
 }
 
 /// Name des angemeldeten Nutzers; dient zugleich als Prüfung, ob die Anmeldung noch gilt.
 pub async fn whoami(oc: &Oc, context: &str) -> Result<String, Error> {
-    let out = oc.run(Some(context), &["auth", "whoami", "-o", "jsonpath={.status.userInfo.username}"]).await?;
+    let out = oc.run(&Oc::args(Some(context), &["auth", "whoami", "-o", "jsonpath={.status.userInfo.username}"])).await?;
     Ok(out.trim().to_string())
 }
 
@@ -127,13 +127,13 @@ pub async fn namespaces(
     openshift: Option<bool>,
 ) -> Result<(Vec<NamespaceInfo>, bool), Error> {
     if openshift != Some(false) {
-        match oc.run(Some(context), &["get", "projects.project.openshift.io", "-o", "json"]).await {
+        match oc.run(&Oc::args(Some(context), &["get", "projects.project.openshift.io", "-o", "json"])).await {
             Ok(json) => return Ok((parse_namespaces(&kube::parse(&json)?), true)),
             Err(e) if e.kind == ErrorKind::UnknownResource => {}
             Err(e) => return Err(e),
         }
     }
-    let json = oc.run(Some(context), &["get", "namespaces", "-o", "json"]).await?;
+    let json = oc.run(&Oc::args(Some(context), &["get", "namespaces", "-o", "json"])).await?;
     Ok((parse_namespaces(&kube::parse(&json)?), false))
 }
 

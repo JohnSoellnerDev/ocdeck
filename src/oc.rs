@@ -182,8 +182,8 @@ impl Oc {
         &self.bin
     }
 
-    /// Vollständige Argumentliste inklusive Kontext.
-    pub fn full_args(context: Option<&str>, args: &[&str]) -> Vec<String> {
+    /// Die Argumente eines Aufrufs im Kontext `context`, so wie `run` und `start` sie nehmen.
+    pub fn args(context: Option<&str>, args: &[&str]) -> Vec<String> {
         let mut out = Vec::with_capacity(args.len() + 1);
         if let Some(c) = context.filter(|c| !c.is_empty()) {
             out.push(format!("--context={c}"));
@@ -192,18 +192,25 @@ impl Oc {
         out
     }
 
-    pub fn display(&self, full_args: &[String]) -> String {
+    /// Wie `args`, für einen Befehl in `namespace`. Der steht zwischen `head`, dem, was getan wird,
+    /// und `tail`: `get pods --namespace=shop -o json`; bei `exec` muss er vor `--` stehen.
+    pub fn in_namespace(context: &str, namespace: &str, head: &[&str], tail: &[&str]) -> Vec<String> {
+        let namespace = format!("--namespace={namespace}");
+        Self::args(Some(context), &[head, &[namespace.as_str()], tail].concat())
+    }
+
+    pub fn display(&self, args: &[String]) -> String {
         let mut s = String::from("oc");
-        for a in full_args {
+        for a in args {
             s.push(' ');
             s.push_str(&shell_quote(a));
         }
         s
     }
 
-    fn command(&self, full_args: &[String]) -> Command {
+    fn command(&self, args: &[String]) -> Command {
         let mut cmd = Command::new(&self.bin);
-        cmd.args(full_args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // Mit Konsole teilen die `oc`-Prozesse sie und enden mit ihr, wenn das Fenster geschlossen wird.
         // Ohne (Fenster-Hülle, Start im Hintergrund) bekäme sonst jeder ein eigenes Fenster.
         #[cfg(windows)]
@@ -216,8 +223,8 @@ impl Oc {
     /// Trägt einen Befehl als laufend ins Protokoll ein.
     /// Ein Befehl, der so schon einmal gelaufen und fertig ist, bekommt keinen zweiten Eintrag:
     /// Sein Eintrag wandert nach vorn und zählt mit.
-    pub fn log_start(&self, full_args: &[String]) -> LogEntry {
-        let command = self.display(full_args);
+    pub fn log_start(&self, args: &[String]) -> LogEntry {
+        let command = self.display(args);
         let mut log = self.log.records.lock().unwrap();
         let rec = match log.iter().rposition(|r| r.command == command && r.duration_ms.is_some()) {
             Some(pos) => {
@@ -251,9 +258,9 @@ impl Oc {
 
     /// Startet `oc` und trägt den Befehl ins Protokoll ein. `prepare` passt den Aufruf vorher an,
     /// etwa um die Eingabe zu öffnen.
-    pub fn start(&self, full_args: &[String], prepare: impl FnOnce(&mut Command)) -> Result<(Child, LogEntry), Error> {
-        let mut entry = self.log_start(full_args);
-        let mut cmd = self.command(full_args);
+    pub fn start(&self, args: &[String], prepare: impl FnOnce(&mut Command)) -> Result<(Child, LogEntry), Error> {
+        let mut entry = self.log_start(args);
+        let mut cmd = self.command(args);
         prepare(&mut cmd);
         match cmd.spawn() {
             Ok(child) => Ok((child, entry)),
@@ -271,13 +278,13 @@ impl Oc {
     }
 
     /// Führt einen kurzen Befehl aus und liefert seine Standardausgabe.
-    pub async fn run(&self, context: Option<&str>, args: &[&str]) -> Result<String, Error> {
-        self.run_within(RUN_TIMEOUT, context, args).await
+    pub async fn run(&self, args: &[String]) -> Result<String, Error> {
+        self.run_within(RUN_TIMEOUT, args).await
     }
 
     /// Wie `run`, aber mit eigener Wartezeit (z. B. für die Anmeldung im Browser).
-    pub async fn run_within(&self, limit: Duration, context: Option<&str>, args: &[&str]) -> Result<String, Error> {
-        let stdout = self.run_raw(limit, context, args, explain).await?;
+    pub async fn run_within(&self, limit: Duration, args: &[String]) -> Result<String, Error> {
+        let stdout = self.run_raw(limit, args, explain).await?;
         Ok(String::from_utf8_lossy(&stdout).into_owned())
     }
 
@@ -286,11 +293,10 @@ impl Oc {
     pub async fn run_raw(
         &self,
         limit: Duration,
-        context: Option<&str>,
-        args: &[&str],
+        args: &[String],
         explain: impl FnOnce(&str, ExitStatus) -> Error,
     ) -> Result<Vec<u8>, Error> {
-        let (child, mut entry) = self.start(&Self::full_args(context, args), |_| {})?;
+        let (child, mut entry) = self.start(args, |_| {})?;
         let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
             Ok(Ok(o)) => o,
             Ok(Err(e)) => {
@@ -381,13 +387,13 @@ mod tests {
     fn a_repeated_command_reuses_its_log_entry() {
         let (tx, _) = broadcast::channel(16);
         let oc = Oc::new("oc".into(), tx);
-        let pods = Oc::full_args(None, &["get", "pods"]);
+        let pods = Oc::args(None, &["get", "pods"]);
         let mut first = oc.log_start(&pods);
         // Solange der Befehl läuft, ist ein zweiter Start ein eigener Eintrag.
         let second = oc.log_start(&pods);
         assert_ne!(second.id, first.id);
         first.finish(Some(0), None);
-        oc.log_start(&Oc::full_args(None, &["get", "services"])).finish(Some(0), None);
+        oc.log_start(&Oc::args(None, &["get", "services"])).finish(Some(0), None);
         let again = oc.log_start(&pods);
         assert_eq!(again.id, first.id);
         let history = oc.history();
@@ -399,11 +405,11 @@ mod tests {
     fn a_command_whose_task_was_dropped_counts_as_ended() {
         let (tx, _) = broadcast::channel(16);
         let oc = Oc::new("oc".into(), tx);
-        drop(oc.log_start(&Oc::full_args(None, &["get", "pod", "x", "--watch"])));
+        drop(oc.log_start(&Oc::args(None, &["get", "pod", "x", "--watch"])));
         let history = oc.history();
         assert!(history[0].duration_ms.is_some() && history[0].exit_code.is_none() && history[0].error.is_none());
         // Ein eingetragenes Ende bleibt stehen, wenn der Eintrag danach wegfällt.
-        let mut failed = oc.log_start(&Oc::full_args(None, &["get", "services"]));
+        let mut failed = oc.log_start(&Oc::args(None, &["get", "services"]));
         failed.finish(Some(1), Some("verboten".into()));
         drop(failed);
         let history = oc.history();
@@ -414,7 +420,7 @@ mod tests {
     fn commands_that_ran_side_by_side_end_up_in_one_entry() {
         let (tx, _) = broadcast::channel(16);
         let oc = Oc::new("oc".into(), tx);
-        let pods = Oc::full_args(None, &["get", "pods"]);
+        let pods = Oc::args(None, &["get", "pods"]);
         let (mut a, mut b) = (oc.log_start(&pods), oc.log_start(&pods));
         a.finish(Some(0), None);
         b.finish(Some(0), None);
@@ -432,9 +438,9 @@ mod tests {
     fn displays_commands_like_a_shell_line() {
         let (tx, _) = broadcast::channel(4);
         let oc = Oc::new("oc".into(), tx);
-        let args = Oc::full_args(Some("dev/api:6443/me"), &["get", "pods", "-n", "payments-dev", "-o", "json"]);
-        assert_eq!(oc.display(&args), "oc --context=dev/api:6443/me get pods -n payments-dev -o json");
-        let odd = Oc::full_args(None, &["patch", "x", "-p", r#"{"a":"b c"}"#]);
+        let args = Oc::in_namespace("dev/api:6443/me", "payments-dev", &["get", "pods"], &["-o", "json"]);
+        assert_eq!(oc.display(&args), "oc --context=dev/api:6443/me get pods --namespace=payments-dev -o json");
+        let odd = Oc::args(None, &["patch", "x", "-p", r#"{"a":"b c"}"#]);
         assert_eq!(oc.display(&odd), r#"oc patch x -p '{"a":"b c"}'"#);
     }
 }
