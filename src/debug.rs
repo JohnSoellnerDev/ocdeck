@@ -49,7 +49,7 @@ use crate::{
 /// Port des Agenten im Pod.
 pub const REMOTE_PORT: u16 = 5005;
 /// So steht der Agent in `JAVA_TOOL_OPTIONS`. `suspend=y`: Die JVM wartet beim Start auf den
-/// Debugger. Nur 127.0.0.1: von außen nur über `oc port-forward`.
+/// Debugger. Nur 127.0.0.1: von außen nur über `oc port-forward`. Der Port ist `REMOTE_PORT`.
 pub const AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:5005";
 /// Die Form bis 0.6.0, ohne Warten. ocdeck erkennt sie, nimmt sie heraus und ersetzt sie.
 const OLD_AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005";
@@ -95,7 +95,7 @@ fn is_ours(option: &str) -> bool {
     option == AGENT || option == OLD_AGENT
 }
 
-/// Hat der Container den Agenten von ocdeck?
+/// Hat der Container den Agenten von ocdeck, auch in der Form bis 0.6.0?
 pub fn has_agent(container: &Value) -> bool {
     matches!(tool_options(container), ToolOptions::Value(v) if v.split_whitespace().any(is_ours))
 }
@@ -276,7 +276,8 @@ pub fn replacing(value: &Value, current: Option<&Value>) -> Value {
     }
 }
 
-/// Wendet einen Patch aus `start_patch` oder `stop_patch` am Workload an. Das startet seine Pods neu.
+/// Wendet einen Strategic-Merge-Patch am Workload an, beim Debuggen wie beim Umleiten (`takeover`).
+/// Das startet seine Pods neu.
 pub async fn apply(oc: &Oc, context: &str, namespace: &str, target: &str, patch: &Value) -> Result<(), OcError> {
     let ns = format!("--namespace={namespace}");
     let body = patch.to_string();
@@ -405,7 +406,6 @@ impl Sessions {
     }
 }
 
-/// Was die Brücke einer Sitzung braucht.
 struct Link {
     key: Key,
     port: u16,
@@ -540,6 +540,7 @@ mod tests {
         assert_eq!(without_agent(&ToolOptions::Value(AGENT.into())), Some(None));
         assert_eq!(without_agent(&ToolOptions::Value("-Xmx1g".into())), None);
         assert_eq!(without_agent(&ToolOptions::Unset), None);
+        assert!(AGENT.ends_with(&format!("address=127.0.0.1:{REMOTE_PORT}")));
     }
 
     #[test]
