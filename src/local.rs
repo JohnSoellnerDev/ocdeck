@@ -9,7 +9,8 @@
 //! schreibt ocdeck auf `localhost` mit einem Forward um. Pfade zu den eingebundenen Dateien zeigen
 //! danach auf die Kopien. Das Ergebnis landet in einer Env-Datei, die IntelliJ beim Start liest.
 //!
-//! Hier steht nur das Rechnen; die Werte holt `server`, die Dateien schreibt `write_*`.
+//! Die Werte aus dem Cluster holt `localrun::compute`; hier wird daraus der Plan (`plan`), und
+//! `env_file`/`write_files` bringen ihn auf die Platte.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -941,7 +942,9 @@ impl ServiceIndex<'_> {
     }
 
     /// Ein Hostname als (Namespace, Service), falls er auf einen Service im Cluster zeigt.
-    /// `bare`: auch ein Name ohne Namespace zählt.
+    /// `bare`: auch ein Name ohne Namespace zählt. `explicit`: Der Name ist mit `.svc` geschrieben,
+    /// meint also sicher einen Service, auch in einem anderen Namespace; nur dann holt ocdeck einen
+    /// Service nach, den es noch nicht kennt.
     fn resolve(&self, host: &str, bare: bool) -> Option<(String, String, bool)> {
         let labels: Vec<&str> = host.split('.').collect();
         let (name, ns, explicit) = match labels.as_slice() {
@@ -1243,8 +1246,6 @@ fn comment_out(text: &str, paths: &[String]) -> String {
     out
 }
 
-/// Warum ocdeck etwas weglässt, das auf eine Datei zeigt, die es nicht hat (etwa aus einem Secret,
-/// das der Nutzer nicht lesen darf): Dann gilt die Konfiguration der App.
 fn missing_file(path: &str) -> String {
     format!("Datei {path} fehlt auf dem Rechner")
 }
