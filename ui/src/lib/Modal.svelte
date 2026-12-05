@@ -6,10 +6,12 @@
   type Props = {
     /** Fehlt es, schließen weder Escape noch ein Klick daneben; dann regelt der Dialog das selbst. */
     onclose?: () => void;
+    /** Abstand des Fensters vom oberen Rand; hohe Fenster brauchen weniger als die üblichen 15vh. */
+    top?: string;
     children: Snippet;
   };
 
-  let { onclose, children }: Props = $props();
+  let { onclose, top, children }: Props = $props();
   let backdrop = $state<HTMLElement>();
   // Beim Erzeugen gemerkt, bevor der Dialog selbst den Fokus nimmt.
   const opener = document.activeElement;
@@ -32,7 +34,7 @@
 <svelte:window onkeydown={(e) => e.key === 'Escape' && onclose?.()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" bind:this={backdrop} onclick={(e) => e.target === e.currentTarget && onclose?.()}>
+<div class="backdrop" style:padding-top={top} bind:this={backdrop} onclick={(e) => e.target === e.currentTarget && onclose?.()}>
   {@render children()}
 </div>
 

@@ -159,7 +159,7 @@
   </div>
 {/snippet}
 
-<Modal {onclose}>
+<Modal {onclose} top="6vh">
   <div class="win localwin" role="dialog" aria-label="{target.name} lokal starten" tabindex="-1">
     <header class="row">
       <h2 class="grow ell">{target.name} lokal starten</h2>
@@ -677,8 +677,5 @@
     .lsports {
       grid-template-columns: auto auto;
     }
-  }
-  :global(.backdrop):has(.localwin) {
-    padding-top: 6vh;
   }
 </style>

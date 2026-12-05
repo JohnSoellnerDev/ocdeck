@@ -276,7 +276,7 @@
 {/snippet}
 
 <!-- Escape und Schließen regelt `onKey`: erst Rückfragen schließen, und Ungespeichertes nicht verwerfen. -->
-<Modal>
+<Modal top="5vh">
   <div class="win filewin" role="dialog" aria-label="Dateien" tabindex="-1">
     <header class="row">
       <Icon name="folder" />
@@ -480,9 +480,6 @@
   .crumbs button:last-of-type {
     color: var(--fg);
     font-weight: 600;
-  }
-  :global(.backdrop):has(.filewin) {
-    padding-top: 5vh;
   }
   .dim .tname {
     color: var(--fg2);

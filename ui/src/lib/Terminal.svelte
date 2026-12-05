@@ -53,7 +53,7 @@
 </script>
 
 <!-- Schließt nur über den Knopf: Escape braucht das Terminal selbst (etwa für vi), und ein Klick daneben soll keine Sitzung beenden. -->
-<Modal>
+<Modal top="6vh">
   <div class="win termwin" role="dialog" aria-label="Terminal" tabindex="-1">
     <header class="row">
       <Icon name="terminal" />
@@ -87,8 +87,5 @@
     flex: 1;
     min-height: 0;
     padding: 8px 4px 8px 12px;
-  }
-  :global(.backdrop):has(.termwin) {
-    padding-top: 6vh;
   }
 </style>
