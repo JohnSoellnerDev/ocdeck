@@ -2,6 +2,7 @@
   // Ein Profil: seine Forwards mit Schalter und Zustand, darunter der Block für die application.properties.
   import { inApp } from './api';
   import { duplicateProfile, editProfile, emptyForward } from './draft';
+  import { dismiss } from './dismiss';
   import { attempt, Busy, copyText } from './feedback.svelte';
   import { forwardLabel, STATE_LABEL, STATE_TONE } from './format';
   import Icon from './Icon.svelte';
@@ -26,7 +27,6 @@
   const busy = new Busy();
   let menu = $state(false);
   let confirmDelete = $state(false);
-  let menuWrap = $state<HTMLElement>();
 
   const running = $derived(profileRunning(profile));
   const contextKnown = $derived(ui.contexts.some((c) => c.name === profile.context));
@@ -40,12 +40,6 @@
     confirmDelete = false;
   }
 </script>
-
-<!-- Der Klickpfad statt `contains`: Ein Menüpunkt, der sich beim Klick selbst ersetzt, hängt danach nicht mehr im Menü. -->
-<svelte:window
-  onclick={(e) => menu && menuWrap && !e.composedPath().includes(menuWrap) && closeMenu()}
-  onkeydown={(e) => e.key === 'Escape' && closeMenu()}
-/>
 
 <div class="page">
   <header class="top">
@@ -61,7 +55,7 @@
     >
       {running ? 'Stoppen' : 'Starten'}
     </button>
-    <div class="menuwrap" bind:this={menuWrap}>
+    <div class="menuwrap" {@attach menu && dismiss(closeMenu)}>
       <button class="icon" aria-label="Mehr" aria-expanded={menu} onclick={() => (menu ? closeMenu() : (menu = true))}>
         <Icon name="more" />
       </button>
