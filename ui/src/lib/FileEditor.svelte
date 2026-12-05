@@ -48,12 +48,12 @@
   }
 
   /** Liest die Datei neu, etwa nachdem sie im Container geändert wurde. */
-  export function reload() {
+  export function reload(): Promise<void> {
     file = null;
     problem = null;
     conflict = false;
     loading = true;
-    reading.run(
+    return reading.run(
       () => files.read(target, path),
       (content) => {
         file = content;

@@ -208,7 +208,7 @@
     // Zugeklappte Ordner werden beim nächsten Aufklappen frisch gelesen.
     for (const p of Object.keys(dirs)) if (!visible.includes(p)) delete dirs[p];
     await reload(visible);
-    if (!editor?.hasChanges()) editor?.reload();
+    if (!editor?.hasChanges()) await editor?.reload();
     refreshing = false;
   }
 
