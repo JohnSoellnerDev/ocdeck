@@ -17,7 +17,8 @@
 
   $effect(() => {
     const [c, n] = [context, namespace];
-    // Zählt die Klicks auf „Aktualisieren“; gelesen, damit der Effekt dann neu lädt.
+    // Steigt bei jedem Neuladen des Namespace (`reload` im Explorer); gelesen, damit dann auch die
+    // Konfiguration neu kommt.
     void refresh;
     let current = true;
     untrack(() => (revealed = {}));

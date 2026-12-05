@@ -53,7 +53,7 @@
     return out;
   });
 
-  /** Mehr Pods lässt der Kern nicht zu (`scale_workload` im Kern). */
+  /** Mehr Pods lässt der Kern nicht zu (`scale_workload` in src/server.rs). */
   const MAX_REPLICAS = 50;
 
   // Gewünschte Anzahl je Workload, solange sie noch nicht bestätigt ist.
