@@ -359,6 +359,26 @@ input[type='number']::-webkit-outer-spin-button {
 .page > * {
   max-width: 780px;
 }
+/* Die Kinder kommen meist aus anderen Komponenten (Pods, Logs …); darum stehen diese Regeln hier. */
+.page.wide > * {
+  max-width: none;
+}
+/* Nur die Logansicht wächst; alles darüber behält seine Höhe. */
+.page.fill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.page.fill > * {
+  flex: none;
+}
+.page.fill > .logview {
+  flex: 1;
+  min-height: 0;
+}
+.page > .label {
+  padding: 20px 0 4px;
+}
 
 .top {
   display: flex;
@@ -562,9 +582,6 @@ td:last-child {
   color: var(--warn);
 }
 
-.page > .label {
-  padding: 20px 0 4px;
-}
 
 /* Werkzeuge einer Zeile, sichtbar beim Überfahren */
 .tools {
@@ -656,12 +673,6 @@ td:last-child {
 }
 button.v:hover {
   background: var(--hover);
-}
-
-/* Logs */
-.page.fill > .logview {
-  flex: 1;
-  min-height: 0;
 }
 
 /* Fenster der Dialoge über dem Hintergrund von `Modal` */

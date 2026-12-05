@@ -281,9 +281,6 @@
 </div>
 
 <style>
-  .page.wide > * {
-    max-width: none;
-  }
   .explorer {
     flex: 1;
     min-height: 0;
@@ -407,13 +404,5 @@
   }
   .explorer {
     position: relative;
-  }
-  .page.fill {
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .page.fill > * {
-    flex: none;
   }
 </style>
