@@ -491,6 +491,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: 
                 task.abort();
             }
             app.forwards.stop_forward(FORWARD_PROFILE, &redirect.forward_id).await;
+            app.forwards.forget_forward(FORWARD_PROFILE, &redirect.forward_id);
             let _ = takeover::restore(&app.oc, context, namespace, target, Some((&old.user, old.since))).await;
             Err("Der lokale Start wurde inzwischen beendet.".into())
         }
