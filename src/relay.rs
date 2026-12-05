@@ -22,7 +22,15 @@ use crate::oc::{classify, with_stdin, Oc, OcErrorKind};
 /// Womit der Pod die Verbindung nach außen aufbaut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    /// Ein Lauscher im Pod für alle Verbindungen (`listener_script`).
     Socat,
+    /// Je Verbindung ein eigenes `oc exec` (`stream_command`).
+    Pipe(Pipe),
+}
+
+/// Was im Pod eine einzelne Verbindung durchreicht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pipe {
     Bash,
     Nc,
 }
@@ -65,15 +73,15 @@ pub fn parse_probe(output: &str) -> Option<Probe> {
     for line in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
         match line {
             "tool=socat" => tool = Some(Tool::Socat),
-            "tool=bash" => tool = Some(Tool::Bash),
-            "tool=nc" => tool = Some(Tool::Nc),
+            "tool=bash" => tool = Some(Tool::Pipe(Pipe::Bash)),
+            "tool=nc" => tool = Some(Tool::Pipe(Pipe::Nc)),
             "tool=none" => return None,
             "reach=ok" => ok = true,
             other => noise.push(other),
         }
     }
     let tool = tool?;
-    let reachable = if ok || tool == Tool::Nc { Ok(()) } else { Err(reason(&noise.join("\n"))) };
+    let reachable = if ok || tool == Tool::Pipe(Pipe::Nc) { Ok(()) } else { Err(reason(&noise.join("\n"))) };
     Some(Probe { tool, reachable })
 }
 
@@ -119,12 +127,11 @@ pub fn listener_script(listen: u16, host: &str, port: u16) -> String {
 }
 
 /// Befehl im Pod, der Ein- und Ausgabe von `oc exec` mit der Adresse verbindet.
-pub fn stream_command(tool: Tool, host: &str, port: u16) -> Vec<String> {
-    match tool {
-        Tool::Socat => vec!["socat".into(), "-".into(), format!("TCP:{host}:{port}")],
-        Tool::Nc => vec!["nc".into(), host.into(), port.to_string()],
+pub fn stream_command(pipe: Pipe, host: &str, port: u16) -> Vec<String> {
+    match pipe {
+        Pipe::Nc => vec!["nc".into(), host.into(), port.to_string()],
         // `dd` statt `cat`: Das `cat` von busybox hält das Ende der Daten zurück, solange die Verbindung offen ist.
-        Tool::Bash => vec![
+        Pipe::Bash => vec![
             "bash".into(),
             "-c".into(),
             format!(
@@ -230,11 +237,11 @@ mod tests {
     fn the_probe_tells_tool_and_reachability() {
         assert_eq!(parse_probe("tool=socat\nreach=ok\n"), Some(Probe { tool: Tool::Socat, reachable: Ok(()) }));
         let refused = "tool=bash\nbash: connect: Connection refused\nbash: line 1: /dev/tcp/10.0.0.9/1521: Connection refused\n";
-        assert_eq!(parse_probe(refused), Some(Probe { tool: Tool::Bash, reachable: Err("Verbindung abgelehnt".into()) }));
+        assert_eq!(parse_probe(refused), Some(Probe { tool: Tool::Pipe(Pipe::Bash), reachable: Err("Verbindung abgelehnt".into()) }));
         // Von `timeout` abgebrochen: keine Meldung, also keine Antwort.
         assert_eq!(parse_probe("tool=bash\n").unwrap().reachable, Err("keine Antwort".into()));
         // nc wird nicht probiert und gilt deshalb als brauchbar.
-        assert_eq!(parse_probe("tool=nc\n"), Some(Probe { tool: Tool::Nc, reachable: Ok(()) }));
+        assert_eq!(parse_probe("tool=nc\n"), Some(Probe { tool: Tool::Pipe(Pipe::Nc), reachable: Ok(()) }));
         assert_eq!(parse_probe("tool=none\n"), None);
         assert_eq!(parse_probe(""), None);
     }
@@ -257,8 +264,8 @@ mod tests {
         let listener = listener_script(34567, "10.20.30.40", 1521);
         assert!(listener.contains("TCP-LISTEN:34567,bind=127.0.0.1,reuseaddr,fork TCP:10.20.30.40:1521"));
         assert!(listener.contains(READY));
-        assert_eq!(stream_command(Tool::Nc, "db.partner.example", 5432), vec!["nc", "db.partner.example", "5432"]);
-        assert!(stream_command(Tool::Bash, "10.20.30.40", 1521)[2].starts_with("exec 3<>/dev/tcp/10.20.30.40/1521 "));
+        assert_eq!(stream_command(Pipe::Nc, "db.partner.example", 5432), vec!["nc", "db.partner.example", "5432"]);
+        assert!(stream_command(Pipe::Bash, "10.20.30.40", 1521)[2].starts_with("exec 3<>/dev/tcp/10.20.30.40/1521 "));
         assert!(probe_script("10.20.30.40", 1521).contains("TCP:10.20.30.40:1521,connect-timeout=5"));
         for _ in 0..200 {
             assert!((20000..60000).contains(&random_port()));
