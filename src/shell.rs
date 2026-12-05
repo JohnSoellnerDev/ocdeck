@@ -356,14 +356,22 @@ mod tests {
     #[cfg(windows)]
     const PROBE: Probe = Probe { program: "cmd.exe", args: &["/D"], input: b"echo ocdeck-%OS%\r", output: "ocdeck-Windows_NT" };
 
-    fn start_probe() -> (threaded_pty::Reader, threaded_pty::Writer, threaded_pty::Child) {
-        let args: Vec<String> = PROBE.args.iter().map(|a| a.to_string()).collect();
-        threaded_pty::open(PROBE.program, &args).expect("Terminal öffnet sich")
+    /// Ein Programm, das läuft, bis es beendet wird. Auf Unix beendet portable-pty nur mit SIGHUP,
+    /// und eine Shell an der Eingabe verpasst das, wenn es sie auf dem Weg dorthin trifft. Deshalb
+    /// läuft dort ein Programm, das Signale nicht selbst behandelt.
+    #[cfg(unix)]
+    const RUNNING: Probe = Probe { program: "sh", args: &["-c", "echo ocdeck-$((6*7)); exec sleep 60"], input: b"", output: "ocdeck-42" };
+    #[cfg(windows)]
+    const RUNNING: Probe = PROBE;
+
+    fn start(probe: &Probe) -> (threaded_pty::Reader, threaded_pty::Writer, threaded_pty::Child) {
+        let args: Vec<String> = probe.args.iter().map(|a| a.to_string()).collect();
+        threaded_pty::open(probe.program, &args).expect("Terminal öffnet sich")
     }
 
     #[tokio::test]
     async fn the_threaded_terminal_carries_input_output_and_its_end() {
-        let (mut reader, mut writer, mut child) = start_probe();
+        let (mut reader, mut writer, mut child) = start(&PROBE);
         writer.resize(30, 100);
         writer.write(PROBE.input).await.unwrap();
         read_until(&mut reader, &mut writer, PROBE.output).await;
@@ -377,9 +385,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_threaded_terminal_stops_a_running_program() {
-        let (mut reader, mut writer, mut child) = start_probe();
-        writer.write(PROBE.input).await.unwrap();
-        read_until(&mut reader, &mut writer, PROBE.output).await;
+        let (mut reader, mut writer, mut child) = start(&RUNNING);
+        writer.write(RUNNING.input).await.unwrap();
+        read_until(&mut reader, &mut writer, RUNNING.output).await;
         child.kill().await;
         tokio::time::timeout(Duration::from_secs(20), child.wait()).await.expect("das Programm endet nach kill");
     }
