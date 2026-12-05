@@ -1,23 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import CommandStrip from './lib/CommandStrip.svelte';
+  import CurrentDialog from './lib/CurrentDialog.svelte';
   import Explorer from './lib/Explorer.svelte';
   import Icon from './lib/Icon.svelte';
-  import Palette from './lib/Palette.svelte';
   import ProfileEditor from './lib/ProfileEditor.svelte';
   import SettingsMenu from './lib/SettingsMenu.svelte';
-  import Files from './lib/Files.svelte';
-  import ImportProfile from './lib/ImportProfile.svelte';
-  import LocalDialog from './lib/LocalDialog.svelte';
-  import Loggers from './lib/Loggers.svelte';
-  import Terminal from './lib/Terminal.svelte';
   import Workspace from './lib/Workspace.svelte';
   import { newDraft } from './lib/draft';
   import { feedback } from './lib/feedback.svelte';
   import {
     activeCount,
     checkLogin,
-    closeDialog,
     isProtected,
     login as signIn,
     profileRunning,
@@ -168,21 +162,7 @@
   </div>
 
   {#if ui.dialog}
-    {@const d = ui.dialog}
-    {@const close = () => closeDialog(d)}
-    {#if d.kind === 'palette'}
-      <Palette onclose={close} />
-    {:else if d.kind === 'import'}
-      <ImportProfile onclose={close} />
-    {:else if d.kind === 'shell'}
-      <Terminal session={d.session} onclose={close} />
-    {:else if d.kind === 'files'}
-      <Files session={d.session} onclose={close} />
-    {:else if d.kind === 'loggers'}
-      <Loggers target={d.target} onclose={close} />
-    {:else if d.kind === 'local'}
-      <LocalDialog target={d.target} onclose={close} />
-    {/if}
+    {#key ui.dialog}<CurrentDialog dialog={ui.dialog} />{/key}
   {/if}
 {/if}
 
