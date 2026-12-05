@@ -377,7 +377,7 @@ pub fn relay_problem(pods: &Value) -> Option<String> {
 /// Legt die ConfigMap mit dem Weiterleiter an oder bringt sie auf den Stand dieser Version.
 pub async fn put_configmap(oc: &Oc, context: &str, namespace: &str, workload: &Value, scratch: &Path) -> Result<(), OcError> {
     let file = scratch.join(format!("relay-{}.json", uuid::Uuid::new_v4().simple()));
-    crate::local::write_private(&file, configmap(workload).to_string().as_bytes())
+    crate::disk::write_private(&file, configmap(workload).to_string().as_bytes())
         .map_err(|e| OcError::other(format!("{} lässt sich nicht schreiben: {e}", file.display())))?;
     let ns = format!("--namespace={namespace}");
     let path = file.display().to_string();
