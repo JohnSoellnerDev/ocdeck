@@ -8,7 +8,7 @@
   import {
     addDraftForward,
     attempt,
-    describe,
+    errorText,
     rematchDraft,
     saveDraft,
     suggestLocalPort,
@@ -120,7 +120,7 @@
     try {
       await saveDraft();
     } catch (e) {
-      problem = describe(e).title;
+      problem = errorText(e);
     } finally {
       saving = false;
     }

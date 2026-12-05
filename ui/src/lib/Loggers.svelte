@@ -5,7 +5,7 @@
   import { onMount } from 'svelte';
   import { api, type WorkloadRef } from './api';
   import Icon from './Icon.svelte';
-  import { describe, isProtected, KIND_LABEL, notify, ui } from './state.svelte';
+  import { attempt, errorText, isProtected, KIND_LABEL, notify, ui } from './state.svelte';
   import type { LoggerInfo } from './types';
 
   let { target }: { target: WorkloadRef } = $props();
@@ -57,7 +57,7 @@
       }
       phase = r.state;
     } catch (e) {
-      problem = describe(e).title;
+      problem = errorText(e);
       phase = 'error';
     }
     // Nach der Freigabe starten die Pods neu, und der Actuator braucht einen Moment.
@@ -91,13 +91,11 @@
 
   async function set(name: string, level: string | null) {
     busy = true;
-    try {
+    await attempt(async () => {
       const r = await api.setLogger(target, name, level);
       if (r.failed.length > 0) notify(`${name}: in ${r.failed.length} von ${r.pods} Pods nicht gesetzt. ${r.failed[0].message}`, 'err');
       else notify(level ? `${name} auf ${level}` : `${name} zurückgesetzt`);
-    } catch (e) {
-      notify(describe(e).title, 'err');
-    }
+    });
     // Auch nach einem Fehler: Die Auswahl soll zeigen, was im Dienst wirklich gilt.
     await load();
     busy = false;
@@ -105,13 +103,10 @@
 
   async function expose() {
     busy = true;
-    try {
-      await api.exposeLoggers(target);
+    if (await attempt(() => api.exposeLoggers(target))) {
       notify(`${target.name} startet mit freigegebenem /loggers neu`);
       pollUntil = Date.now() + RESTART_WAIT;
       gaveUp = false;
-    } catch (e) {
-      notify(describe(e).title, 'err');
     }
     await load();
     busy = false;
@@ -119,12 +114,9 @@
 
   async function conceal() {
     busy = true;
-    try {
-      await api.concealLoggers(target);
+    if (await attempt(() => api.concealLoggers(target))) {
       notify(`${target.name} startet ohne Freigabe neu`);
       close();
-    } catch (e) {
-      notify(describe(e).title, 'err');
     }
     busy = false;
   }

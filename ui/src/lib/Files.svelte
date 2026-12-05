@@ -5,7 +5,7 @@
   import { untrack } from 'svelte';
   import { api, ApiError, files, inApp, type FileTarget } from './api';
   import Icon from './Icon.svelte';
-  import { attempt, describe, isProtected, notify, ui } from './state.svelte';
+  import { attempt, errorText, isProtected, notify, ui } from './state.svelte';
   import type { FileContent, FileEntry, Listing } from './types';
 
   // Die Ansicht deckt alles andere ab; solange sie offen ist, bleibt der Pod derselbe.
@@ -66,11 +66,6 @@
   }
   const validName = (name: string) => name !== '' && name !== '.' && name !== '..' && !name.includes('/');
 
-  function message(e: unknown): string {
-    const p = describe(e);
-    return p.detail ? `${p.title}. ${p.detail}` : p.title;
-  }
-
   function size(bytes: number | null): string {
     if (bytes === null) return '';
     if (bytes < 1024) return `${bytes} B`;
@@ -98,7 +93,7 @@
       if (mine !== generation) return;
       for (const l of r.listings) dirs[l.path] = l;
     } catch (e) {
-      if (mine === generation) notify(message(e), 'err');
+      if (mine === generation) notify(errorText(e), 'err');
     } finally {
       if (mine === generation) for (const p of wanted) delete loading[p];
     }
@@ -128,7 +123,7 @@
       for (const p of chain) open[p] = true;
       current = work.path;
     } catch (e) {
-      if (mine === generation) problem = message(e);
+      if (mine === generation) problem = errorText(e);
     } finally {
       if (mine === generation) starting = false;
     }
@@ -182,7 +177,7 @@
       file = content;
       draft = content.text ?? '';
     } catch (e) {
-      if (mine === fileGeneration) fileProblem = message(e);
+      if (mine === fileGeneration) fileProblem = errorText(e);
     } finally {
       if (mine === fileGeneration) fileLoading = false;
     }
@@ -237,7 +232,7 @@
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.kind === 'conflict') conflict = true;
-      else notify(message(e), 'err');
+      else notify(errorText(e), 'err');
       return false;
     } finally {
       saving = false;
@@ -317,7 +312,7 @@
         done += 1;
       } catch (e) {
         if (e instanceof ApiError && e.kind === 'conflict' && !replace) clashed.push(f);
-        else notify(`${f.name}: ${message(e)}`, 'err');
+        else notify(`${f.name}: ${errorText(e)}`, 'err');
       } finally {
         uploading -= 1;
       }

@@ -2,9 +2,9 @@
   // Details zu einem Pod: oben die wahrscheinliche Ursache, wenn er nicht läuft, darunter die Container mit
   // Zustand und dem Ende des vorherigen Laufs, zuletzt die Ereignisse.
   import { untrack } from 'svelte';
-  import { api } from './api';
+  import { api, ApiError } from './api';
   import Icon from './Icon.svelte';
-  import { age, attempt, describe, imageTag, isProtected, notify, showLogs, ui } from './state.svelte';
+  import { age, attempt, errorText, imageTag, isProtected, notify, showLogs, ui } from './state.svelte';
   import type { Diagnosis, EventInfo, PodDetail } from './types';
 
   let { context, namespace, name, reload }: { context: string; namespace: string; name: string; reload: () => void } = $props();
@@ -63,8 +63,7 @@
         }
       } catch (e) {
         if (!current) return;
-        const p = describe(e);
-        problem = p.kind === 'not_found' ? 'Diesen Pod gibt es nicht mehr.' : p.title;
+        problem = e instanceof ApiError && e.kind === 'not_found' ? 'Diesen Pod gibt es nicht mehr.' : errorText(e);
       }
     };
     void load();
