@@ -43,7 +43,7 @@
   let dragging = $state(false);
   let jump = $state('');
   let picker = $state<HTMLInputElement>();
-  // Zählen jeden Neubeginn (anderer Container) und jede andere Datei; eine Antwort, die danach noch
+  // Zählen jeden Neubeginn (anderer Container) und jede andere Auswahl; eine Antwort, die danach noch
   // kommt, gehört zum alten Stand und fällt weg.
   let generation = 0;
   let fileGeneration = 0;
@@ -84,28 +84,34 @@
     seconds === null ? '' : new Date(seconds * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
   const owner = (e: FileEntry) => [e.user, e.group].filter(Boolean).join(':');
 
-  /** Liest Ordner neu ein, alle in einem Aufruf. Liest einer schon, wartet es auf diesen Abruf. */
-  async function load(paths: string[]) {
-    const unique = [...new Set(paths)];
-    const wanted = unique.filter((p) => !loading[p]);
+  /** Liest Ordner ein, alle in einem Aufruf; wird einer schon gelesen, gilt dieser Abruf. */
+  const load = (paths: string[]) => read(paths.filter((p) => !loading[p]), paths);
+
+  /** Liest Ordner auf jeden Fall neu, etwa nach einer Änderung, die ein laufender Abruf nicht mehr sieht. */
+  const reload = (paths: string[]) => read(paths, paths);
+
+  /**
+   * Fragt `wanted` ab und wartet, bis alle `paths` gelesen sind. Für jeden Ordner gilt nur der letzte
+   * Abruf; nach einem Neubeginn (`loading = {}`) keiner der alten mehr.
+   */
+  async function read(wanted: string[], paths: string[]) {
     if (wanted.length > 0) {
-      const job = read(wanted);
+      const job: Promise<void> = files
+        .list(target, [...new Set(wanted)])
+        .then(
+          (r) => {
+            for (const l of r.listings) if (loading[l.path] === job) dirs[l.path] = l;
+          },
+          (e) => {
+            if (wanted.some((p) => loading[p] === job)) notify(errorText(e), 'err');
+          },
+        )
+        .finally(() => {
+          for (const p of wanted) if (loading[p] === job) delete loading[p];
+        });
       for (const p of wanted) loading[p] = job;
     }
-    await Promise.all(unique.map((p) => loading[p]));
-  }
-
-  async function read(paths: string[]) {
-    const mine = generation;
-    try {
-      const r = await files.list(target, paths);
-      if (mine !== generation) return;
-      for (const l of r.listings) dirs[l.path] = l;
-    } catch (e) {
-      if (mine === generation) notify(errorText(e), 'err');
-    } finally {
-      if (mine === generation) for (const p of paths) delete loading[p];
-    }
+    await Promise.all(paths.map((p) => loading[p]));
   }
 
   /** Beginnt im Arbeitsverzeichnis des Containers, mit dem Weg dorthin aufgeklappt. */
@@ -237,7 +243,7 @@
       }
       conflict = false;
       notify('Gespeichert');
-      void load([parent(path)]);
+      void reload([parent(path)]);
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.kind === 'conflict') conflict = true;
@@ -292,7 +298,7 @@
       current = parent(path);
       currentIsDir = true;
     }
-    await load([parent(path)]);
+    await reload([parent(path)]);
   }
 
   async function makeFolder(e: SubmitEvent) {
@@ -306,7 +312,7 @@
     if (await attempt(() => files.mkdir(target, join(dir, name)))) {
       newFolder = null;
       notify('Ordner angelegt');
-      await load([dir]);
+      await reload([dir]);
     }
   }
 
@@ -328,7 +334,7 @@
     }
     if (done > 0) notify(done === 1 ? 'Hochgeladen' : `${done} Dateien hochgeladen`);
     clashes = clashed.length > 0 ? { dir, files: clashed } : null;
-    await load([dir]);
+    await reload([dir]);
   }
 
   function replaceClashes() {
@@ -357,7 +363,7 @@
     const visible = Object.keys(dirs).filter((p) => open[p] || p === folder);
     // Zugeklappte Ordner werden beim nächsten Aufklappen frisch gelesen.
     for (const p of Object.keys(dirs)) if (!visible.includes(p)) delete dirs[p];
-    await load(visible);
+    await reload(visible);
     if (!currentIsDir && !dirty) await openFile(current);
     refreshing = false;
   }
@@ -493,7 +499,7 @@
             class="fmain"
             class:drop={dragging}
             aria-label="Ordner {current}"
-            {@attach dropzone({ enabled: !locked, over: (on) => (dragging = on), drop })}
+            {@attach !locked && dropzone({ over: (on) => (dragging = on), drop })}
           >
             <div class="fhead">
               {@render crumbs(current)}

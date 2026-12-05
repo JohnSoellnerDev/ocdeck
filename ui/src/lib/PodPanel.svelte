@@ -50,10 +50,10 @@
         if (key !== tailFor) {
           tailFor = key;
           tail = [];
-          if (want) void loadTail(want, key);
+          if (want) await loadTail(want, key);
         } else if (want && !want.previous) {
           // Der Container läuft noch und schreibt weiter.
-          void loadTail(want, key);
+          await loadTail(want, key);
         }
       } catch (e) {
         if (!current) return;

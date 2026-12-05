@@ -88,6 +88,8 @@
               <button class="btn sm pri" disabled={ui.loggingIn} onclick={() => void signIn()}>
                 {ui.loggingIn ? 'Warte auf den Browser …' : 'Anmelden'}
               </button>
+            {:else if ui.loginProblem.detail}
+              <span class="faint">{ui.loginProblem.detail}</span>
             {/if}
             <button class="lnk" disabled={ui.loginChecking} onclick={() => void checkLogin()}>
               <Icon name="refresh" size={13} />Erneut prüfen

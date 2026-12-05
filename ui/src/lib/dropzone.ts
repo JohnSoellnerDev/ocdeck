@@ -2,13 +2,11 @@ import type { Attachment } from 'svelte/attachments';
 
 /**
  * Macht ein Element zur Ablage für Dateien: `{@attach dropzone({ … })}`. `over` meldet, ob gerade etwas
- * darüber gezogen wird. Ohne `enabled` nimmt das Element nichts an.
+ * darüber gezogen wird.
  */
-export function dropzone(opts: { enabled?: boolean; over: (on: boolean) => void; drop: (data: DataTransfer) => void }): Attachment<HTMLElement> {
-  const enabled = opts.enabled ?? true;
+export function dropzone(opts: { over: (on: boolean) => void; drop: (data: DataTransfer) => void }): Attachment<HTMLElement> {
   return (node) => {
     const dragover = (e: DragEvent) => {
-      if (!enabled) return;
       e.preventDefault();
       opts.over(true);
     };
@@ -22,7 +20,7 @@ export function dropzone(opts: { enabled?: boolean; over: (on: boolean) => void;
     const drop = (e: DragEvent) => {
       e.preventDefault();
       opts.over(false);
-      if (enabled && e.dataTransfer) opts.drop(e.dataTransfer);
+      if (e.dataTransfer) opts.drop(e.dataTransfer);
     };
     node.addEventListener('dragover', dragover);
     node.addEventListener('dragleave', dragleave);
