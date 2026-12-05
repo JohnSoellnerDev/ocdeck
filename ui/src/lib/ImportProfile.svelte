@@ -49,7 +49,13 @@
       e.preventDefault();
       dragging = true;
     }}
-    ondragleave={() => (dragging = false)}
+    ondragleave={(e) => {
+      // Auch der Wechsel auf ein Element im Fenster meldet sich hier; weg ist die Datei erst
+      // außerhalb. Gemessen an der Position, denn wohin es geht, nennt nicht jeder Browser.
+      const box = e.currentTarget.getBoundingClientRect();
+      const inside = e.clientX > box.left && e.clientX < box.right && e.clientY > box.top && e.clientY < box.bottom;
+      if (!inside) dragging = false;
+    }}
     ondrop={(e) => {
       e.preventDefault();
       dragging = false;

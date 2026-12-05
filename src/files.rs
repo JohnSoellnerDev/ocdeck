@@ -8,8 +8,8 @@
 
 use std::{
     collections::HashMap,
-    process::{ExitStatus, Stdio},
-    sync::{Arc, Mutex},
+    process::ExitStatus,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -17,12 +17,12 @@ use axum::body::Bytes;
 use futures_util::{stream, Stream, StreamExt};
 use serde::Serialize;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::{Child, ChildStdout},
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, ChildStderr, ChildStdout},
     task::JoinHandle,
 };
 
-use crate::oc::{classify, tidy_stderr, Oc, OcError, OcErrorKind, RUN_TIMEOUT};
+use crate::oc::{classify, tidy_stderr, with_stdin, LogEntry, Oc, OcError, OcErrorKind, RUN_TIMEOUT};
 
 /// So viel liest die Ansicht höchstens; größere Dateien gibt es nur zum Herunterladen.
 pub const READ_LIMIT: u64 = 2 * 1024 * 1024;
@@ -423,15 +423,7 @@ where
 {
     let expect = expect.map(|e| e.to_string()).unwrap_or_else(|| "-".into());
     let full = target.args(true, WRITE, &[path, &expect, if new { "new" } else { "replace" }]);
-    let id = oc.log_start(&full);
-    let started = Instant::now();
-    let mut command = oc.command(&full);
-    command.stdin(Stdio::piped());
-    let mut child = command.spawn().map_err(|e| {
-        let message = format!("`{}` ließ sich nicht starten: {e}", oc.bin());
-        oc.log_finish(id, None, started.elapsed(), Some(message.clone()));
-        OcError { kind: OcErrorKind::NotInstalled, message }
-    })?;
+    let (mut child, mut entry) = oc.start(&full, with_stdin)?;
     let mut stdin = child.stdin.take().expect("Standardeingabe ist umgeleitet");
     // Der Inhalt fließt Stück für Stück durch, auch bei großen Dateien.
     let feed = tokio::spawn(async move {
@@ -451,26 +443,26 @@ where
         Ok(Ok(o)) => o,
         Ok(Err(e)) => {
             let message = format!("Fehler beim Warten auf oc: {e}");
-            oc.log_finish(id, None, started.elapsed(), Some(message.clone()));
+            entry.finish(None, Some(message.clone()));
             return Err(OcError::other(message));
         }
         Err(_) => {
             let message = format!("Nach {} Minuten abgebrochen", UPLOAD_TIMEOUT.as_secs() / 60);
-            oc.log_finish(id, None, started.elapsed(), Some(message.clone()));
+            entry.finish(None, Some(message.clone()));
             return Err(OcError { kind: OcErrorKind::Unreachable, message });
         }
     };
     if !output.status.success() {
         let error = explain(&String::from_utf8_lossy(&output.stderr), Some(output.status));
-        oc.log_finish(id, output.status.code(), started.elapsed(), Some(error.message.clone()));
+        entry.finish(output.status.code(), Some(error.message.clone()));
         return Err(error);
     }
     if let Ok(Err(e)) = feed.await {
         let message = format!("Die Übertragung brach ab, die Datei im Container ist unvollständig: {e}");
-        oc.log_finish(id, output.status.code(), started.elapsed(), Some(message.clone()));
+        entry.finish(output.status.code(), Some(message.clone()));
         return Err(OcError::other(message));
     }
-    oc.log_finish(id, output.status.code(), started.elapsed(), None);
+    entry.finish(output.status.code(), None);
     let (size, modified) = split_stat(&String::from_utf8_lossy(&output.stdout));
     Ok(Written { size, modified })
 }
@@ -537,7 +529,7 @@ pub async fn check_download(oc: &Oc, download: &Download) -> Result<(), OcError>
 }
 
 /// Liest höchstens `cap` Bytes und verwirft den Rest, damit der Prozess nie an einer vollen Pipe hängt.
-fn drain<R: AsyncRead + Unpin + Send + 'static>(mut reader: R, cap: usize) -> JoinHandle<String> {
+fn drain(mut reader: ChildStderr, cap: usize) -> JoinHandle<String> {
     tokio::spawn(async move {
         let mut kept = Vec::new();
         let mut buffer = [0u8; 4096];
@@ -555,9 +547,7 @@ fn drain<R: AsyncRead + Unpin + Send + 'static>(mut reader: R, cap: usize) -> Jo
 /// Hält einen laufenden Download und trägt ihn ins Befehlsprotokoll ein, sobald er endet,
 /// auch wenn der Browser vorher abbricht.
 struct Pump {
-    oc: Arc<Oc>,
-    id: u64,
-    started: Instant,
+    entry: LogEntry,
     child: Child,
     stdout: ChildStdout,
     stderr: Option<JoinHandle<String>>,
@@ -575,7 +565,7 @@ impl Pump {
         };
         let failed = status.is_none_or(|s| !s.success());
         let message = failed.then(|| explain(&stderr, status).message);
-        self.oc.log_finish(self.id, status.and_then(|s| s.code()), self.started.elapsed(), message);
+        self.entry.finish(status.and_then(|s| s.code()), message);
     }
 
     async fn next(mut self) -> Option<(Result<Bytes, std::io::Error>, Self)> {
@@ -605,9 +595,10 @@ impl Pump {
 
 impl Drop for Pump {
     fn drop(&mut self) {
-        // Der Browser hat abgebrochen; `kill_on_drop` beendet `oc exec`.
+        // Der Browser hat abgebrochen; `kill_on_drop` beendet `oc exec`. Steht das Ende schon im
+        // Protokoll (ein Fehler vor dem ersten Byte), ändert das nichts mehr.
         if !self.done {
-            self.oc.log_finish(self.id, None, self.started.elapsed(), Some("Download abgebrochen".into()));
+            self.entry.finish(None, Some("Download abgebrochen".into()));
         }
     }
 }
@@ -615,22 +606,15 @@ impl Drop for Pump {
 /// Startet den Download und liefert den Inhalt als Strom. Scheitert der Befehl, bevor das erste
 /// Byte kommt, gibt es stattdessen den Fehler.
 pub async fn download(
-    oc: Arc<Oc>,
+    oc: &Oc,
     download: &Download,
 ) -> Result<impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static, OcError> {
-    let full = download.args(false);
-    let id = oc.log_start(&full);
-    let started = Instant::now();
-    let mut child = oc.command(&full).spawn().map_err(|e| {
-        let message = format!("`{}` ließ sich nicht starten: {e}", oc.bin());
-        oc.log_finish(id, None, started.elapsed(), Some(message.clone()));
-        OcError { kind: OcErrorKind::NotInstalled, message }
-    })?;
+    let (mut child, entry) = oc.start(&download.args(false), |_| {})?;
     let mut stdout = child.stdout.take().expect("Ausgabe ist umgeleitet");
     let stderr = drain(child.stderr.take().expect("Fehlerausgabe ist umgeleitet"), 16 * 1024);
     let mut first = vec![0u8; 64 * 1024];
     let read = tokio::time::timeout(RUN_TIMEOUT, stdout.read(&mut first)).await;
-    let mut pump = Pump { oc, id, started, child, stdout, stderr: Some(stderr), first: None, done: false };
+    let mut pump = Pump { entry, child, stdout, stderr: Some(stderr), first: None, done: false };
     match read {
         Ok(Ok(0)) => {
             // Leere Datei oder ein Fehler vor dem ersten Byte.
@@ -638,8 +622,7 @@ pub async fn download(
             if status.is_none_or(|s| !s.success()) {
                 let stderr = pump.stderr.take().expect("noch nicht gelesen").await.unwrap_or_default();
                 let error = explain(&stderr, status);
-                pump.done = true;
-                pump.oc.log_finish(id, status.and_then(|s| s.code()), started.elapsed(), Some(error.message.clone()));
+                pump.entry.finish(status.and_then(|s| s.code()), Some(error.message.clone()));
                 return Err(error);
             }
             pump.finish().await;
@@ -649,15 +632,13 @@ pub async fn download(
             pump.first = Some(Bytes::from(first));
         }
         Ok(Err(e)) => {
-            pump.done = true;
             let message = format!("Fehler beim Lesen von oc: {e}");
-            pump.oc.log_finish(id, None, started.elapsed(), Some(message.clone()));
+            pump.entry.finish(None, Some(message.clone()));
             return Err(OcError::other(message));
         }
         Err(_) => {
-            pump.done = true;
             let message = format!("Keine Antwort nach {} Sekunden", RUN_TIMEOUT.as_secs());
-            pump.oc.log_finish(id, None, started.elapsed(), Some(message.clone()));
+            pump.entry.finish(None, Some(message.clone()));
             return Err(OcError { kind: OcErrorKind::Unreachable, message });
         }
     }

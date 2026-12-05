@@ -29,7 +29,7 @@ export type SharedProfile = {
 const FORMAT = 'ocdeck-profil';
 const VERSION = 1;
 /** Anfang der einzeiligen Form, die sich in einen Chat einfügen lässt. */
-export const LINE_PREFIX = 'ocdeck-profil:';
+const LINE_PREFIX = 'ocdeck-profil:';
 
 const NOT_SHARED =
   'Das ist kein geteiltes ocdeck-Profil. Erwartet wird eine Zeile, die mit „ocdeck-profil:“ beginnt, oder eine Profildatei.';
@@ -87,7 +87,7 @@ export function fileName(p: SharedProfile): string {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const text = (v: unknown, fallback?: string) => (typeof v === 'string' ? v : fallback);
+const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
 const port = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) ? v : undefined);
 
 /**
@@ -117,8 +117,8 @@ export function parseShared(input: string): SharedProfile {
     throw new Error('Dieses Profil stammt aus einer neueren ocdeck-Version. Bitte ocdeck aktualisieren.');
   }
   const name = text(data.name);
-  const server = text(data.server, '');
-  const cluster = text(data.cluster, '');
+  const server = text(data.server) ?? '';
+  const cluster = text(data.cluster) ?? '';
   const namespace = text(data.namespace);
   if (name === undefined || namespace === undefined || !Array.isArray(data.forwards) || (!server && !cluster)) {
     throw new Error('Dem geteilten Profil fehlen Angaben. Bitte noch einmal teilen lassen.');
@@ -134,14 +134,14 @@ export function parseShared(input: string): SharedProfile {
       target,
       remote_port: remote,
       local_port: local,
-      property: text(f.property, '') ?? '',
-      host: text(f.host, '') ?? '',
+      property: text(f.property) ?? '',
+      host: text(f.host) ?? '',
     };
   });
   return {
     name,
-    server: server ?? '',
-    cluster: cluster ?? '',
+    server,
+    cluster,
     namespace,
     forwards,
   };

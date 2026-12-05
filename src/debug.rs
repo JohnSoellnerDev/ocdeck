@@ -40,7 +40,7 @@ use tokio::{
 use crate::{
     cluster::{self, list, text},
     events::Event,
-    forward::{ForwardManager, Key, States},
+    forward::{Extra, ForwardManager, Key, States},
     oc::{Oc, OcError},
     profiles::valid_resource_name,
     settings::SettingsStore,
@@ -100,11 +100,6 @@ pub fn has_agent(container: &Value) -> bool {
     matches!(tool_options(container), ToolOptions::Value(v) if v.split_whitespace().any(is_ours))
 }
 
-/// Läuft in einem Pod ein Container mit dem Agenten?
-pub fn pod_has_agent(pod: &Value) -> bool {
-    list(pod, "/spec/containers").any(has_agent)
-}
-
 /// Kommt der Pod als Ziel des Forwards in Frage? Er muss den Agenten haben und sein Container mit
 /// dem Agenten laufen; bereit muss er nicht sein: Mit `suspend=y` wird er das erst, wenn der
 /// Debugger verbunden ist.
@@ -112,7 +107,6 @@ pub fn is_target(pod: &Value) -> bool {
     let with_agent: Vec<String> = list(pod, "/spec/containers").filter(|c| has_agent(c)).filter_map(|c| text(c, "/name")).collect();
     pod.pointer("/metadata/deletionTimestamp").is_none()
         && text(pod, "/status/phase").as_deref() == Some("Running")
-        && !with_agent.is_empty()
         && list(pod, "/status/containerStatuses").any(|c| {
             text(c, "/name").is_some_and(|n| with_agent.contains(&n)) && c.pointer("/state/running").is_some()
         })
@@ -151,11 +145,11 @@ pub fn without_agent(current: &ToolOptions) -> Option<Option<String>> {
 pub struct Before {
     /// Der Container mit dem Agenten.
     pub container: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub replicas: Option<u64>,
-    #[serde(default, rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
     pub liveness: Option<Value>,
-    #[serde(default, rename = "startupProbe", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "startupProbe", skip_serializing_if = "Option::is_none")]
     pub startup: Option<Value>,
 }
 
@@ -192,37 +186,39 @@ pub fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -
 }
 
 /// Der Patch zum Beenden: Agent heraus, Probes und Anzahl der Pods wie vorher, Annotation weg.
-/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. `None`: nichts zu tun.
+/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. Heißt der vermerkte
+/// Container inzwischen anders, gilt der mit dem Agenten; gibt es auch den nicht mehr, kommen
+/// trotzdem Anzahl und Annotation zurück. `None`: nichts zu tun.
 pub fn stop_patch(workload: &Value) -> Option<Value> {
     let old = before(workload);
     let containers: Vec<&Value> = list(workload, "/spec/template/spec/containers").collect();
-    let container = match &old {
-        Some(b) => containers.iter().find(|c| text(c, "/name").as_deref() == Some(b.container.as_str())).copied(),
-        None => containers.iter().find(|c| has_agent(c)).copied(),
-    }?;
-    let mut c = json!({"name": text(container, "/name").unwrap_or_default()});
-    match without_agent(&tool_options(container)) {
-        Some(Some(rest)) => c["env"] = json!([{"name": VAR, "value": rest}]),
-        Some(None) => c["env"] = json!([{"name": VAR, "$patch": "delete"}]),
-        None => {}
+    let named = old.as_ref().and_then(|b| containers.iter().find(|c| text(c, "/name").as_deref() == Some(b.container.as_str())));
+    let container = named.or_else(|| containers.iter().find(|c| has_agent(c)));
+    if old.is_none() && container.is_none() {
+        return None;
     }
     let mut patch = json!({});
     if let Some(b) = &old {
-        if let Some(probe) = &b.liveness {
-            c["livenessProbe"] = probe.clone();
-        }
-        if let Some(probe) = &b.startup {
-            c["startupProbe"] = probe.clone();
-        }
         if let Some(r) = b.replicas {
             patch["spec"] = json!({"replicas": r});
         }
         patch["metadata"] = json!({"annotations": {MARK: null}});
     }
-    if c.as_object().is_some_and(|o| o.len() == 1) && old.is_none() {
-        return None;
+    if let Some(container) = container {
+        let mut c = json!({"name": text(container, "/name").unwrap_or_default()});
+        match without_agent(&tool_options(container)) {
+            Some(Some(rest)) => c["env"] = json!([{"name": VAR, "value": rest}]),
+            Some(None) => c["env"] = json!([{"name": VAR, "$patch": "delete"}]),
+            None => {}
+        }
+        if let Some(probe) = old.as_ref().and_then(|b| b.liveness.as_ref()) {
+            c["livenessProbe"] = probe.clone();
+        }
+        if let Some(probe) = old.as_ref().and_then(|b| b.startup.as_ref()) {
+            c["startupProbe"] = probe.clone();
+        }
+        patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
     }
-    patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
     Some(patch)
 }
 
@@ -340,10 +336,12 @@ impl Sessions {
     ) -> Result<Session, String> {
         let id = cluster::workload_key(context, namespace, target);
         let key: Key = (FORWARD_PROFILE.into(), id.clone());
+        // Der Forward zeigt auf den jüngsten Pod mit Agent, auch wenn der noch nicht bereit ist.
+        let to_agent = |local_port: u16| Extra { context, namespace, target, remote_port: REMOTE_PORT, local_port, choose: Some(is_target), drain: false };
         let mut open = self.open.lock().unwrap();
         if let Some(entry) = open.get_mut(&id) {
             // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
-            forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, entry.session.tunnel, Some(is_target));
+            forwards.start_extra(key.clone(), to_agent(entry.session.tunnel));
             if entry.bridge.is_finished() {
                 entry.bridge = self.spawn_bridge(key, &entry.session, forwards.states());
             }
@@ -369,7 +367,7 @@ impl Sessions {
             ide: Ide::Waiting,
             tunnel,
         };
-        forwards.start_extra(key.clone(), context, namespace, target, REMOTE_PORT, tunnel, Some(is_target));
+        forwards.start_extra(key.clone(), to_agent(tunnel));
         let bridge = self.spawn_bridge(key, &session, forwards.states());
         open.insert(id, Entry { session: session.clone(), bridge });
         Ok(session)
@@ -586,6 +584,19 @@ mod tests {
         assert!(p.get("metadata").is_none() && p["spec"].get("replicas").is_none());
         // Nichts von ocdeck da: nichts zu tun.
         assert_eq!(stop_patch(&workload(1, json!({"name": "app"}), json!({}))), None);
+
+        // Der vermerkte Container heißt inzwischen anders: Es gilt der mit dem Agenten.
+        let marks = start["metadata"]["annotations"].clone();
+        let renamed = workload(1, json!({"name": "api", "env": [{"name": VAR, "value": AGENT}]}), marks.clone());
+        let p = stop_patch(&renamed).unwrap();
+        assert_eq!(
+            p["spec"]["template"]["spec"]["containers"][0],
+            json!({"name": "api", "env": [{"name": VAR, "$patch": "delete"}], "livenessProbe": liveness})
+        );
+        assert_eq!(p["spec"]["replicas"], 2);
+        // Auch der ist weg: Anzahl und Annotation kommen trotzdem zurück.
+        let gone = workload(1, json!({"name": "api"}), marks);
+        assert_eq!(stop_patch(&gone).unwrap(), json!({"metadata": {"annotations": {MARK: null}}, "spec": {"replicas": 2}}));
     }
 
     #[test]
@@ -705,8 +716,8 @@ mod tests {
             {"name": "proxy"},
             {"name": "app", "env": [{"name": "JAVA_TOOL_OPTIONS", "value": value}]}
         ]}});
-        assert!(pod_has_agent(&pod(AGENT)));
-        assert!(!pod_has_agent(&pod("-Xmx1g")));
+        assert!(list(&pod(AGENT), "/spec/containers").any(has_agent));
+        assert!(!list(&pod("-Xmx1g"), "/spec/containers").any(has_agent));
 
         // Ziel ist ein Pod mit laufendem Container samt Agent, auch wenn er nicht bereit ist.
         let mut waiting = pod(AGENT);

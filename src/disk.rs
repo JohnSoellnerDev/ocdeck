@@ -1,0 +1,67 @@
+//! Dateien schreiben, ohne dass je eine halbe liegen bleibt.
+
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use serde::Serialize;
+
+/// Schreibt erst in eine Nachbardatei und benennt dann um. `private`: Nur der eigene Nutzer darf
+/// die Datei lesen. Den Ordner muss es schon geben.
+pub fn replace(path: &Path, content: &[u8], private: bool) -> io::Result<()> {
+    // Der ganze Name bleibt stehen, mit einer Endung, die sonst niemand benutzt: `a.yml` und
+    // `a.properties` im selben Ordner bekommen so verschiedene Nachbarn, und keiner heißt wie eine
+    // Datei, die schon dort liegt (etwa `a.tmp` aus dem Pod).
+    let mut tmp = OsString::from(path);
+    tmp.push(".ocdeck-tmp");
+    let tmp = PathBuf::from(tmp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    options.open(&tmp)?.write_all(content)?;
+    fs::rename(&tmp, path)
+}
+
+/// Legt den Ordner der Datei an, falls er fehlt.
+fn make_dir(path: &Path) -> io::Result<()> {
+    path.parent().map_or(Ok(()), fs::create_dir_all)
+}
+
+/// Schreibt eine Datei, die nur der eigene Nutzer lesen darf.
+pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+    make_dir(path)?;
+    replace(path, content, true)
+}
+
+/// Schreibt `value` als JSON, lesbar eingerückt.
+pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    make_dir(path)?;
+    replace(path, (text + "\n").as_bytes(), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_with_the_same_stem_do_not_get_in_each_others_way() {
+        let dir = std::env::temp_dir().join(format!("ocdeck-disk-{}", uuid::Uuid::new_v4().simple()));
+        write_private(&dir.join("application.tmp"), b"tmp").unwrap();
+        write_private(&dir.join("application.yml"), b"yml").unwrap();
+        write_private(&dir.join("application.properties"), b"properties").unwrap();
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!((read("application.tmp"), read("application.yml"), read("application.properties")), ("tmp".into(), "yml".into(), "properties".into()));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

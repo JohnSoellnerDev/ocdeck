@@ -24,7 +24,9 @@ use tokio::{net::TcpStream, task::JoinHandle};
 
 use crate::{
     cluster::{self, text},
+    debug, disk,
     events::Event,
+    forward::Extra,
     hosts::{self, Target},
     intellij,
     local::{self, HostRoute, Link},
@@ -109,7 +111,6 @@ pub struct Run {
     /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel.
     pub hosts: Vec<HostRoute>,
     pub redirect: Option<Redirect>,
-    pub prepared_ms: u64,
 }
 
 struct Entry {
@@ -228,11 +229,9 @@ pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target
         }
     }
 
-    let config_dir = PathBuf::from(&app.config_dir);
-    let files_dir = local::dir_of(&config_dir, id).join("files");
+    let files_dir = local::dir_of(&app.config_dir, id).join("files");
     let files_text = local::slash_path(&files_dir);
-    let settings = app.settings.get();
-    let mut known = settings.local_ports.clone();
+    let mut known = app.settings.get().local_ports;
     let mut taken: Vec<u16> = known.values().copied().collect();
     taken.extend(ports.values().copied());
     taken.extend(app.store.list().iter().flat_map(|p| p.forwards.iter().map(|f| f.local_port)));
@@ -283,20 +282,16 @@ pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target
             }
         }
         for key in want_pods {
-            let found = match services.get(&key) {
-                Some(svc) => {
-                    let selector = cluster::parse_service_selector(&svc.to_string());
-                    match selector.is_empty() {
-                        true => Vec::new(),
-                        false => cluster::selected_pods(oc, context, &key.0, &selector)
-                            .await
-                            .ok()
-                            .and_then(|json| serde_json::from_str::<Value>(&json).ok())
-                            .map(|v| cluster::items(&v).cloned().collect())
-                            .unwrap_or_default(),
-                    }
-                }
-                None => Vec::new(),
+            let selector = services.get(&key).map(cluster::service_selector).unwrap_or_default();
+            let found = if selector.is_empty() {
+                Vec::new()
+            } else {
+                cluster::selected_pods(oc, context, &key.0, &selector)
+                    .await
+                    .ok()
+                    .and_then(|json| serde_json::from_str::<Value>(&json).ok())
+                    .map(|v| cluster::items(&v).cloned().collect())
+                    .unwrap_or_default()
             };
             pods.insert(key, found);
         }
@@ -304,7 +299,7 @@ pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target
     if !added.is_empty() {
         let _ = app.settings.update(|s| s.local_ports.extend(added));
     }
-    Ok(Computed { plan, workload, env_file: env_path(&config_dir, id), files_dir })
+    Ok(Computed { plan, workload, env_file: env_path(&app.config_dir, id), files_dir })
 }
 
 /// Schreibt Env-Datei und Dateien aus dem Pod.
@@ -313,11 +308,11 @@ pub fn write(computed: &Computed, context: &str, namespace: &str, target: &str) 
         "ocdeck: {target} in {namespace} ({context})\nVon ocdeck geschrieben und bei jedem Start neu erzeugt. Änderungen gehen verloren.\nNur für dich lesbar: Sie enthält Werte aus Secrets."
     );
     let err = |e: std::io::Error| format!("Die Dateien für den lokalen Start lassen sich nicht schreiben: {e}");
-    local::write_private(&computed.env_file, local::env_file(&header, &computed.plan.vars).as_bytes()).map_err(err)?;
+    disk::write_private(&computed.env_file, local::env_file(&header, &computed.plan.vars).as_bytes()).map_err(err)?;
     if !computed.plan.hosts.is_empty() {
         let (jar, list) = local::agent_paths(&local::slash_path(&computed.files_dir));
-        local::write_private(Path::new(&jar), &hosts::agent_jar()).map_err(err)?;
-        local::write_private(Path::new(&list), hosts::hosts_file(&computed.plan.hosts, hosts::distinct_loopback()).as_bytes()).map_err(err)?;
+        disk::write_private(Path::new(&jar), &hosts::agent_jar()).map_err(err)?;
+        disk::write_private(Path::new(&list), hosts::hosts_file(&computed.plan.hosts, hosts::distinct_loopback()).as_bytes()).map_err(err)?;
     }
     local::write_files(&computed.files_dir, &computed.plan.files).map_err(err)
 }
@@ -328,9 +323,8 @@ fn sync_routers(app: &App) -> Vec<String> {
     let distinct = hosts::distinct_loopback();
     let mut wanted: HashMap<SocketAddrV4, Vec<Target>> = HashMap::new();
     for run in app.local.list() {
-        for r in &run.hosts {
-            let addr = SocketAddrV4::new(hosts::ip_for(r.link.local_port, distinct), r.port);
-            wanted.entry(addr).or_default().push(Target { pod: r.link.pod.is_some(), host: r.host.clone(), forward_port: r.link.local_port });
+        for (addr, target) in hosts::listeners(&run.hosts, distinct) {
+            wanted.entry(addr).or_default().push(target);
         }
     }
     app.local.routers.sync(wanted)
@@ -341,7 +335,7 @@ pub fn prepare_command(app: &App, id: &str) -> Result<String, String> {
     let exe = cli_path().ok_or("Für IntelliJ braucht es den Befehl ocdeck (cargo install …); er ist nicht zu finden.")?;
     let mut parts = vec![intellij::shell_word(&exe.display().to_string())];
     parts.push("--config-dir".into());
-    parts.push(intellij::shell_word(&app.config_dir));
+    parts.push(intellij::shell_word(&app.config_dir.display().to_string()));
     if let Some(oc) = resolve_program(app.oc.bin()) {
         parts.push("--oc".into());
         parts.push(intellij::shell_word(&oc.display().to_string()));
@@ -395,7 +389,9 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, String> {
         .collect();
     for l in &links {
         let key = (FORWARD_PROFILE.to_string(), l.forward_id.clone());
-        app.forwards.start_extra(key, context, &l.link.namespace, &l.link.target(), l.link.port, l.link.local_port, None);
+        let link = &l.link;
+        let extra = Extra { context, namespace: &link.namespace, target: &link.target(), remote_port: link.port, local_port: link.local_port, choose: None, drain: false };
+        app.forwards.start_extra(key, extra);
     }
     let run = {
         let mut open = app.local.open.lock().unwrap();
@@ -409,14 +405,12 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, String> {
                 links: Vec::new(),
                 hosts: Vec::new(),
                 redirect: None,
-                prepared_ms: 0,
             },
             pool: None,
             watch: None,
         });
         entry.run.links = links;
         entry.run.hosts = computed.plan.hosts.clone();
-        entry.run.prepared_ms = now_ms();
         entry.run.clone()
     };
     let problems = sync_routers(app);
@@ -449,17 +443,18 @@ async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: 
     let tunnel = free_port()?;
     if let Some(patch) = patch {
         if !old.ports.is_empty() {
-            let scratch = PathBuf::from(&app.config_dir).join("local");
+            let scratch = app.config_dir.join("local");
             takeover::put_configmap(&app.oc, context, namespace, workload, &scratch).await.map_err(|e| e.message)?;
         }
-        takeover::apply(&app.oc, context, namespace, target, &patch).await.map_err(|e| e.message)?;
+        debug::apply(&app.oc, context, namespace, target, &patch).await.map_err(|e| e.message)?;
     }
     let ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, setup.ports.get(p).copied().unwrap_or(*p))).collect();
     let forward_id = format!("{}|tunnel", cluster::workload_key(context, namespace, target));
     let mut pool = None;
     if !old.ports.is_empty() {
         let key = (FORWARD_PROFILE.to_string(), forward_id.clone());
-        app.forwards.start_draining(key, context, namespace, target, old.tunnel, tunnel, takeover::is_relay_pod);
+        let extra = Extra { context, namespace, target, remote_port: old.tunnel, local_port: tunnel, choose: Some(takeover::is_relay_pod), drain: true };
+        app.forwards.start_extra(key, extra);
         let state = Arc::new(Pool::default());
         let task = takeover::spawn_pool(tunnel, ports.iter().copied().collect(), state.clone());
         pool = Some((state, task));
@@ -542,21 +537,21 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
             // Nur Phase und Zähler melden; der Zeitpunkt allein ändert sich bei jedem Blick.
             let changed = r.phase != before.phase || r.served != before.served || r.app_seen_ms.is_some() != before.app_seen_ms.is_some();
             let reference = r.app_seen_ms.unwrap_or(0).max(r.watched_from_ms);
-            let state = (changed, reference, r.phase == Phase::Starting);
+            let starting = r.phase == Phase::Starting;
             let redirect = r.clone();
-            (state.0, state.1, state.2, entry.run.clone(), redirect)
+            (changed, reference, starting, entry.run.clone(), redirect)
         };
         if changed {
             let _ = app.events.send(Event::Local);
         }
         let (context, namespace, target) = (run.context.as_str(), run.namespace.as_str(), run.target.as_str());
-        let name = target.rsplit('/').next().unwrap_or(target).to_string();
+        let name = target.rsplit('/').next().unwrap_or(target);
 
         // Auf dem Weg zurück: Tunnel zu, sobald kein Pod mit Weiterleiter mehr läuft.
         if let Some(since) = redirect.returning_ms {
             let relays_left = match cluster::workload_json(&app.oc, context, namespace, target).await {
                 Ok(workload) => {
-                    let selector = cluster::parse_workload_selector(&workload.to_string());
+                    let selector = cluster::workload_selector(&workload);
                     match cluster::selected_pods(&app.oc, context, namespace, &selector).await {
                         Ok(pods) => serde_json::from_str::<Value>(&pods).is_ok_and(|p| takeover::has_relay_pods(&p)),
                         Err(_) => true,
@@ -579,7 +574,7 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
             reason = Some(format!("{name} läuft wieder im Cluster: Deine lokale App hat {why} lang nicht geantwortet."));
         } else if starting && round % 2 == 0 {
             if let Ok(workload) = cluster::workload_json(&app.oc, context, namespace, target).await {
-                let selector = cluster::parse_workload_selector(&workload.to_string());
+                let selector = cluster::workload_selector(&workload);
                 if let Ok(pods) = cluster::selected_pods(&app.oc, context, namespace, &selector).await {
                     if let Some(problem) = serde_json::from_str::<Value>(&pods).ok().and_then(|p| takeover::relay_problem(&p)) {
                         reason = Some(format!("{name} läuft wieder im Cluster. {problem}"));
@@ -629,6 +624,16 @@ fn alert(app: &App, text: String) {
     }
 }
 
+/// Holt den Workload aus der eigenen Umleitung zurück in den Cluster.
+async fn restore_workload(app: &App, run: &Run, r: &Redirect) -> Result<(), String> {
+    match takeover::restore(&app.oc, &run.context, &run.namespace, &run.target, Some((&r.user, r.since_ms))).await {
+        Ok(_) => Ok(()),
+        // Den Workload gibt es nicht mehr: nichts zurückzuholen.
+        Err(e) if e.kind == OcErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.message),
+    }
+}
+
 /// Beendet die Umleitung in diesem ocdeck; mit `restore` holt es den Workload vorher zurück. Das
 /// geschieht, solange der Tunnel noch steht: Bis die Pods der App bereit sind, kommt weiter alles an.
 /// Scheitert das Zurückholen, bleibt die Umleitung bestehen.
@@ -636,11 +641,7 @@ async fn finish(app: &Arc<App>, id: &str, restore: bool, notice: String) -> Resu
     let Some(run) = app.local.get(id) else { return Ok(()) };
     let Some(r) = run.redirect.clone() else { return Ok(()) };
     if restore {
-        match takeover::restore(&app.oc, &run.context, &run.namespace, &run.target, Some((&r.user, r.since_ms))).await {
-            Ok(_) => {}
-            Err(e) if e.kind == OcErrorKind::NotFound => {}
-            Err(e) => return Err(e.message),
-        }
+        restore_workload(app, &run, &r).await?;
     }
     detach(app, id, true).await;
     alert(app, notice);
@@ -681,12 +682,7 @@ pub async fn back(app: &Arc<App>, id: &str) -> Result<(), String> {
     if r.returning_ms.is_some() {
         return Ok(());
     }
-    match takeover::restore(&app.oc, &run.context, &run.namespace, &run.target, Some((&r.user, r.since_ms))).await {
-        Ok(_) => {}
-        // Den Workload gibt es nicht mehr: nichts zurückzuholen.
-        Err(e) if e.kind == OcErrorKind::NotFound => {}
-        Err(e) => return Err(e.message),
-    }
+    restore_workload(app, &run, &r).await?;
     let watched = {
         let mut open = app.local.open.lock().unwrap();
         open.get_mut(id).is_some_and(|entry| {
@@ -716,6 +712,7 @@ pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), String> {
     }
     let removed = app.local.open.lock().unwrap().remove(id);
     drop(removed);
+    let _ = sync_routers(app);
     stop_unused_links(app).await;
     let _ = app.events.send(Event::Local);
     Ok(())
@@ -723,7 +720,6 @@ pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), String> {
 
 /// Schließt Forwards zu Diensten, die kein lokaler Start mehr braucht.
 async fn stop_unused_links(app: &Arc<App>) {
-    let _ = sync_routers(app);
     let needed: Vec<String> = app.local.list().iter().flat_map(|r| r.links.iter().map(|l| l.forward_id.clone())).collect();
     let tunnels: Vec<String> = app.local.list().iter().filter_map(|r| r.redirect.as_ref().map(|x| x.forward_id.clone())).collect();
     for (profile, forward) in app.forwards.switched_on() {
