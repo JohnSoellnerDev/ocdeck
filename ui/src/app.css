@@ -970,6 +970,10 @@ td:last-child {
   border-color: transparent;
   color: #fff;
 }
+.btn.danger:hover:not(:disabled) {
+  background: var(--err);
+  filter: brightness(1.1);
+}
 .icon.active {
   color: var(--accent);
 }
