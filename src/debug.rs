@@ -100,11 +100,6 @@ pub fn has_agent(container: &Value) -> bool {
     matches!(tool_options(container), ToolOptions::Value(v) if v.split_whitespace().any(is_ours))
 }
 
-/// Läuft in einem Pod ein Container mit dem Agenten?
-pub fn pod_has_agent(pod: &Value) -> bool {
-    list(pod, "/spec/containers").any(has_agent)
-}
-
 /// Kommt der Pod als Ziel des Forwards in Frage? Er muss den Agenten haben und sein Container mit
 /// dem Agenten laufen; bereit muss er nicht sein: Mit `suspend=y` wird er das erst, wenn der
 /// Debugger verbunden ist.
@@ -112,7 +107,6 @@ pub fn is_target(pod: &Value) -> bool {
     let with_agent: Vec<String> = list(pod, "/spec/containers").filter(|c| has_agent(c)).filter_map(|c| text(c, "/name")).collect();
     pod.pointer("/metadata/deletionTimestamp").is_none()
         && text(pod, "/status/phase").as_deref() == Some("Running")
-        && !with_agent.is_empty()
         && list(pod, "/status/containerStatuses").any(|c| {
             text(c, "/name").is_some_and(|n| with_agent.contains(&n)) && c.pointer("/state/running").is_some()
         })
@@ -151,11 +145,11 @@ pub fn without_agent(current: &ToolOptions) -> Option<Option<String>> {
 pub struct Before {
     /// Der Container mit dem Agenten.
     pub container: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub replicas: Option<u64>,
-    #[serde(default, rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
     pub liveness: Option<Value>,
-    #[serde(default, rename = "startupProbe", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "startupProbe", skip_serializing_if = "Option::is_none")]
     pub startup: Option<Value>,
 }
 
@@ -218,9 +212,6 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
             patch["spec"] = json!({"replicas": r});
         }
         patch["metadata"] = json!({"annotations": {MARK: null}});
-    }
-    if c.as_object().is_some_and(|o| o.len() == 1) && old.is_none() {
-        return None;
     }
     patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
     Some(patch)
@@ -705,8 +696,8 @@ mod tests {
             {"name": "proxy"},
             {"name": "app", "env": [{"name": "JAVA_TOOL_OPTIONS", "value": value}]}
         ]}});
-        assert!(pod_has_agent(&pod(AGENT)));
-        assert!(!pod_has_agent(&pod("-Xmx1g")));
+        assert!(list(&pod(AGENT), "/spec/containers").any(has_agent));
+        assert!(!list(&pod("-Xmx1g"), "/spec/containers").any(has_agent));
 
         // Ziel ist ein Pod mit laufendem Container samt Agent, auch wenn er nicht bereit ist.
         let mut waiting = pod(AGENT);

@@ -44,7 +44,6 @@ pub struct Profile {
 
 #[derive(Debug, Deserialize)]
 pub struct ForwardInput {
-    #[serde(default)]
     pub id: Option<String>,
     pub target: String,
     pub remote_port: u16,

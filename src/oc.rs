@@ -57,7 +57,7 @@ pub enum OcErrorKind {
     Other,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct OcError {
     pub kind: OcErrorKind,
     pub message: String,
@@ -66,12 +66,6 @@ pub struct OcError {
 impl OcError {
     pub fn other(message: impl Into<String>) -> Self {
         Self { kind: OcErrorKind::Other, message: message.into() }
-    }
-}
-
-impl std::fmt::Display for OcError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
     }
 }
 

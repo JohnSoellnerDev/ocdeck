@@ -16,30 +16,23 @@ pub struct Favorite {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// Cluster, in denen ocdeck nichts verändern darf (kein Löschen, Skalieren, Neustarten, keine Shell).
-    #[serde(default)]
     pub protected_contexts: Vec<String>,
     /// Gemerkte Namespaces; in ihnen wird auch auf abstürzende Pods geachtet.
-    #[serde(default)]
     pub favorites: Vec<Favorite>,
-    #[serde(default = "yes")]
     pub notifications: bool,
     /// Beim Start die Forwards wieder einschalten, die zuletzt liefen.
-    #[serde(default = "yes")]
     pub restore: bool,
     /// Eingeschaltete Forwards als (Profil, Forward).
-    #[serde(default)]
     pub running: Vec<(String, String)>,
     /// Port der IDE je Workload (Kontext|Namespace|Ziel), damit eine Debug-Konfiguration in der
     /// IDE immer zum selben Dienst gehört.
-    #[serde(default)]
     pub debug_ports: BTreeMap<String, u16>,
     /// Lokale Starts nach Kennung (z. B. `orders-api`), wie `ocdeck local` sie aufruft.
-    #[serde(default)]
     pub local: BTreeMap<String, LocalSetup>,
     /// Lokaler Port je Dienst (Kontext|Namespace|Service:Port), damit Adressen gleich bleiben.
-    #[serde(default)]
     pub local_ports: BTreeMap<String, u16>,
 }
 
@@ -63,10 +56,6 @@ pub struct LocalSetup {
     /// Ports der App im Pod, die auf dem Rechner anders liegen.
     #[serde(default)]
     pub ports: BTreeMap<u16, u16>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl Default for Settings {
@@ -109,7 +98,7 @@ impl SettingsStore {
     }
 
     /// Ändert die Einstellungen und schreibt sie sofort auf die Platte.
-    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         let mut data = self.data.lock().unwrap();
         let mut next = data.clone();
         change(&mut next);
@@ -124,7 +113,7 @@ impl SettingsStore {
             fs::rename(&tmp, &self.path).map_err(err)?;
             *data = next;
         }
-        Ok(data.clone())
+        Ok(())
     }
 }
 

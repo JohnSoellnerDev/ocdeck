@@ -64,7 +64,7 @@ pub struct Endpoint {
 }
 
 /// Was die Liste der Logger liefert.
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Loggers {
     pub levels: Vec<String>,
     pub loggers: Vec<Logger>,
