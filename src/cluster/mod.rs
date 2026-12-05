@@ -92,7 +92,7 @@ fn parse_namespaces(v: &Value) -> Vec<NamespaceInfo> {
 }
 
 fn parse_workloads(v: &Value, kind: &'static str) -> Vec<WorkloadInfo> {
-    let mut out: Vec<WorkloadInfo> = items(v)
+    items(v)
         .filter_map(|w| {
             Some(WorkloadInfo {
                 kind,
@@ -106,9 +106,7 @@ fn parse_workloads(v: &Value, kind: &'static str) -> Vec<WorkloadInfo> {
                 problem: diagnose::workload(w),
             })
         })
-        .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
+        .collect()
 }
 
 pub async fn contexts(oc: &Oc) -> Result<Vec<ContextInfo>, Error> {

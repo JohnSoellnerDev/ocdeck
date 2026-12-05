@@ -336,24 +336,26 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
     }
     // Ein Service gibt seinen Port an einen Port der Pods weiter. Geht es über den Pod nach außen,
     // dient er nur dazu, einen seiner Pods zu finden.
-    let service_port = match kind {
-        "svc" | "service" if spec.host.is_none() => match kube::target_port(&target, spec.remote_port) {
-            Some(port) => Some(port),
-            None => return Ok(Plan::AsGiven),
-        },
-        _ => None,
+    let service_port = if matches!(kind, "svc" | "service") && spec.host.is_none() {
+        let Some(port) = kube::target_port(&target, spec.remote_port) else { return Ok(Plan::AsGiven) };
+        Some(port)
+    } else {
+        None
     };
     let pods = kube::pods_of(oc, &spec.context, &spec.namespace, &target).await?;
-    let Some(pod) = kube::newest_first(pods, spec.choose).into_iter().next() else {
+    let Some(pod) = kube::candidates(pods, spec.choose).into_iter().next() else {
         return Err(Error::new(ErrorKind::NoPod, format!("Hinter {} ist gerade kein Pod bereit", spec.target)));
     };
-    let port = match service_port.map(|p| p.resolve(kube::pod_ports(&pod))) {
+    let Some(name) = kube::text(&pod, "/metadata/name") else { return Ok(Plan::AsGiven) };
+    let port = match service_port {
         None => spec.remote_port,
-        Some(Some(port)) => port,
-        // Den benannten Port kann nur `oc` selbst auflösen.
-        Some(None) => return Ok(Plan::AsGiven),
+        Some(target) => match target.resolve(kube::pod_ports(&pod)) {
+            Some(port) => port,
+            // Den benannten Port kann nur `oc` selbst auflösen.
+            None => return Ok(Plan::AsGiven),
+        },
     };
-    Ok(Plan::Pod { pod: kube::text(&pod, "/metadata/name").unwrap_or_default(), port })
+    Ok(Plan::Pod { pod: name, port })
 }
 
 /// Eine Zeile des Beobachters: "TYP|Löschzeitpunkt|Phase". Mit `drain` zählt erst das Ende, nicht

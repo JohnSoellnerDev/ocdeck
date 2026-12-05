@@ -221,7 +221,7 @@ fn pod_detail(p: &Value) -> PodDetail {
             name: c.name.to_string(),
             image: text(c.spec, "/image").unwrap_or_default(),
             init: c.init,
-            ready: c.status.is_some_and(|s| is_true(s, "/ready")),
+            ready: c.ready(),
             restarts: c.status.and_then(|s| u64_at(s, "/restartCount")).unwrap_or(0),
             state: c.status.map_or_else(|| "noch nicht gestartet".into(), container_state),
             last: c.status.and_then(|s| s.pointer("/lastState/terminated")).map(termination),
