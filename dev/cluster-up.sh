@@ -23,17 +23,20 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 "$BIN/oc" apply -f dev/demo.yaml -f dev/orders.yaml
-"$BIN/oc" -n payments-dev rollout status deploy/payment-api --timeout=180s
-"$BIN/oc" -n payments-dev rollout status sts/redis --timeout=180s
-"$BIN/oc" -n payments-dev rollout status deploy/report-service --timeout=180s
+for w in deploy/payment-api sts/redis deploy/report-service; do
+  "$BIN/oc" -n payments-dev rollout status "$w" --timeout=180s
+done
 # Nach einem Neustart des Clusters melden die Deployments kurz noch den alten Stand; deshalb auf die Pods selbst warten.
+# Auch die Pods tragen anfangs noch ihren Zustand von vor dem Anhalten, bis das Kubelet sie neu gemeldet hat:
+# Ohne die Pause wäre das Warten sofort erfüllt.
 sleep 5
 "$BIN/oc" -n payments-dev wait --for=condition=Ready pod -l 'app in (payment-api,ledger-service,redis)' --timeout=180s
 for d in toolbox runner cache gateway; do
   "$BIN/oc" -n payments-ext rollout status "deploy/$d" --timeout=240s
 done
 # Das JDK-Image ist groß; beim ersten Mal dauert das Laden.
-"$BIN/oc" -n orders-dev rollout status deploy/orders-api --timeout=600s
-"$BIN/oc" -n orders-dev rollout status deploy/shipping-api --timeout=600s
+for d in orders-api shipping-api; do
+  "$BIN/oc" -n orders-dev rollout status "deploy/$d" --timeout=600s
+done
 "$BIN/oc" get pods -A --field-selector metadata.namespace!=kube-system
 echo "Fertig. KUBECONFIG=$KUBECONFIG"
