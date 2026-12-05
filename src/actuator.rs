@@ -26,7 +26,7 @@ use tokio::{
 };
 
 use crate::{
-    cluster::{list, text},
+    kube::{self, is_true, list, port_at, str_at, text},
     oc::{classify, tidy_stderr, LogEntry, Oc},
     Error, ErrorKind,
 };
@@ -118,7 +118,7 @@ pub fn parse_exposure(body: &str) -> Option<Vec<String>> {
     Some(
         links
             .iter()
-            .filter(|(id, link)| *id != "self" && link.get("templated").and_then(Value::as_bool) != Some(true))
+            .filter(|(id, link)| *id != "self" && !is_true(link, "/templated"))
             .map(|(id, _)| id.clone())
             .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)))
             .collect(),
@@ -134,7 +134,7 @@ pub fn exposure_with_loggers(exposed: &[String]) -> String {
 
 /// Der vorige Wert, wenn ocdeck `/loggers` am Workload freigegeben hat.
 pub fn marked(workload: &Value) -> Option<String> {
-    workload.pointer("/metadata/annotations").and_then(|a| a.get(MARK)).and_then(Value::as_str).map(str::to_string)
+    kube::annotation(workload, MARK).map(str::to_string)
 }
 
 /// Gilt die Freigabe von ocdeck am Workload? Die Annotation allein reicht nicht: Nach
@@ -147,8 +147,8 @@ pub fn exposed(workload: &Value) -> bool {
 /// Actuators, sonst der erste.
 pub fn container_for(workload: &Value, port: u16) -> Option<&Value> {
     list(workload, "/spec/template/spec/containers")
-        .find(|c| list(c, "/ports").any(|p| p.get("containerPort").and_then(Value::as_u64) == Some(u64::from(port))))
-        .or_else(|| crate::cluster::app_container(workload))
+        .find(|c| list(c, "/ports").any(|p| port_at(p, "/containerPort") == Some(port)))
+        .or_else(|| kube::app_container(workload))
 }
 
 /// Der Container im Pod-Template, der `/loggers` über `EXPOSURE_VAR` freigibt; nach einer Freigabe
@@ -164,16 +164,15 @@ pub fn pod_exposes(pod: &Value) -> bool {
 }
 
 fn container_exposes(container: &Value) -> bool {
-    list(container, "/env").any(|e| {
-        text(e, "/name").as_deref() == Some(EXPOSURE_VAR)
-            && text(e, "/value").is_some_and(|v| v.split(',').any(|id| matches!(id.trim(), "loggers" | "*")))
-    })
+    kube::named(container, "/env", EXPOSURE_VAR)
+        .and_then(|e| str_at(e, "/value"))
+        .is_some_and(|v| v.split(',').any(|id| matches!(id.trim(), "loggers" | "*")))
 }
 
 /// `EXPOSURE_VAR`, wie es am Container steht. Kommt der Wert aus einer ConfigMap oder einem Secret,
 /// ändert ocdeck ihn nicht: Zurückschreiben ließe sich nur der Wert, nicht die Quelle.
 pub fn exposure_var(container: &Value) -> Result<Option<String>, Error> {
-    match list(container, "/env").find(|e| text(e, "/name").as_deref() == Some(EXPOSURE_VAR)) {
+    match kube::named(container, "/env", EXPOSURE_VAR) {
         None => Ok(None),
         Some(e) if e.get("valueFrom").is_some() => {
             Err(Error::invalid(format!("{EXPOSURE_VAR} kommt am Container aus einer ConfigMap oder einem Secret. Dort loggers ergänzen.")))
@@ -227,14 +226,9 @@ pub async fn conceal(
 /// Grundlage sind die Ports der Container und die üblichen Umgebungsvariablen von Spring Boot.
 pub fn candidates(pod: &Value) -> Vec<Endpoint> {
     let containers: Vec<&Value> = list(pod, "/spec/containers").collect();
-    let env = |name: &str| {
-        containers
-            .iter()
-            .find_map(|c| list(c, "/env").find(|e| text(e, "/name").as_deref() == Some(name)))
-            .and_then(|e| text(e, "/value"))
-    };
+    let env = |name: &str| containers.iter().find_map(|c| kube::named(c, "/env", name)).and_then(|e| str_at(e, "/value"));
     // Der Pfad landet in der Anfragezeile: nur sichtbare Zeichen, kein Leerzeichen, kein Zeilenumbruch.
-    let path = |v: Option<String>| {
+    let path = |v: Option<&str>| {
         v.filter(|p| p.starts_with('/') && p.chars().all(|c| c.is_ascii_graphic())).map(|p| p.trim_end_matches('/').to_string())
     };
     let base = path(env("MANAGEMENT_ENDPOINTS_WEB_BASE_PATH")).unwrap_or_else(|| "/actuator".into());
@@ -244,9 +238,9 @@ pub fn candidates(pod: &Value) -> Vec<Endpoint> {
     // (Rang, Port): je kleiner der Rang, desto eher ist es der Actuator.
     let mut ports: Vec<(u8, u16)> = management.map(|p| (0, p)).into_iter().collect();
     for port in containers.iter().flat_map(|c| list(c, "/ports")) {
-        let Some(number) = port.get("containerPort").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()) else { continue };
-        let name = text(port, "/name").unwrap_or_default().to_lowercase();
-        let protocol = text(port, "/protocol").unwrap_or_else(|| "TCP".into());
+        let Some(number) = port_at(port, "/containerPort") else { continue };
+        let name = str_at(port, "/name").unwrap_or_default().to_lowercase();
+        let protocol = str_at(port, "/protocol").unwrap_or("TCP");
         // Kein HTTP: Debug-Agent, gRPC, TLS (dafür hat ocdeck keinen Client).
         if protocol != "TCP" || number == crate::debug::REMOTE_PORT || ["debug", "jdwp", "grpc", "https", "tls"].iter().any(|n| name.contains(n)) {
             continue;
@@ -589,10 +583,10 @@ mod tests {
             {"name": "app", "ports": [{"containerPort": 8080}], "env": env}]}}}});
         let on = workload(serde_json::json!([{"name": EXPOSURE_VAR, "value": "health,loggers"}]));
         assert!(exposed(&on) && !exposed(&workload(serde_json::json!([]))));
-        assert_eq!(exposing_container(&on).and_then(|c| text(c, "/name")).as_deref(), Some("app"));
+        assert_eq!(exposing_container(&on).and_then(|c| str_at(c, "/name")), Some("app"));
         // Die Variable kommt an den Container mit dem Port des Actuators.
-        assert_eq!(container_for(&on, 8080).and_then(|c| text(c, "/name")).as_deref(), Some("app"));
-        assert_eq!(container_for(&on, 9999).and_then(|c| text(c, "/name")).as_deref(), Some("proxy"));
+        assert_eq!(container_for(&on, 8080).and_then(|c| str_at(c, "/name")), Some("app"));
+        assert_eq!(container_for(&on, 9999).and_then(|c| str_at(c, "/name")), Some("proxy"));
     }
 
     #[test]

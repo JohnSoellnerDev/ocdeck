@@ -23,12 +23,11 @@ use serde_json::Value;
 use tokio::{net::TcpStream, task::JoinHandle};
 
 use crate::{
-    cluster::{self, text},
-    debug, disk,
+    cluster, debug, disk,
     events::Event,
     forward::Extra,
     hosts::{self, Target},
-    intellij,
+    intellij, kube,
     local::{self, HostRoute, Link},
     oc::now_ms,
     server::App,
@@ -211,28 +210,22 @@ pub struct Computed {
 /// werden gemerkt, damit die Adressen über die Starts hinweg gleich bleiben.
 pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target: &str, ports: &BTreeMap<u16, u16>) -> Result<Computed, Error> {
     let oc = &app.oc;
-    let workload = cluster::workload_json(oc, context, namespace, target).await?;
+    let workload = kube::get_json(oc, context, namespace, &[target]).await?;
     let container = takeover::original_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
-    let ns = format!("--namespace={namespace}");
     let (configmap_names, secret_names) = local::sources(&workload, &container);
-    let get = |kind: &'static str, name: String| {
-        let ns = ns.clone();
-        async move {
-            let json = oc.run(Some(context), &["get", kind, &name, &ns, "-o", "json"]).await.ok()?;
-            Some((name, serde_json::from_str::<Value>(&json).ok()?))
-        }
+    let get = |kind: &'static str, name: String| async move {
+        let object = kube::get_json(oc, context, namespace, &[kind, &name]).await.ok()?;
+        Some((name, object))
     };
     let configmaps: HashMap<String, Value> =
         futures_util::future::join_all(configmap_names.into_iter().map(|n| get("configmap", n))).await.into_iter().flatten().collect();
     let secrets: HashMap<String, Value> =
         futures_util::future::join_all(secret_names.into_iter().map(|n| get("secret", n))).await.into_iter().flatten().collect();
     let mut services: HashMap<(String, String), Value> = HashMap::new();
-    if let Ok(json) = oc.run(Some(context), &["get", "services", &ns, "-o", "json"]).await {
-        if let Ok(v) = serde_json::from_str::<Value>(&json) {
-            for svc in cluster::items(&v) {
-                if let Some(name) = text(svc, "/metadata/name") {
-                    services.insert((namespace.to_string(), name), svc.clone());
-                }
+    if let Ok(list) = kube::get_json(oc, context, namespace, &["services"]).await {
+        for svc in kube::items(&list) {
+            if let Some(name) = kube::text(svc, "/metadata/name") {
+                services.insert((namespace.to_string(), name), svc.clone());
             }
         }
     }
@@ -283,24 +276,15 @@ pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target
         }
         for (svc_ns, name) in missing {
             tried.insert((svc_ns.clone(), name.clone()));
-            let other = format!("--namespace={svc_ns}");
-            if let Ok(json) = oc.run(Some(context), &["get", "service", &name, &other, "-o", "json"]).await {
-                if let Ok(v) = serde_json::from_str::<Value>(&json) {
-                    services.insert((svc_ns, name), v);
-                }
+            if let Ok(service) = kube::get_json(oc, context, &svc_ns, &["service", &name]).await {
+                services.insert((svc_ns, name), service);
             }
         }
         for key in want_pods {
-            let selector = services.get(&key).map(cluster::service_selector).unwrap_or_default();
-            let found = if selector.is_empty() {
-                Vec::new()
-            } else {
-                cluster::selected_pods(oc, context, &key.0, &selector)
-                    .await
-                    .ok()
-                    .and_then(|json| serde_json::from_str::<Value>(&json).ok())
-                    .map(|v| cluster::items(&v).cloned().collect())
-                    .unwrap_or_default()
+            // Ohne die Pods fehlen nur die Wege zu den einzelnen Brokern; der Plan kommt ohne sie aus.
+            let found = match services.get(&key) {
+                Some(service) => kube::pods_of(oc, context, &key.0, service).await.unwrap_or_default(),
+                None => Vec::new(),
             };
             pods.insert(key, found);
         }
@@ -401,7 +385,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
     for l in &links {
         let key = (FORWARD_PROFILE.to_string(), l.forward_id.clone());
         let link = &l.link;
-        let extra = Extra { context, namespace: &link.namespace, target: &link.target(), remote_port: link.port, local_port: link.local_port, choose: None, drain: false };
+        let extra = Extra { context, namespace: &link.namespace, target: &link.target(), remote_port: link.port, local_port: link.local_port, choose: kube::is_ready, drain: false };
         app.forwards.start_extra(key, extra);
     }
     let run = {
@@ -458,11 +442,11 @@ async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: 
         debug::apply(&app.oc, context, namespace, target, &patch).await?;
     }
     let ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, setup.ports.get(p).copied().unwrap_or(*p))).collect();
-    let forward_id = format!("{}|tunnel", cluster::workload_key(context, namespace, target));
+    let forward_id = format!("{}|tunnel", kube::workload_key(context, namespace, target));
     let mut pool = None;
     if !old.ports.is_empty() {
         let key = (FORWARD_PROFILE.to_string(), forward_id.clone());
-        let extra = Extra { context, namespace, target, remote_port: old.tunnel, local_port: tunnel, choose: Some(takeover::is_relay_pod), drain: true };
+        let extra = Extra { context, namespace, target, remote_port: old.tunnel, local_port: tunnel, choose: takeover::is_relay_pod, drain: true };
         app.forwards.start_extra(key, extra);
         let state = Arc::new(Pool::default());
         let task = takeover::spawn_pool(tunnel, ports.iter().copied().collect(), state.clone());
@@ -561,13 +545,10 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
 
         // Auf dem Weg zurück: Tunnel zu, sobald kein Pod mit Weiterleiter mehr läuft.
         if let Some(since) = redirect.returning_ms {
-            let relays_left = match cluster::workload_json(&app.oc, context, namespace, target).await {
+            // Lässt sich das nicht nachsehen, bleibt der Tunnel offen, längstens `RETURN_WAIT`.
+            let relays_left = match kube::get_json(&app.oc, context, namespace, &[target]).await {
                 Ok(workload) => {
-                    let selector = cluster::workload_selector(&workload);
-                    match cluster::selected_pods(&app.oc, context, namespace, &selector).await {
-                        Ok(pods) => serde_json::from_str::<Value>(&pods).is_ok_and(|p| takeover::has_relay_pods(&p)),
-                        Err(_) => true,
-                    }
+                    kube::pods_of(&app.oc, context, namespace, &workload).await.map_or(true, |pods| takeover::has_relay_pods(&pods))
                 }
                 Err(e) => e.kind != ErrorKind::NotFound,
             };
@@ -585,12 +566,10 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
             let why = if minutes >= 1 { format!("{minutes} Minuten") } else { format!("{} Sekunden", gone.as_secs()) };
             reason = Some(format!("{name} läuft wieder im Cluster: Deine lokale App hat {why} lang nicht geantwortet."));
         } else if starting && round % 2 == 0 {
-            if let Ok(workload) = cluster::workload_json(&app.oc, context, namespace, target).await {
-                let selector = cluster::workload_selector(&workload);
-                if let Ok(pods) = cluster::selected_pods(&app.oc, context, namespace, &selector).await {
-                    if let Some(problem) = serde_json::from_str::<Value>(&pods).ok().and_then(|p| takeover::relay_problem(&p)) {
-                        reason = Some(format!("{name} läuft wieder im Cluster. {problem}"));
-                    }
+            if let Ok(workload) = kube::get_json(&app.oc, context, namespace, &[target]).await {
+                let pods = kube::pods_of(&app.oc, context, namespace, &workload).await.unwrap_or_default();
+                if let Some(problem) = takeover::relay_problem(&pods) {
+                    reason = Some(format!("{name} läuft wieder im Cluster. {problem}"));
                 }
             }
         }
@@ -612,7 +591,7 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
         // Noch die eigene Umleitung? Jemand kann zurückgeholt und selbst umgeleitet haben.
         if round % CLUSTER_EVERY == 0 {
             let ours = |b: &takeover::Before| b.user == redirect.user && b.since == redirect.since_ms;
-            let message = match cluster::workload_json(&app.oc, context, namespace, target).await {
+            let message = match kube::get_json(&app.oc, context, namespace, &[target]).await {
                 Ok(workload) => match takeover::before(&workload) {
                     Some(b) if ours(&b) => None,
                     Some(b) => Some(format!("{name} wurde zurückgeholt und läuft jetzt lokal bei {}.", b.user)),

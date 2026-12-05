@@ -26,8 +26,8 @@ use tokio::{
 };
 
 use crate::{
-    cluster::{self, PortRef},
     events::Event,
+    kube,
     oc::{classify, now_ms, tidy_line, tidy_stderr, with_stdin, LogEntry, Oc},
     profiles::{valid_host, Forward, Profile},
     relay::{self, Pipe, Tool},
@@ -117,8 +117,8 @@ struct Spec {
     local_port: u16,
     /// Adresse außerhalb; dann ist `target` der Pod, über den es läuft.
     host: Option<String>,
-    /// Statt des jüngsten bereiten Pods: der jüngste, für den das gilt, bereit oder nicht.
-    choose: Option<fn(&Value) -> bool>,
+    /// Welche Pods in Frage kommen; der jüngste davon wird genommen. Meist `kube::is_ready`.
+    choose: fn(&Value) -> bool,
     /// Bis zuletzt beim Pod bleiben, auch wenn er schon beendet wird: Solange ihn noch Anfragen
     /// erreichen, braucht er den Forward (der Tunnel zum Weiterleiter).
     drain: bool,
@@ -132,7 +132,7 @@ pub struct Extra<'a> {
     pub remote_port: u16,
     pub local_port: u16,
     /// Welchen Pod der Forward nimmt (siehe `Spec::choose`).
-    pub choose: Option<fn(&Value) -> bool>,
+    pub choose: fn(&Value) -> bool,
     /// Bis zuletzt bei einem Pod bleiben, der beendet wird (siehe `Spec::drain`).
     pub drain: bool,
 }
@@ -217,7 +217,7 @@ impl ForwardManager {
             remote_port: forward.remote_port,
             local_port: forward.local_port,
             host: (!forward.host.is_empty()).then(|| forward.host.clone()),
-            choose: None,
+            choose: kube::is_ready,
             drain: false,
         });
     }
@@ -326,54 +326,34 @@ fn is_hopeless(kind: ErrorKind) -> bool {
 /// Sucht den Pod aus, auf den weitergeleitet wird.
 async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
     let Some((kind, name)) = spec.target.split_once('/') else { return Ok(Plan::AsGiven) };
-    let ns = format!("--namespace={}", spec.namespace);
-    let context = Some(spec.context.as_str());
-    let (selector, port) = match kind {
-        "pod" => return Ok(Plan::Pod { pod: name.to_string(), port: spec.remote_port }),
-        "svc" | "service" => {
-            let json = oc.run(context, &["get", "service", name, &ns, "-o", "json"]).await?;
-            if spec.host.is_some() {
-                // Der Service dient hier nur dazu, einen seiner Pods zu finden; seine Ports spielen keine Rolle.
-                (cluster::parse_service_selector(&json), None)
-            } else {
-                match cluster::parse_service_target(&json, spec.remote_port) {
-                    Some(target) => (target.selector, Some(target.target_port)),
-                    None => return Ok(Plan::AsGiven),
-                }
-            }
-        }
-        _ => {
-            let resource = match kind {
-                "deploy" | "deployment" => "deployment",
-                "sts" | "statefulset" => "statefulset",
-                "dc" | "deploymentconfig" => "deploymentconfig",
-                _ => return Ok(Plan::AsGiven),
-            };
-            let json = oc.run(context, &["get", resource, name, &ns, "-o", "json"]).await?;
-            (cluster::parse_workload_selector(&json), None)
-        }
-    };
-    if selector.is_empty() {
+    if kind == "pod" {
+        return Ok(Plan::Pod { pod: name.to_string(), port: spec.remote_port });
+    }
+    let target = kube::get_json(oc, &spec.context, &spec.namespace, &[&spec.target]).await?;
+    // Ohne Selector kann nur `oc` selbst sagen, wohin es geht, oder warum nicht.
+    if kube::selector(&target).is_empty() {
         return Ok(Plan::AsGiven);
     }
-    let json = cluster::selected_pods(oc, &spec.context, &spec.namespace, &selector).await?;
-    let picked = match spec.choose {
-        Some(choose) => cluster::pick_pod_choosing(&json, choose),
-        None => cluster::pick_pod(&json),
-    };
-    let Some(pod) = picked else {
-        return Err(Error::new(ErrorKind::NoPod, format!("Hinter {} ist gerade kein Pod bereit", spec.target)));
-    };
-    let port = match port {
-        None => spec.remote_port,
-        Some(PortRef::Number(n)) => n,
-        Some(PortRef::Name(wanted)) => match pod.ports.iter().find(|(n, _)| *n == wanted) {
-            Some((_, n)) => *n,
-            // Den benannten Port kann nur `oc` selbst auflösen.
+    // Ein Service gibt seinen Port an einen Port der Pods weiter. Geht es über den Pod nach außen,
+    // dient er nur dazu, einen seiner Pods zu finden.
+    let service_port = match kind {
+        "svc" | "service" if spec.host.is_none() => match kube::target_port(&target, spec.remote_port) {
+            Some(port) => Some(port),
             None => return Ok(Plan::AsGiven),
         },
+        _ => None,
     };
-    Ok(Plan::Pod { pod: pod.name, port })
+    let pods = kube::pods_of(oc, &spec.context, &spec.namespace, &target).await?;
+    let Some(pod) = kube::newest_first(pods, spec.choose).into_iter().next() else {
+        return Err(Error::new(ErrorKind::NoPod, format!("Hinter {} ist gerade kein Pod bereit", spec.target)));
+    };
+    let port = match service_port.map(|p| p.resolve(kube::pod_ports(&pod))) {
+        None => spec.remote_port,
+        Some(Some(port)) => port,
+        // Den benannten Port kann nur `oc` selbst auflösen.
+        Some(None) => return Ok(Plan::AsGiven),
+    };
+    Ok(Plan::Pod { pod: kube::text(&pod, "/metadata/name").unwrap_or_default(), port })
 }
 
 /// Eine Zeile des Beobachters: "TYP|Löschzeitpunkt|Phase". Mit `drain` zählt erst das Ende, nicht

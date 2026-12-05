@@ -38,9 +38,9 @@ use tokio::{
 };
 
 use crate::{
-    cluster::{self, list, text},
     events::Event,
     forward::{Extra, ForwardManager, Key, States},
+    kube::{self, list, text},
     oc::Oc,
     profiles::valid_resource_name,
     settings::SettingsStore,
@@ -85,7 +85,7 @@ pub enum ToolOptions {
 }
 
 pub fn tool_options(container: &Value) -> ToolOptions {
-    match list(container, "/env").find(|e| text(e, "/name").as_deref() == Some(VAR)) {
+    match kube::named(container, "/env", VAR) {
         None => ToolOptions::Unset,
         Some(e) if e.get("valueFrom").is_some() => ToolOptions::FromSource,
         Some(e) => ToolOptions::Value(text(e, "/value").unwrap_or_default()),
@@ -105,12 +105,7 @@ pub fn has_agent(container: &Value) -> bool {
 /// dem Agenten laufen; bereit muss er nicht sein: Mit `suspend=y` wird er das erst, wenn der
 /// Debugger verbunden ist.
 pub fn is_target(pod: &Value) -> bool {
-    let with_agent: Vec<String> = list(pod, "/spec/containers").filter(|c| has_agent(c)).filter_map(|c| text(c, "/name")).collect();
-    pod.pointer("/metadata/deletionTimestamp").is_none()
-        && text(pod, "/status/phase").as_deref() == Some("Running")
-        && list(pod, "/status/containerStatuses").any(|c| {
-            text(c, "/name").is_some_and(|n| with_agent.contains(&n)) && c.pointer("/state/running").is_some()
-        })
+    kube::is_running(pod) && kube::containers(pod).any(|c| !c.init && has_agent(c.spec) && c.running())
 }
 
 /// Der Wert mit dem Agenten. `Ok(None)`: Er steht schon so drin.
@@ -156,8 +151,7 @@ pub struct Before {
 
 /// Was in der Annotation steht, falls ocdeck gerade debuggt.
 pub fn before(workload: &Value) -> Option<Before> {
-    let raw = workload.pointer("/metadata/annotations").and_then(|a| a.get(MARK)).and_then(Value::as_str)?;
-    serde_json::from_str(raw).ok()
+    serde_json::from_str(kube::annotation(workload, MARK)?).ok()
 }
 
 /// Der Patch (Strategic Merge) zum Einschalten: Agent in `JAVA_TOOL_OPTIONS` (`options`, falls
@@ -165,7 +159,7 @@ pub fn before(workload: &Value) -> Option<Before> {
 /// Steht die Annotation schon da, bleibt sie: Sie hält den Stand von vor dem ersten Einschalten.
 pub fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Value {
     let name = text(container, "/name").unwrap_or_default();
-    let replicas = workload.pointer("/spec/replicas").and_then(Value::as_u64);
+    let replicas = kube::u64_at(workload, "/spec/replicas");
     let mut c = json!({"name": name, "livenessProbe": null, "startupProbe": null});
     if let Some(v) = options {
         c["env"] = json!([{"name": VAR, "value": v}]);
@@ -192,9 +186,8 @@ pub fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -
 /// trotzdem Anzahl und Annotation zurück. `None`: nichts zu tun.
 pub fn stop_patch(workload: &Value) -> Option<Value> {
     let old = before(workload);
-    let containers: Vec<&Value> = list(workload, "/spec/template/spec/containers").collect();
-    let named = old.as_ref().and_then(|b| containers.iter().find(|c| text(c, "/name").as_deref() == Some(b.container.as_str())));
-    let container = named.or_else(|| containers.iter().find(|c| has_agent(c)));
+    let named = old.as_ref().and_then(|b| kube::named(workload, "/spec/template/spec/containers", &b.container));
+    let container = named.or_else(|| list(workload, "/spec/template/spec/containers").find(|c| has_agent(c)));
     if old.is_none() && container.is_none() {
         return None;
     }
@@ -241,8 +234,7 @@ pub async fn set_elsewhere(oc: &Oc, context: &str, namespace: &str, container: &
         }
     }
     for source in list(container, "/envFrom") {
-        let prefix = text(source, "/prefix").unwrap_or_default();
-        let Some(key) = VAR.strip_prefix(prefix.as_str()) else { continue };
+        let Some(key) = VAR.strip_prefix(kube::str_at(source, "/prefix").unwrap_or_default()) else { continue };
         let (kind, source_name) = match (text(source, "/configMapRef/name"), text(source, "/secretRef/name")) {
             (Some(n), _) => ("configmap", n),
             (None, Some(n)) => ("secret", n),
@@ -352,10 +344,10 @@ impl Sessions {
         namespace: &str,
         target: &str,
     ) -> Result<Session, Error> {
-        let id = cluster::workload_key(context, namespace, target);
+        let id = kube::workload_key(context, namespace, target);
         let key: Key = (FORWARD_PROFILE.into(), id.clone());
         // Der Forward zeigt auf den jüngsten Pod mit Agent, auch wenn der noch nicht bereit ist.
-        let to_agent = |local_port: u16| Extra { context, namespace, target, remote_port: REMOTE_PORT, local_port, choose: Some(is_target), drain: false };
+        let to_agent = |local_port: u16| Extra { context, namespace, target, remote_port: REMOTE_PORT, local_port, choose: is_target, drain: false };
         let mut open = self.open.lock().unwrap();
         if let Some(entry) = open.get_mut(&id) {
             // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
@@ -397,7 +389,7 @@ impl Sessions {
     }
 
     pub async fn disconnect(&self, forwards: &ForwardManager, context: &str, namespace: &str, target: &str) {
-        let id = cluster::workload_key(context, namespace, target);
+        let id = kube::workload_key(context, namespace, target);
         let removed = self.open.lock().unwrap().remove(&id);
         if let Some(entry) = removed {
             // Mit dem Eintrag endet auch die Brücke.

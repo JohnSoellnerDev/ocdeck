@@ -15,7 +15,7 @@ use base64::Engine;
 use serde_json::Value;
 
 use crate::{
-    disk,
+    disk, kube,
     oc::Oc,
     profiles::{valid_resource_name, Profile},
     Error,
@@ -79,8 +79,7 @@ pub struct Resolved {
     pub sensitive: bool,
 }
 
-fn object_data(json: &str, source: Source) -> Result<HashMap<String, String>, Error> {
-    let v: Value = serde_json::from_str(json).map_err(|e| Error::other(format!("Unerwartete Ausgabe von oc: {e}")))?;
+fn object_data(v: &Value, source: Source) -> Result<HashMap<String, String>, Error> {
     let mut out = HashMap::new();
     for (key, value) in v.get("data").and_then(Value::as_object).into_iter().flatten() {
         let Some(raw) = value.as_str() else { continue };
@@ -106,15 +105,14 @@ fn object_data(json: &str, source: Source) -> Result<HashMap<String, String>, Er
 pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, Error> {
     let preview = profile.properties();
     let wanted = lookups(&preview)?;
-    let ns = format!("--namespace={}", profile.namespace);
     let mut cache: HashMap<(Source, String), HashMap<String, String>> = HashMap::new();
     let mut text = preview;
     for lookup in &wanted {
         let id = (lookup.source, lookup.name.clone());
         if !cache.contains_key(&id) {
             let kind = if lookup.source == Source::Secret { "secret" } else { "configmap" };
-            let json = oc.run(Some(&profile.context), &["get", kind, &lookup.name, &ns, "-o", "json"]).await?;
-            cache.insert(id.clone(), object_data(&json, lookup.source)?);
+            let object = kube::get_json(oc, &profile.context, &profile.namespace, &[kind, &lookup.name]).await?;
+            cache.insert(id.clone(), object_data(&object, lookup.source)?);
         }
         let value = cache[&id]
             .get(&lookup.key)
@@ -172,6 +170,7 @@ pub fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn placeholders_are_found_and_malformed_ones_rejected() {
@@ -188,11 +187,11 @@ mod tests {
 
     #[test]
     fn secrets_are_decoded_and_binary_values_skipped() {
-        let json = r#"{"data":{"password":"czNjcjN0Cg==","keystore":"//79/A=="}}"#;
-        let data = object_data(json, Source::Secret).unwrap();
+        let json = json!({"data": {"password": "czNjcjN0Cg==", "keystore": "//79/A=="}});
+        let data = object_data(&json, Source::Secret).unwrap();
         assert_eq!(data.get("password").map(String::as_str), Some("s3cr3t\n"));
         assert!(!data.contains_key("keystore"));
-        let cm = object_data(r#"{"data":{"LOG_LEVEL":"INFO"}}"#, Source::ConfigMap).unwrap();
+        let cm = object_data(&json!({"data": {"LOG_LEVEL": "INFO"}}), Source::ConfigMap).unwrap();
         assert_eq!(cm["LOG_LEVEL"], "INFO");
     }
 

@@ -36,7 +36,7 @@ use tokio::{
 };
 
 use crate::{
-    cluster::{self, list, text},
+    kube::{self, i64_at, list, port_at, str_at, text, u64_at, PortRef},
     oc::{now_ms, Oc},
     Error,
 };
@@ -98,8 +98,7 @@ pub struct Before {
 
 /// Was in der Annotation steht, falls umgeleitet ist.
 pub fn before(workload: &Value) -> Option<Before> {
-    let raw = workload.pointer("/metadata/annotations").and_then(|a| a.get(MARK)).and_then(Value::as_str)?;
-    serde_json::from_str(raw).ok()
+    serde_json::from_str(kube::annotation(workload, MARK)?).ok()
 }
 
 /// Wer gerade umgeleitet hat, für die Liste der Workloads.
@@ -141,25 +140,15 @@ pub fn configmap(workload: &Value) -> Value {
 
 /// Port einer Probe als Zahl; benannte Ports werden über die Ports des Containers aufgelöst.
 fn probe_port(probe: &Value, container: &Value) -> Option<u16> {
-    let port = ["httpGet", "tcpSocket", "grpc"].iter().find_map(|k| probe.get(*k).and_then(|p| p.get("port")))?;
-    match port {
-        Value::Number(n) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
-        Value::String(s) => s.parse().ok().or_else(|| {
-            list(container, "/ports")
-                .find(|p| text(p, "/name").as_deref() == Some(s.as_str()))
-                .and_then(|p| p.get("containerPort").and_then(Value::as_u64))
-                .and_then(|n| u16::try_from(n).ok())
-        }),
-        _ => None,
-    }
+    let port = ["/httpGet/port", "/tcpSocket/port", "/grpc/port"].iter().find_map(|p| PortRef::at(probe, p))?;
+    port.resolve(list(container, "/ports"))
 }
 
 /// Die Ports der App: alle TCP-Ports des Containers und die ihrer Probes.
 pub fn app_ports(container: &Value) -> Vec<u16> {
     let mut ports: Vec<u16> = list(container, "/ports")
-        .filter(|p| text(p, "/protocol").is_none_or(|proto| proto == "TCP"))
-        .filter_map(|p| p.get("containerPort").and_then(Value::as_u64))
-        .filter_map(|n| u16::try_from(n).ok())
+        .filter(|p| str_at(p, "/protocol").is_none_or(|proto| proto == "TCP"))
+        .filter_map(|p| port_at(p, "/containerPort"))
         .collect();
     for key in ["readinessProbe", "livenessProbe", "startupProbe"] {
         if let Some(port) = container.get(key).and_then(|p| probe_port(p, container)) {
@@ -182,11 +171,7 @@ fn ready_port(container: &Value, fallback: u16) -> u16 {
 
 /// Java aus dem Befehl der App, falls dort ein Pfad steht; sonst `java` aus dem PATH des Images.
 fn java_of(container: &Value) -> &str {
-    list(container, "/command")
-        .next()
-        .and_then(Value::as_str)
-        .filter(|c| *c == "java" || c.ends_with("/java"))
-        .unwrap_or("java")
+    str_at(container, "/command/0").filter(|c| *c == "java" || c.ends_with("/java")).unwrap_or("java")
 }
 
 /// Der Patch (Strategic Merge) zum Umleiten und der alte Stand. `Ok(None)` als Patch: Es ist
@@ -201,9 +186,9 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
         }
         return Ok((None, b));
     }
-    let container = cluster::app_container(workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
+    let container = kube::app_container(workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
     let name = text(container, "/name").unwrap_or_default();
-    let replicas = workload.pointer("/spec/replicas").and_then(Value::as_u64).or(Some(1));
+    let replicas = u64_at(workload, "/spec/replicas").or(Some(1));
     let ports = app_ports(container);
     let mut old = Before { container: name.clone(), user: user.to_string(), since: now, replicas, ports: ports.clone(), ..Before::default() };
     let mut patch = json!({"spec": {}});
@@ -220,7 +205,7 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
         old.liveness = container.get("livenessProbe").cloned();
         old.startup = container.get("startupProbe").cloned();
         old.lifecycle = container.get("lifecycle").cloned();
-        old.env = list(container, "/env").filter(|e| text(e, "/name").is_some_and(|n| JVM_VARS.contains(&n.as_str()))).cloned().collect();
+        old.env = list(container, "/env").filter(|e| str_at(e, "/name").is_some_and(|n| JVM_VARS.contains(&n))).cloned().collect();
         let mut command: Vec<String> = [java_of(container), "-XX:+UseSerialGC", "-Xmx32m", "-Xss512k", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData", "-cp", MOUNT, CLASS_NAME]
             .iter()
             .map(|s| s.to_string())
@@ -266,7 +251,7 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
         patch["spec"]["replicas"] = json!(r);
     }
     if !old.ports.is_empty() {
-        let current = list(workload, "/spec/template/spec/containers").find(|c| text(c, "/name").as_deref() == Some(old.container.as_str()));
+        let current = kube::named(workload, "/spec/template/spec/containers", &old.container);
         // Was gerade im Container steht, ganz ersetzen statt mischen; was vorher fehlte, wird gelöscht.
         let restore = |key: &str, v: &Option<Value>| match v {
             Some(v) => crate::debug::replacing(v, current.and_then(|c| c.get(key))),
@@ -296,7 +281,7 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
 fn original_env(old: &Before) -> Vec<Value> {
     JVM_VARS
         .iter()
-        .map(|name| match old.env.iter().find(|e| text(e, "/name").as_deref() == Some(*name)) {
+        .map(|name| match old.env.iter().find(|e| str_at(e, "/name") == Some(*name)) {
             Some(entry) => {
                 let mut e = entry.clone();
                 for key in ["value", "valueFrom"] {
@@ -313,7 +298,7 @@ fn original_env(old: &Before) -> Vec<Value> {
 
 /// Der Container, wie er ohne Umleitung aussieht: Befehl, Argumente und Variablen der JVM aus der Annotation.
 pub fn original_container(workload: &Value) -> Option<Value> {
-    let mut container = cluster::app_container(workload)?.clone();
+    let mut container = kube::app_container(workload)?.clone();
     if let Some(old) = before(workload).filter(|b| !b.ports.is_empty()) {
         let obj = container.as_object_mut()?;
         for (key, value) in [("command", old.command), ("args", old.args)] {
@@ -323,10 +308,10 @@ pub fn original_container(workload: &Value) -> Option<Value> {
             };
         }
         if let Some(mounts) = obj.get_mut("volumeMounts").and_then(Value::as_array_mut) {
-            mounts.retain(|m| m.get("mountPath").and_then(Value::as_str) != Some(MOUNT));
+            mounts.retain(|m| str_at(m, "/mountPath") != Some(MOUNT));
         }
         if let Some(env) = obj.get_mut("env").and_then(Value::as_array_mut) {
-            env.retain(|e| !e.get("name").and_then(Value::as_str).is_some_and(|n| JVM_VARS.contains(&n)));
+            env.retain(|e| !str_at(e, "/name").is_some_and(|n| JVM_VARS.contains(&n)));
             env.extend(old.env.iter().cloned());
         }
     }
@@ -336,29 +321,25 @@ pub fn original_container(workload: &Value) -> Option<Value> {
 /// Läuft in diesem Pod der Weiterleiter? Bereit muss er nicht sein: Das wird er erst, wenn ocdeck
 /// verbunden ist und die lokale App antwortet.
 pub fn is_relay_pod(pod: &Value) -> bool {
-    let relays: Vec<String> = relay_containers(pod).collect();
-    pod.pointer("/metadata/deletionTimestamp").is_none()
-        && text(pod, "/status/phase").as_deref() == Some("Running")
-        && list(pod, "/status/containerStatuses").any(|c| text(c, "/name").is_some_and(|n| relays.contains(&n)) && c.pointer("/state/running").is_some())
+    kube::is_running(pod) && kube::containers(pod).any(|c| !c.init && runs_relay(c.spec) && c.running())
 }
 
 /// Warum der Weiterleiter in den Pods nicht startet, etwa weil das Image kein Java hat.
-pub fn relay_problem(pods: &Value) -> Option<String> {
-    for pod in cluster::items(pods) {
-        let relays: Vec<String> = relay_containers(pod).collect();
-        for status in list(pod, "/status/containerStatuses").filter(|c| text(c, "/name").is_some_and(|n| relays.contains(&n))) {
-            let waiting = text(status, "/state/waiting/reason").unwrap_or_default();
-            let message = text(status, "/state/waiting/message").unwrap_or_default();
-            if waiting == "CreateContainerError" || waiting == "RunContainerError" || waiting == "StartError" {
+pub fn relay_problem(pods: &[Value]) -> Option<String> {
+    for pod in pods {
+        for status in kube::containers(pod).filter(|c| !c.init && runs_relay(c.spec)).filter_map(|c| c.status) {
+            let waiting = str_at(status, "/state/waiting/reason").unwrap_or_default();
+            let message = str_at(status, "/state/waiting/message").unwrap_or_default();
+            if matches!(waiting, "CreateContainerError" | "RunContainerError" | "StartError") {
                 return Some(if message.contains("java") {
                     "Im Image des Dienstes gibt es kein Java; der Weiterleiter von ocdeck braucht es.".into()
                 } else {
                     format!("Der Weiterleiter startet nicht: {message}")
                 });
             }
-            let restarts = status.get("restartCount").and_then(Value::as_u64).unwrap_or(0);
+            let restarts = u64_at(status, "/restartCount").unwrap_or(0);
             if restarts >= 2 {
-                let code = status.pointer("/lastState/terminated/exitCode").and_then(Value::as_i64).unwrap_or(0);
+                let code = i64_at(status, "/lastState/terminated/exitCode").unwrap_or(0);
                 return Some(format!("Der Weiterleiter bricht im Pod ab (Exit-Code {code}). Die Logs des Pods nennen den Grund."));
             }
         }
@@ -390,7 +371,7 @@ pub async fn delete_configmap(oc: &Oc, context: &str, namespace: &str, workload_
 /// außer bei `NotFound` (es gibt ihn nicht mehr).
 /// Lassen sich danach nur die Pods mit dem Weiterleiter nicht löschen, kommt das als Hinweis zurück.
 pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<Option<String>, Error> {
-    let workload = cluster::workload_json(oc, context, namespace, target).await?;
+    let workload = kube::get_json(oc, context, namespace, &[target]).await?;
     let Some(old) = before(&workload) else { return Ok(None) };
     if expected.is_some_and(|(user, since)| old.user != user || old.since != since) {
         return Ok(None);
@@ -414,26 +395,30 @@ pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expe
 
 /// Löscht alle Pods mit dem Weiterleiter, auch wenn einer scheitert; der Fehler ist der erste.
 async fn delete_relay_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<(), Error> {
-    let selector = cluster::workload_selector(workload);
-    let pods = cluster::parse(&cluster::selected_pods(oc, context, namespace, &selector).await?)?;
+    let pods = kube::pods_of(oc, context, namespace, workload).await?;
     let ns = format!("--namespace={namespace}");
     let mut result = Ok(());
-    for name in cluster::items(&pods).filter(|p| relay_containers(p).next().is_some()).filter_map(|p| text(p, "/metadata/name")) {
-        let deleted = oc.run(Some(context), &["delete", "pod", &name, &ns, "--ignore-not-found", "--wait=false"]).await;
+    for name in pods.iter().filter(|p| carries_relay(p)).filter_map(|p| str_at(p, "/metadata/name")) {
+        let deleted = oc.run(Some(context), &["delete", "pod", name, &ns, "--ignore-not-found", "--wait=false"]).await;
         result = result.and(deleted.map(|_| ()));
     }
     result
 }
 
-/// Läuft in einem der Pods (JSON von `oc get pods`) noch der Weiterleiter? Auch ein Pod, der gerade
-/// beendet wird, zählt: Bis er weg ist, können ihn noch Anfragen erreichen.
-pub fn has_relay_pods(pods: &Value) -> bool {
-    cluster::items(pods).any(|p| relay_containers(p).next().is_some())
+/// Läuft in einem der Pods noch der Weiterleiter? Auch ein Pod, der gerade beendet wird, zählt: Bis
+/// er weg ist, können ihn noch Anfragen erreichen.
+pub fn has_relay_pods(pods: &[Value]) -> bool {
+    pods.iter().any(carries_relay)
 }
 
-/// Container eines Pods, in denen der Weiterleiter läuft.
-fn relay_containers(pod: &Value) -> impl Iterator<Item = String> + '_ {
-    list(pod, "/spec/containers").filter(|c| list(c, "/command").any(|a| a.as_str() == Some(CLASS_NAME))).filter_map(|c| text(c, "/name"))
+/// Ist der Pod für den Weiterleiter gebaut, ob der nun läuft oder nicht?
+fn carries_relay(pod: &Value) -> bool {
+    list(pod, "/spec/containers").any(runs_relay)
+}
+
+/// Startet der Container (aus der Spezifikation) den Weiterleiter?
+fn runs_relay(container: &Value) -> bool {
+    list(container, "/command").any(|a| a.as_str() == Some(CLASS_NAME))
 }
 
 /// Wie es um den Tunnel steht.
@@ -570,7 +555,7 @@ mod tests {
             "apiVersion": "apps/v1",
             "kind": "Deployment",
             "metadata": {"name": "orders-api", "uid": "u-1", "annotations": {"other": "x"}},
-            "spec": {"replicas": 3, "template": {"spec": {
+            "spec": {"replicas": 3, "selector": {"matchLabels": {"app": "orders-api"}}, "template": {"spec": {
                 "containers": [{
                     "name": "app",
                     "command": ["/opt/java/bin/java", "-jar", "/app.jar"],
@@ -695,9 +680,9 @@ mod tests {
         };
         assert!(is_relay_pod(&pod(json!({"running": {}}))));
         assert!(!is_relay_pod(&pod(json!({"waiting": {"reason": "ContainerCreating"}}))));
-        let broken = json!({"items": [{"spec": {"containers": [{"name": "app", "command": ["java", CLASS_NAME]}]},
+        let broken = [json!({"spec": {"containers": [{"name": "app", "command": ["java", CLASS_NAME]}]},
             "status": {"containerStatuses": [{"name": "app", "state": {"waiting": {"reason": "RunContainerError",
-                "message": "exec: \"java\": executable file not found in $PATH"}}}]}}]});
+                "message": "exec: \"java\": executable file not found in $PATH"}}}]}})];
         assert!(relay_problem(&broken).unwrap().contains("kein Java"));
     }
 

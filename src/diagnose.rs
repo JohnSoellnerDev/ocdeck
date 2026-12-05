@@ -9,7 +9,10 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::cluster::{list, text, EventInfo};
+use crate::{
+    cluster::EventInfo,
+    kube::{self, condition, i64_at, is_true, list, str_at, Container, PortRef},
+};
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Diagnosis {
@@ -67,36 +70,32 @@ pub fn pod(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
 /// Warum ein Deployment keine Pods anlegen kann. Dann gibt es keinen Pod, an dem man es sehen könnte;
 /// der Grund steht in der Bedingung `ReplicaFailure` des Deployments.
 pub fn workload(w: &Value) -> Option<Diagnosis> {
-    let failure = list(w, "/status/conditions").find(|c| {
-        c.get("type").and_then(Value::as_str) == Some("ReplicaFailure") && c.get("status").and_then(Value::as_str) == Some("True")
-    })?;
-    let message = text(failure, "/message").unwrap_or_default();
+    let failure = condition(w, "ReplicaFailure", "True")?;
+    let message = str_at(failure, "/message").unwrap_or_default();
     if let Some((_, rest)) = message.split_once("exceeded quota: ") {
         // "pods "x-1" is forbidden: exceeded quota: compute, requested: limits.memory=1Gi, used: …, limited: …"
         let (quota, usage) = rest.split_once(", ").unwrap_or((rest, ""));
         return Some(Diagnosis::new(format!("Neue Pods scheitern an der Quota „{quota}“ des Namespace.")).detail(usage));
     }
     if message.contains("must specify") {
-        return Some(Diagnosis::new("Die Quota des Namespace verlangt Ressourcen-Angaben, die den Pods fehlen.").detail(&message));
+        return Some(Diagnosis::new("Die Quota des Namespace verlangt Ressourcen-Angaben, die den Pods fehlen.").detail(message));
     }
-    Some(Diagnosis::new("Neue Pods lassen sich nicht anlegen.").detail(&message))
+    Some(Diagnosis::new("Neue Pods lassen sich nicht anlegen.").detail(message))
 }
 
 fn evicted(pod: &Value) -> Option<Diagnosis> {
-    if text(pod, "/status/reason")? != "Evicted" {
+    if str_at(pod, "/status/reason")? != "Evicted" {
         return None;
     }
-    let d = Diagnosis::new("Der Node hat den Pod verdrängt (Evicted).").detail(&text(pod, "/status/message").unwrap_or_default());
+    let d = Diagnosis::new("Der Node hat den Pod verdrängt (Evicted).").detail(str_at(pod, "/status/message").unwrap_or_default());
     let replaced = list(pod, "/metadata/ownerReferences").next().is_some();
     Some(if replaced { d.hint("Ein neuer Pod ersetzt ihn, diesen kannst du löschen.") } else { d })
 }
 
 fn unschedulable(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
-    let condition = list(pod, "/status/conditions").find(|c| {
-        c.get("type").and_then(Value::as_str) == Some("PodScheduled") && c.get("status").and_then(Value::as_str) == Some("False")
-    })?;
-    let message = text(condition, "/message")
-        .or_else(|| newest(events, "FailedScheduling").map(|e| e.message.clone()))
+    let unscheduled = condition(pod, "PodScheduled", "False")?;
+    let message = str_at(unscheduled, "/message")
+        .or_else(|| newest(events, "FailedScheduling").map(|e| e.message.as_str()))
         .unwrap_or_default();
     let lower = message.to_lowercase();
     let (memory, cpu) = (lower.contains("insufficient memory"), lower.contains("insufficient cpu"));
@@ -120,7 +119,7 @@ fn unschedulable(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
         };
         return Some(Diagnosis::new(cause).hint("Weniger anfordern (resources.requests) oder warten, bis Platz frei wird."));
     }
-    let cause = if let Some(claim) = between(&message, "persistentvolumeclaim \"", "\" not found") {
+    let cause = if let Some(claim) = between(message, "persistentvolumeclaim \"", "\" not found") {
         format!("Das Volume „{claim}“ (PVC) gibt es nicht.")
     } else if lower.contains("unbound immediate persistentvolumeclaims") {
         "Das Volume (PVC) des Pods ist noch nicht bereitgestellt.".to_string()
@@ -129,85 +128,64 @@ fn unschedulable(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
     } else if lower.contains("taint") {
         "Die Nodes haben Taints, die der Pod nicht toleriert.".to_string()
     } else {
-        return Some(Diagnosis::new("Der Cluster findet keinen Node für den Pod.").detail(&message));
+        return Some(Diagnosis::new("Der Cluster findet keinen Node für den Pod.").detail(message));
     };
     Some(Diagnosis::new(cause))
 }
 
-/// Ein Eintrag aus dem Zustand des Pods, mit der Spezifikation des gleichnamigen Containers.
-struct Container<'a> {
-    name: String,
-    init: bool,
-    spec: Option<&'a Value>,
-    status: &'a Value,
+/// "Der Container „app“" bzw. "Der Init-Container „migrate“".
+fn subject(c: &Container) -> String {
+    if c.init {
+        format!("Der Init-Container „{}“", c.name)
+    } else {
+        format!("Der Container „{}“", c.name)
+    }
 }
 
-impl Container<'_> {
-    /// "Der Container „app“" bzw. "Der Init-Container „migrate“".
-    fn subject(&self) -> String {
-        if self.init {
-            format!("Der Init-Container „{}“", self.name)
-        } else {
-            format!("Der Container „{}“", self.name)
-        }
-    }
+fn image_of<'a>(c: &Container<'a>) -> &'a str {
+    str_at(c.spec, "/image").or_else(|| c.status.and_then(|s| str_at(s, "/image"))).unwrap_or_default()
+}
 
-    fn image(&self) -> String {
-        self.spec.and_then(|s| text(s, "/image")).or_else(|| text(self.status, "/image")).unwrap_or_default()
-    }
-
-    /// Ein Init-Container, der neben der App weiterläuft (`restartPolicy: Always`).
-    fn is_sidecar(&self) -> bool {
-        self.init && self.spec.and_then(|s| text(s, "/restartPolicy")).as_deref() == Some("Always")
-    }
+/// Ein Init-Container, der neben der App weiterläuft (`restartPolicy: Always`).
+fn is_sidecar(c: &Container) -> bool {
+    c.init && str_at(c.spec, "/restartPolicy") == Some("Always")
 }
 
 /// Init-Container der Reihe nach, dann die übrigen; der erste mit einem Problem zählt.
 fn containers(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
-    for (init, spec_path, status_path) in
-        [(true, "/spec/initContainers", "/status/initContainerStatuses"), (false, "/spec/containers", "/status/containerStatuses")]
-    {
-        for status in list(pod, status_path) {
-            let name = text(status, "/name").unwrap_or_default();
-            let spec = list(pod, spec_path).find(|s| text(s, "/name").as_deref() == Some(name.as_str()));
-            let c = Container { name, init, spec, status };
-            if let Some(d) = container(&c, events) {
-                return Some(d);
-            }
-        }
-    }
-    None
+    kube::containers(pod).find_map(|c| container(&c, events))
 }
 
 fn container(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
-    if let Some(waiting) = c.status.pointer("/state/waiting") {
-        let message = text(waiting, "/message").unwrap_or_default();
-        return match text(waiting, "/reason").unwrap_or_default().as_str() {
-            "ErrImagePull" | "ImagePullBackOff" => Some(image(c, &message, events)),
-            "InvalidImageName" => Some(Diagnosis::new(format!("Der Image-Name „{}“ ist ungültig.", c.image()))),
-            "CreateContainerConfigError" => Some(config(c, &message)),
-            "CreateContainerError" | "RunContainerError" => Some(start_error(c, &message)),
+    let status = c.status?;
+    if let Some(waiting) = status.pointer("/state/waiting") {
+        let message = str_at(waiting, "/message").unwrap_or_default();
+        return match str_at(waiting, "/reason").unwrap_or_default() {
+            "ErrImagePull" | "ImagePullBackOff" => Some(image(c, message, events)),
+            "InvalidImageName" => Some(Diagnosis::new(format!("Der Image-Name „{}“ ist ungültig.", image_of(c)))),
+            "CreateContainerConfigError" => Some(config(c, message)),
+            "CreateContainerError" | "RunContainerError" => Some(start_error(c, message)),
             "CrashLoopBackOff" => Some(crash(c, events)),
             // ContainerCreating, PodInitializing: Das klärt `creating` oder es dauert einfach.
             _ => None,
         };
     }
-    if let Some(t) = c.status.pointer("/state/terminated") {
-        let failed = t.get("exitCode").and_then(Value::as_i64).is_some_and(|code| code != 0);
+    if let Some(t) = status.pointer("/state/terminated") {
+        let failed = i64_at(t, "/exitCode").is_some_and(|code| code != 0);
         return failed.then(|| crash(c, events));
     }
-    if c.init && !c.is_sidecar() && c.status.pointer("/state/running").is_some() {
-        return Some(Diagnosis::new(format!("Der Pod wartet auf den Init-Container „{}“.", c.name)).logs(&c.name, false));
+    if c.init && !is_sidecar(c) && c.running() {
+        return Some(Diagnosis::new(format!("Der Pod wartet auf den Init-Container „{}“.", c.name)).logs(c.name, false));
     }
     None
 }
 
 fn image(c: &Container, waiting: &str, events: &[EventInfo]) -> Diagnosis {
-    let image = c.image();
+    let image = image_of(c);
     // Bei ImagePullBackOff sagt der Zustand nur "Back-off pulling image"; den Grund nennt das Ereignis davor.
     let message = events
         .iter()
-        .find(|e| e.reason == "Failed" && e.message.contains(image.as_str()) && !e.message.contains("Back-off"))
+        .find(|e| e.reason == "Failed" && e.message.contains(image) && !e.message.contains("Back-off"))
         .map(|e| e.message.as_str())
         .unwrap_or(waiting);
     let lower = message.to_lowercase();
@@ -245,31 +223,32 @@ fn config(c: &Container, message: &str) -> Diagnosis {
     if message.contains("runAsNonRoot") {
         return Diagnosis::new("Das Image läuft als root, der Pod verlangt aber runAsNonRoot.");
     }
-    Diagnosis::new(format!("{} lässt sich nicht einrichten.", c.subject())).detail(message)
+    Diagnosis::new(format!("{} lässt sich nicht einrichten.", subject(c))).detail(message)
 }
 
 fn start_error(c: &Container, message: &str) -> Diagnosis {
     let lower = message.to_lowercase();
     if has_any(&lower, &["executable file not found", "no such file or directory"]) {
-        Diagnosis::new(format!("{} findet seinen Startbefehl nicht.", c.subject())).detail(message)
+        Diagnosis::new(format!("{} findet seinen Startbefehl nicht.", subject(c))).detail(message)
     } else {
-        Diagnosis::new(format!("{} lässt sich nicht starten.", c.subject())).detail(message)
+        Diagnosis::new(format!("{} lässt sich nicht starten.", subject(c))).detail(message)
     }
 }
 
 /// Der Container endet und wird neu gestartet.
 fn crash(c: &Container, events: &[EventInfo]) -> Diagnosis {
+    let state = |pointer: &str| c.status.and_then(|s| s.pointer(pointer));
     // Wartet er auf den Neustart, steht das Ende im vorherigen Lauf; ist er gerade beendet, im aktuellen.
-    let (ended, previous) = match c.status.pointer("/state/terminated") {
+    let (ended, previous) = match state("/state/terminated") {
         Some(t) => (Some(t), false),
-        None => (c.status.pointer("/lastState/terminated"), true),
+        None => (state("/lastState/terminated"), true),
     };
-    let subject = c.subject();
+    let subject = subject(c);
     let Some(t) = ended else {
-        return Diagnosis::new(format!("{subject} startet immer wieder neu.")).logs(&c.name, previous);
+        return Diagnosis::new(format!("{subject} startet immer wieder neu.")).logs(c.name, previous);
     };
-    let reason = text(t, "/reason").unwrap_or_default();
-    let code = t.get("exitCode").and_then(Value::as_i64);
+    let reason = str_at(t, "/reason").unwrap_or_default();
+    let code = i64_at(t, "/exitCode");
     if reason == "OOMKilled" {
         let cause = match limit(c, "memory") {
             Some(l) => format!("Zu wenig Speicher: {subject} wurde am Limit von {l} beendet (OOMKilled)."),
@@ -277,8 +256,8 @@ fn crash(c: &Container, events: &[EventInfo]) -> Diagnosis {
         };
         return Diagnosis::new(cause).hint("Das Limit erhöhen oder den Speicherbedarf senken.");
     }
-    if matches!(reason.as_str(), "StartError" | "ContainerCannotRun") {
-        return start_error(c, &text(t, "/message").unwrap_or_default());
+    if matches!(reason, "StartError" | "ContainerCannotRun") {
+        return start_error(c, str_at(t, "/message").unwrap_or_default());
     }
     // Eine fehlschlagende Probe beendet den Container von außen: SIGTERM (143) oder SIGKILL (137).
     if matches!(code, Some(137 | 143)) {
@@ -294,7 +273,7 @@ fn crash(c: &Container, events: &[EventInfo]) -> Diagnosis {
         Some(n) => format!("{subject} stürzt ab (Exit-Code {n})."),
         None => format!("{subject} stürzt ab."),
     };
-    Diagnosis::new(cause).logs(&c.name, previous)
+    Diagnosis::new(cause).logs(c.name, previous)
 }
 
 fn killed_by_probe(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
@@ -302,11 +281,11 @@ fn killed_by_probe(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
         let prefix = format!("{kind} probe failed");
         let Some(e) = events.iter().find(|e| e.reason == "Unhealthy" && e.message.starts_with(&prefix)) else { continue };
         let why = probe_failure(&e.message);
-        let target = c.spec.and_then(|s| s.get(field)).and_then(probe_target).map(|t| format!(" ({t})")).unwrap_or_default();
+        let target = c.spec.get(field).and_then(probe_target).map(|t| format!(" ({t})")).unwrap_or_default();
         let restart = format!("OpenShift startet „{}“ deshalb neu.", c.name);
         let slow = matches!(why.as_str(), "Verbindung abgelehnt" | "keine Antwort in der Zeit");
         let hint = if slow { format!("{restart} Braucht die App länger zum Start, gib ihr mit einer startupProbe mehr Zeit.") } else { restart };
-        return Some(Diagnosis::new(format!("Die {label}{target} schlägt fehl: {why}.")).hint(hint).logs(&c.name, true));
+        return Some(Diagnosis::new(format!("Die {label}{target} schlägt fehl: {why}.")).hint(hint).logs(c.name, true));
     }
     None
 }
@@ -315,7 +294,7 @@ fn killed_by_probe(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
 fn creating(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
     let stuck = list(pod, "/status/initContainerStatuses")
         .chain(list(pod, "/status/containerStatuses"))
-        .any(|s| text(s, "/state/waiting/reason").as_deref() == Some("ContainerCreating"));
+        .any(|s| str_at(s, "/state/waiting/reason") == Some("ContainerCreating"));
     if !stuck {
         return None;
     }
@@ -338,32 +317,21 @@ fn creating(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
 
 /// Der Container läuft, ist aber nicht bereit.
 fn not_ready(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
-    let status = list(pod, "/status/containerStatuses")
-        .find(|s| s.pointer("/state/running").is_some() && s.get("ready").and_then(Value::as_bool) != Some(true))?;
-    let name = text(status, "/name").unwrap_or_default();
+    let c = kube::containers(pod).find(|c| !c.init && c.running() && !c.status.is_some_and(|s| is_true(s, "/ready")))?;
     let e = events.iter().find(|e| e.reason == "Unhealthy" && e.message.starts_with("Readiness probe failed"))?;
-    let target = list(pod, "/spec/containers")
-        .find(|s| text(s, "/name").as_deref() == Some(name.as_str()))
-        .and_then(|s| s.get("readinessProbe"))
-        .and_then(probe_target)
-        .map(|t| format!(" ({t})"))
-        .unwrap_or_default();
+    let target = c.spec.get("readinessProbe").and_then(probe_target).map(|t| format!(" ({t})")).unwrap_or_default();
     Some(
         Diagnosis::new(format!("Die Readiness-Probe{target} schlägt fehl: {}.", probe_failure(&e.message)))
             .hint("Solange bekommt der Pod keine Anfragen.")
-            .logs(&name, false),
+            .logs(c.name, false),
     )
 }
 
 /// Was eine Probe prüft, etwa "GET /ready auf Port 8080".
 fn probe_target(probe: &Value) -> Option<String> {
-    let port = |v: &Value| match v.get("port") {
-        Some(Value::Number(n)) => n.to_string(),
-        Some(Value::String(s)) => s.clone(),
-        _ => "?".into(),
-    };
+    let port = |v: &Value| PortRef::at(v, "/port").map_or_else(|| "?".into(), |p| p.to_string());
     if let Some(h) = probe.get("httpGet") {
-        return Some(format!("GET {} auf Port {}", text(h, "/path").unwrap_or_else(|| "/".into()), port(h)));
+        return Some(format!("GET {} auf Port {}", str_at(h, "/path").unwrap_or("/"), port(h)));
     }
     if let Some(t) = probe.get("tcpSocket") {
         return Some(format!("TCP auf Port {}", port(t)));
@@ -400,7 +368,7 @@ fn requests(pod: &Value, resource: &str) -> Option<String> {
 }
 
 fn limit(c: &Container, resource: &str) -> Option<String> {
-    c.spec.and_then(|s| quantity(s, "limits", resource))
+    quantity(c.spec, "limits", resource)
 }
 
 fn quantity(container: &Value, kind: &str, resource: &str) -> Option<String> {

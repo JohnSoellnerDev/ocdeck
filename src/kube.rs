@@ -1,0 +1,265 @@
+//! Kubernetes-Objekte holen (`oc get … -o json`) und in ihrem JSON lesen.
+//!
+//! Das ist die unterste Schicht für alles, was ocdeck im Cluster liest, und braucht selbst nur `oc`.
+//! Debuggen, Umleiten und Actuator stehen darauf, und `cluster` baut aus allem zusammen die Listen
+//! der Oberfläche.
+
+use std::fmt;
+
+use serde_json::Value;
+
+use crate::{oc::Oc, Error};
+
+/// Liest die JSON-Ausgabe von `oc`.
+pub fn parse(json: &str) -> Result<Value, Error> {
+    serde_json::from_str(json).map_err(|e| Error::other(format!("Unerwartete Ausgabe von oc: {e}")))
+}
+
+/// `oc get` im Namespace als JSON, etwa für `["deployment/payment-api"]` oder `["pods", "--selector=app=x"]`.
+pub async fn get_json(oc: &Oc, context: &str, namespace: &str, what: &[&str]) -> Result<Value, Error> {
+    let ns = format!("--namespace={namespace}");
+    let args: Vec<&str> = ["get"].into_iter().chain(what.iter().copied()).chain([ns.as_str(), "-o", "json"]).collect();
+    parse(&oc.run(Some(context), &args).await?)
+}
+
+/// Die Pods, die ein Workload oder Service über seinen Selector auswählt. Ohne Selector sind es
+/// keine (`oc get pods --selector=` gäbe alle Pods des Namespace zurück).
+pub async fn pods_of(oc: &Oc, context: &str, namespace: &str, object: &Value) -> Result<Vec<Value>, Error> {
+    let selector = selector(object);
+    if selector.is_empty() {
+        return Ok(Vec::new());
+    }
+    let labels = selector.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",");
+    let pods = get_json(oc, context, namespace, &["pods", &format!("--selector={labels}")]).await?;
+    Ok(items(&pods).cloned().collect())
+}
+
+/// Die bereiten Pods eines Workloads, der jüngste zuerst.
+pub async fn ready_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<Vec<Value>, Error> {
+    Ok(newest_first(pods_of(oc, context, namespace, workload).await?, is_ready))
+}
+
+/// Der Text unter `pointer`.
+pub fn str_at<'a>(v: &'a Value, pointer: &str) -> Option<&'a str> {
+    v.pointer(pointer)?.as_str()
+}
+
+/// Der Text unter `pointer` als eigener `String`.
+pub fn text(v: &Value, pointer: &str) -> Option<String> {
+    str_at(v, pointer).map(str::to_string)
+}
+
+pub fn u64_at(v: &Value, pointer: &str) -> Option<u64> {
+    v.pointer(pointer)?.as_u64()
+}
+
+pub fn i64_at(v: &Value, pointer: &str) -> Option<i64> {
+    v.pointer(pointer)?.as_i64()
+}
+
+/// Eine Portnummer unter `pointer`; was nicht in einen Port passt, zählt nicht.
+pub fn port_at(v: &Value, pointer: &str) -> Option<u16> {
+    u16::try_from(u64_at(v, pointer)?).ok()
+}
+
+/// Steht unter `pointer` `true`? Fehlt der Wert, nein.
+pub fn is_true(v: &Value, pointer: &str) -> bool {
+    v.pointer(pointer).and_then(Value::as_bool) == Some(true)
+}
+
+/// Die Einträge einer Liste, wie `oc get KIND -o json` sie liefert.
+pub fn items(v: &Value) -> impl Iterator<Item = &Value> {
+    list(v, "/items")
+}
+
+pub fn list<'a>(v: &'a Value, pointer: &str) -> impl Iterator<Item = &'a Value> {
+    v.pointer(pointer).and_then(Value::as_array).into_iter().flatten()
+}
+
+/// Der Eintrag `name` der Liste unter `pointer`, etwa ein Container oder eine Variable.
+pub fn named<'a>(v: &'a Value, pointer: &str, name: &str) -> Option<&'a Value> {
+    list(v, pointer).find(|e| str_at(e, "/name") == Some(name))
+}
+
+/// Die Zuordnung unter `pointer` (Labels, Selector) als Paare; Werte, die kein Text sind, fehlen.
+pub fn labels(v: &Value, pointer: &str) -> Vec<(String, String)> {
+    v.pointer(pointer)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+        .collect()
+}
+
+pub fn annotation<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.pointer("/metadata/annotations")?.get(key)?.as_str()
+}
+
+/// Die Bedingung `kind` (etwa `Ready`) unter `/status/conditions`, falls sie `status` hat.
+pub fn condition<'a>(v: &'a Value, kind: &str, status: &str) -> Option<&'a Value> {
+    list(v, "/status/conditions").find(|c| str_at(c, "/type") == Some(kind) && str_at(c, "/status") == Some(status))
+}
+
+/// Labels, mit denen ein Workload oder Service seine Pods auswählt: `matchLabels` bei Deployment und
+/// StatefulSet, sonst der Selector selbst (Service, DeploymentConfig).
+pub fn selector(object: &Value) -> Vec<(String, String)> {
+    let matched = labels(object, "/spec/selector/matchLabels");
+    if matched.is_empty() { labels(object, "/spec/selector") } else { matched }
+}
+
+/// Der erste Container im Pod-Template eines Workloads (`oc get deployment/NAME -o json`). Dort
+/// läuft die App; Sidecars hängt der Cluster erst an die Pods selbst.
+pub fn app_container(workload: &Value) -> Option<&Value> {
+    list(workload, "/spec/template/spec/containers").next()
+}
+
+/// Kennung eines Workloads über Cluster und Namespace hinweg, etwa für Zwischenspeicher.
+pub fn workload_key(context: &str, namespace: &str, target: &str) -> String {
+    format!("{context}|{namespace}|{target}")
+}
+
+/// Ein Container eines Pods: seine Spezifikation und, sobald es ihn gibt, sein Zustand.
+pub struct Container<'a> {
+    pub name: &'a str,
+    pub init: bool,
+    pub spec: &'a Value,
+    pub status: Option<&'a Value>,
+}
+
+impl Container<'_> {
+    pub fn running(&self) -> bool {
+        self.status.is_some_and(|s| s.pointer("/state/running").is_some())
+    }
+}
+
+/// Die Container eines Pods, die Init-Container zuerst, jeweils in der Reihenfolge der Spezifikation.
+pub fn containers(pod: &Value) -> impl Iterator<Item = Container<'_>> {
+    [(true, "/spec/initContainers", "/status/initContainerStatuses"), (false, "/spec/containers", "/status/containerStatuses")]
+        .into_iter()
+        .flat_map(move |(init, spec_path, status_path)| {
+            list(pod, spec_path).map(move |spec| {
+                let name = str_at(spec, "/name").unwrap_or_default();
+                Container { name, init, spec, status: named(pod, status_path, name) }
+            })
+        })
+}
+
+/// Die Ports aller Container eines Pods.
+pub fn pod_ports(pod: &Value) -> impl Iterator<Item = &Value> {
+    list(pod, "/spec/containers").flat_map(|c| list(c, "/ports"))
+}
+
+/// Läuft der Pod und wird nicht gerade beendet?
+pub fn is_running(pod: &Value) -> bool {
+    pod.pointer("/metadata/deletionTimestamp").is_none() && str_at(pod, "/status/phase") == Some("Running")
+}
+
+/// Läuft der Pod, ist bereit und wird nicht gerade beendet?
+pub fn is_ready(pod: &Value) -> bool {
+    is_running(pod) && condition(pod, "Ready", "True").is_some()
+}
+
+/// Die Pods, für die `choose` gilt, der jüngste zuerst.
+pub fn newest_first(mut pods: Vec<Value>, choose: fn(&Value) -> bool) -> Vec<Value> {
+    pods.retain(choose);
+    pods.sort_by(|a, b| str_at(b, "/metadata/creationTimestamp").cmp(&str_at(a, "/metadata/creationTimestamp")));
+    pods
+}
+
+/// Ein Port als Zahl oder als Name eines Container-Ports (`IntOrString`), etwa `targetPort` eines
+/// Service oder `port` einer Probe.
+#[derive(Debug, PartialEq)]
+pub enum PortRef {
+    Number(u16),
+    Name(String),
+}
+
+impl PortRef {
+    pub fn at(v: &Value, pointer: &str) -> Option<Self> {
+        match v.pointer(pointer)? {
+            Value::Number(n) => Some(Self::Number(u16::try_from(n.as_u64()?).ok()?)),
+            Value::String(s) => Some(s.parse().map_or_else(|_| Self::Name(s.clone()), Self::Number)),
+            _ => None,
+        }
+    }
+
+    /// Die Nummer; einen Namen über `ports`, Einträge von `containers[].ports`.
+    pub fn resolve<'a>(&self, mut ports: impl Iterator<Item = &'a Value>) -> Option<u16> {
+        match self {
+            Self::Number(n) => Some(*n),
+            Self::Name(name) => ports.find(|p| str_at(p, "/name") == Some(name)).and_then(|p| port_at(p, "/containerPort")),
+        }
+    }
+}
+
+impl fmt::Display for PortRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Number(n) => write!(f, "{n}"),
+            Self::Name(name) => f.write_str(name),
+        }
+    }
+}
+
+/// Wohin ein Service seinen Port `port` weitergibt: `targetPort`, ohne Angabe derselbe Port.
+/// `None`, wenn der Service `port` nicht hat.
+pub fn target_port(service: &Value, port: u16) -> Option<PortRef> {
+    let entry = list(service, "/spec/ports").find(|p| port_at(p, "/port") == Some(port))?;
+    Some(PortRef::at(entry, "/targetPort").unwrap_or(PortRef::Number(port)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn workloads_and_services_select_their_pods() {
+        let deploy = json!({"spec": {"selector": {"matchLabels": {"app": "x"}}}});
+        assert_eq!(selector(&deploy), vec![("app".to_string(), "x".to_string())]);
+        let dc = json!({"spec": {"selector": {"deploymentconfig": "x"}}});
+        assert_eq!(selector(&dc), vec![("deploymentconfig".to_string(), "x".to_string())]);
+        assert!(selector(&json!({"spec": {"ports": [{"port": 8080}]}})).is_empty());
+    }
+
+    #[test]
+    fn a_service_port_leads_to_a_container_port() {
+        let svc = json!({"spec": {"ports": [
+            {"name": "http", "port": 8080, "targetPort": "web"}, {"port": 9090, "targetPort": 9091}, {"port": 7000}]}});
+        assert_eq!(target_port(&svc, 8080), Some(PortRef::Name("web".into())));
+        assert_eq!(target_port(&svc, 9090), Some(PortRef::Number(9091)));
+        assert_eq!(target_port(&svc, 7000), Some(PortRef::Number(7000)));
+        assert_eq!(target_port(&svc, 1234), None);
+
+        let pod = json!({"spec": {"containers": [{"ports": [{"name": "web", "containerPort": 8443}, {"containerPort": 9000}]}]}});
+        assert_eq!(PortRef::Name("web".into()).resolve(pod_ports(&pod)), Some(8443));
+        assert_eq!(PortRef::Name("admin".into()).resolve(pod_ports(&pod)), None);
+        assert_eq!(PortRef::at(&json!({"port": "8080"}), "/port"), Some(PortRef::Number(8080)));
+    }
+
+    #[test]
+    fn containers_pair_spec_and_state() {
+        let pod = json!({
+            "spec": {"initContainers": [{"name": "migrate"}], "containers": [{"name": "app"}, {"name": "proxy"}]},
+            "status": {"initContainerStatuses": [{"name": "migrate", "state": {"terminated": {}}}],
+                "containerStatuses": [{"name": "proxy", "state": {"running": {}}}]}
+        });
+        let seen: Vec<(&str, bool, bool, bool)> = containers(&pod).map(|c| (c.name, c.init, c.status.is_some(), c.running())).collect();
+        assert_eq!(seen, [("migrate", true, true, false), ("app", false, false, false), ("proxy", false, true, true)]);
+    }
+
+    #[test]
+    fn the_newest_ready_pod_comes_first() {
+        let ready = |name: &str, created: &str| json!({
+            "metadata": {"name": name, "creationTimestamp": created},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+        });
+        let mut terminating = ready("neu-aber-endet", "2026-11-13T12:00:00Z");
+        terminating["metadata"]["deletionTimestamp"] = json!("2026-11-13T12:05:00Z");
+        let mut starting = ready("startet-noch", "2026-11-13T12:10:00Z");
+        starting["status"]["conditions"] = json!([{"type": "Ready", "status": "False"}]);
+        let pods = vec![ready("alt", "2026-11-13T09:00:00Z"), ready("neu", "2026-11-13T11:00:00Z"), terminating, starting];
+        let names: Vec<String> = newest_first(pods, is_ready).iter().filter_map(|p| text(p, "/metadata/name")).collect();
+        assert_eq!(names, ["neu", "alt"]);
+    }
+}
