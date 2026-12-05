@@ -123,6 +123,19 @@ struct Spec {
     drain: bool,
 }
 
+/// Ein Forward außerhalb der Profile, etwa zum Debug-Agenten.
+pub struct Extra<'a> {
+    pub context: &'a str,
+    pub namespace: &'a str,
+    pub target: &'a str,
+    pub remote_port: u16,
+    pub local_port: u16,
+    /// Statt des jüngsten bereiten Pods: der jüngste, für den das gilt, bereit oder nicht.
+    pub choose: Option<fn(&Value) -> bool>,
+    /// Bis zuletzt bei einem Pod bleiben, der beendet wird (siehe `Spec::drain`).
+    pub drain: bool,
+}
+
 /// Wohin der nächste `oc port-forward` zeigt.
 enum Plan {
     /// Auf einen ausgesuchten Pod, der dann beobachtet wird.
@@ -208,45 +221,18 @@ impl ForwardManager {
         });
     }
 
-    /// Ein Forward außerhalb der Profile, etwa zum Debug-Agenten. `key` darf keinem Profil gehören.
-    /// Mit `choose` zeigt er auf den jüngsten Pod, für den es gilt, auch wenn der noch nicht bereit
-    /// ist; ohne auf einen bereiten Pod wie ein Forward eines Profils.
-    #[allow(clippy::too_many_arguments)]
-    pub fn start_extra(
-        &self,
-        key: Key,
-        context: &str,
-        namespace: &str,
-        target: &str,
-        remote_port: u16,
-        local_port: u16,
-        choose: Option<fn(&Value) -> bool>,
-    ) {
+    /// Startet einen Forward außerhalb der Profile. `key` darf keinem Profil gehören.
+    pub fn start_extra(&self, key: Key, extra: Extra) {
         self.launch(Spec {
             key,
-            context: context.to_string(),
-            namespace: namespace.to_string(),
-            target: target.to_string(),
-            remote_port,
-            local_port,
+            context: extra.context.to_string(),
+            namespace: extra.namespace.to_string(),
+            target: extra.target.to_string(),
+            remote_port: extra.remote_port,
+            local_port: extra.local_port,
             host: None,
-            choose,
-            drain: false,
-        });
-    }
-
-    /// Wie `start_extra` mit `choose`, bleibt aber bis zuletzt bei einem Pod, der beendet wird (siehe `Spec::drain`).
-    pub fn start_draining(&self, key: Key, context: &str, namespace: &str, target: &str, remote_port: u16, local_port: u16, choose: fn(&Value) -> bool) {
-        self.launch(Spec {
-            key,
-            context: context.to_string(),
-            namespace: namespace.to_string(),
-            target: target.to_string(),
-            remote_port,
-            local_port,
-            host: None,
-            choose: Some(choose),
-            drain: true,
+            choose: extra.choose,
+            drain: extra.drain,
         });
     }
 
