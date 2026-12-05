@@ -704,7 +704,8 @@ async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
             };
             let mut listener = match started {
                 Ok(l) => l,
-                Err(message) => return Ended::Broken { message, ran: false },
+                Err(e) if is_hopeless(e.kind) => return Ended::Hopeless(e.message),
+                Err(e) => return Ended::Broken { message: e.message, ran: false },
             };
             let ended = port_forward(run, &pod_ref, listener.port, Some(&mut listener)).await;
             listener.stop().await;
@@ -715,13 +716,13 @@ async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
 }
 
 /// Startet `socat` im Pod und wartet, bis es lauscht. Ist der gewürfelte Port dort belegt, kommt der nächste dran.
-async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str) -> Result<PodListener, String> {
+async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str) -> Result<PodListener, Error> {
     let ns = format!("--namespace={}", spec.namespace);
     for _ in 0..3 {
         let port = relay::random_port();
         let script = relay::listener_script(port, host, spec.remote_port);
         let args = Oc::full_args(Some(&spec.context), &["exec", "-i", &ns, pod_ref, "--", "sh", "-c", &script]);
-        let (mut child, mut entry) = shared.oc.start(&args, with_stdin).map_err(|e| e.message)?;
+        let (mut child, mut entry) = shared.oc.start(&args, with_stdin)?;
         let stdin = child.stdin.take();
         let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
         let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
@@ -753,10 +754,10 @@ async fn start_listener(shared: &Shared, spec: &Spec, pod_ref: &str, host: &str)
         let message = format!("socat ließ sich im Pod nicht starten: {cause}");
         entry.finish(None, Some(message.clone()));
         if !text.contains("Address already in use") {
-            return Err(message);
+            return Err(Error::other(message));
         }
     }
-    Err("Im Pod war kein Port für socat frei".to_string())
+    Err(Error::other("Im Pod war kein Port für socat frei"))
 }
 
 /// Ohne socat: ocdeck lauscht selbst und reicht jede Verbindung über ein eigenes `oc exec` in den Pod.
