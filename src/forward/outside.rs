@@ -5,8 +5,9 @@
 //! Fehlt `socat`, lauscht ocdeck selbst auf dem lokalen Port und startet je Verbindung ein
 //! `oc exec`, das im Pod mit `bash` oder `nc` zur Adresse verbindet.
 //!
-//! Adresse und Port sind beim Speichern geprüft (`profiles::valid_host`); nur deshalb dürfen
-//! sie hier ohne Anführungszeichen in die Befehle für den Pod.
+//! Die Adresse geht ohne Anführungszeichen in die Befehle für den Pod. Deshalb prüft `via_pod`
+//! sie vor jedem Versuch (`profiles::valid_host`): Eine von Hand geänderte Profildatei kommt an
+//! der Prüfung beim Speichern vorbei.
 
 use std::{sync::Arc, time::Duration};
 
@@ -40,8 +41,6 @@ const LINGER: Duration = Duration::from_secs(2);
 impl Supervisor {
     /// Forward auf eine Adresse außerhalb: prüft, womit der Pod sie erreicht, und wählt danach den Weg.
     pub(super) async fn via_pod(&mut self, host: &str) -> Ended {
-        // Die Adresse wird Teil eines Befehls im Pod. Geprüft ist sie beim Speichern; eine von Hand geänderte
-        // Profildatei kommt daran aber vorbei.
         if !valid_host(host) {
             return Ended::Hopeless(format!("„{host}“ ist keine gültige Adresse"));
         }
@@ -130,6 +129,8 @@ pub(super) struct PodListener {
     _out: Lines<BufReader<ChildStdout>>,
     err: Lines<BufReader<ChildStderr>>,
     port: u16,
+    /// `host:port`, wohin socat weiterreicht.
+    address: String,
     /// Der Eintrag im Befehlsprotokoll; er endet mit dem Lauscher.
     _entry: LogEntry,
 }
@@ -144,11 +145,15 @@ impl PodListener {
     }
 }
 
-/// Nächste Meldung des Lauschers; `None`, sobald er beendet ist. Ohne Lauscher kommt nie etwas.
-pub(super) async fn listener_line(listener: &mut Option<&mut PodListener>) -> Option<String> {
-    match listener {
-        Some(l) => l.err.next_line().await.ok().flatten(),
-        None => std::future::pending().await,
+/// Nächstes Problem, das der Lauscher meldet: Eine Verbindung zur Adresse kam nicht zustande.
+/// `None`, sobald er beendet ist. Ohne Lauscher kommt nie etwas.
+pub(super) async fn listener_problem(listener: &mut Option<&mut PodListener>) -> Option<String> {
+    let Some(l) = listener else { return std::future::pending().await };
+    loop {
+        let line = l.err.next_line().await.ok().flatten()?;
+        if !line.trim().is_empty() {
+            return Some(format!("{}: {}", l.address, reason(&line)));
+        }
     }
 }
 
@@ -178,7 +183,8 @@ async fn start_listener(oc: &Oc, pod: &PodContainer, host: &str, port: u16) -> R
         .await
         .unwrap_or(false);
         if ready {
-            return Ok(PodListener { child, stdin, _out: out, err, port: listen, _entry: entry });
+            let address = format!("{host}:{port}");
+            return Ok(PodListener { child, stdin, _out: out, err, port: listen, address, _entry: entry });
         }
         // Nicht gestartet: Der Grund steht in der Fehlerausgabe.
         drop(stdin);
@@ -261,7 +267,7 @@ fn parse_probe(output: &str) -> Option<Probe> {
 }
 
 /// Macht aus der Fehlerausgabe von socat, bash oder nc einen kurzen Grund.
-pub(super) fn reason(text: &str) -> String {
+fn reason(text: &str) -> String {
     let t = text.to_lowercase();
     let known = if t.contains("refused") {
         "Verbindung abgelehnt"

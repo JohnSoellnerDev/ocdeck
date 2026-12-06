@@ -262,7 +262,8 @@ impl ForwardManager {
         running.insert(key, Running { stop, task });
     }
 
-    /// Stoppt einen einzelnen Forward; die übrigen des Profils laufen weiter.
+    /// Stoppt einen einzelnen Forward; die übrigen des Profils laufen weiter. Einer aus einem Profil
+    /// bleibt als „gestoppt“ stehen, einer außerhalb der Profile verschwindet.
     pub async fn stop(&self, key: &Key) {
         let stopped: Vec<(Key, Running)> = self.running.lock().unwrap().remove(key).map(|r| (key.clone(), r)).into_iter().collect();
         self.finish(stopped).await;
@@ -293,7 +294,6 @@ impl ForwardManager {
             let running = self.running.lock().unwrap();
             if !running.contains_key(&key) {
                 self.shared.publish(ForwardStatus::new(key.clone(), FwState::Stopped));
-                // Einer aus einem Profil zeigt danach „gestoppt“, einer außerhalb verschwindet ganz.
                 if key.owner.profile().is_none() {
                     self.shared.states.0.lock().unwrap().remove(&key);
                 }
@@ -372,8 +372,14 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
     Ok(Plan::Pod { pod: name, port })
 }
 
-/// Eine Zeile des Beobachters (siehe `Supervisor::watch`): "TYP|Löschzeitpunkt|Phase". Mit `drain`
-/// zählt erst das Ende, nicht schon der Beginn des Beendens.
+/// Der Beobachter eines Pods; er schreibt je Änderung eine Zeile "TYP|Löschzeitpunkt|Phase".
+fn watch_args(context: &str, namespace: &str, pod: &str) -> Vec<String> {
+    let template = r#"jsonpath={.type}|{.object.metadata.deletionTimestamp}|{.object.status.phase}{"\n"}"#;
+    Oc::in_namespace(context, namespace, &["get", "pod", pod], &["--watch", "--output-watch-events", "-o", template])
+}
+
+/// Eine Zeile des Beobachters (siehe `watch_args`). Mit `drain` zählt erst das Ende, nicht schon
+/// der Beginn des Beendens.
 fn pod_is_gone(line: &str, drain: bool) -> bool {
     let mut parts = line.trim().split('|');
     let kind = parts.next().unwrap_or_default();
@@ -576,9 +582,7 @@ impl Supervisor {
     /// Beobachtet `pod` im Hintergrund und meldet über `halt.gone`, sobald er beendet wird (mit
     /// `drain`: sobald er weg ist).
     fn watch(&self, pod: &str) -> JoinHandle<()> {
-        let template = r#"jsonpath={.type}|{.object.metadata.deletionTimestamp}|{.object.status.phase}{"\n"}"#;
-        let flags = ["--watch", "--output-watch-events", "-o", template];
-        let args = Oc::in_namespace(&self.spec.context, &self.spec.namespace, &["get", "pod", pod], &flags);
+        let args = watch_args(&self.spec.context, &self.spec.namespace, pod);
         tokio::spawn(watch_pod(self.shared.oc.clone(), args, self.spec.drain, self.halt.gone.clone()))
     }
 
@@ -631,12 +635,10 @@ impl Supervisor {
                     Ok(Some(_)) => {}
                     _ => err_open = false,
                 },
-                line = outside::listener_line(&mut listener) => match line {
-                    // socat meldet, dass eine Verbindung zur Adresse nicht zustande kam.
-                    Some(l) => {
-                        if self.stood && !l.trim().is_empty() {
-                            let host = self.spec.host.as_deref().unwrap_or_default();
-                            self.active(Some(format!("{host}:{}: {}", self.spec.remote_port, outside::reason(&l))));
+                problem = outside::listener_problem(&mut listener) => match problem {
+                    Some(problem) => {
+                        if self.stood {
+                            self.active(Some(problem));
                         }
                     }
                     None => break Err(Ended::Broken("socat im Pod wurde beendet".to_string())),
