@@ -363,9 +363,7 @@
               ondownload={download}
               onremove={remove}
               {uploads}
-              onchanged={async (dir) => {
-                await reload([dir]);
-              }}
+              onchanged={(dir) => reload([dir])}
             />
           {:else}
             <FileEditor
