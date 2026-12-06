@@ -130,7 +130,8 @@ pub async fn launch(options: &Options) -> Result<Instance, Error> {
             }
         }
     }
-    // Räumt Einträge weg, deren Profile es nicht mehr gibt.
+    // Die gemerkte Liste ist ab jetzt, was wirklich läuft: Forwards, deren Profil oder Forward es
+    // nicht mehr gibt, fallen heraus, und ohne `restore` alle.
     app.remember_running();
 
     let runtime = runtime::Runtime { port, token, pid: std::process::id(), version: Some(runtime::VERSION.into()) };

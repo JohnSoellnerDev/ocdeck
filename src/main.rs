@@ -152,9 +152,7 @@ async fn ensure_running(options: &Options) -> Result<Runtime, Error> {
         // weiterlaufen, wenn der Aufrufer endet oder sein Fenster geschlossen wird. Mit
         // DETACHED_PROCESS hätte es gar keine Konsole, dann öffnete jedes `oc`, das es startet, ein Fenster.
         use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
         let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
         // Manche Aufrufer (IDEs, CI-Dienste) beenden mit sich alle Prozesse ihres Jobs. Aus dem Job
         // heraus geht es nur, wenn er das erlaubt; sonst Start im Job.

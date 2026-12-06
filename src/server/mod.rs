@@ -183,7 +183,7 @@ async fn download_file(State(app): State<AppState>, Query(q): Query<TicketQuery>
 }
 
 async fn session() -> ApiResult {
-    Ok(Json(json!({"version": env!("CARGO_PKG_VERSION")})))
+    Ok(Json(json!({"version": crate::runtime::VERSION})))
 }
 
 async fn commands(State(app): State<AppState>) -> ApiResult {
