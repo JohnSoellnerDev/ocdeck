@@ -71,6 +71,7 @@
               void attempt(() => shareProfile(profile));
             }}><Icon name="share" />Teilen</button
           >
+          <!-- Die Fenster-Hülle speichert keine Downloads. -->
           {#if !inApp}
             <button
               role="menuitem"

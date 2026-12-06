@@ -21,6 +21,7 @@
     ui,
     type ExplorerTab,
   } from './state.svelte';
+  import { readJson, writeJson } from './stored';
   import type { PodInfo, RouteInfo, ServiceInfo, WorkloadInfo } from './types';
 
   const REFRESH_MS = 5000;
@@ -45,21 +46,6 @@
   // Es zählt nur die Antwort auf den letzten Abruf; ein Wechsel von Cluster oder Namespace sagt ihn ab.
   const nsRequest = new Newest();
   const dataRequest = new Newest();
-
-  function readJson<T>(key: string, fallback: T): T {
-    try {
-      return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback;
-    } catch {
-      return fallback;
-    }
-  }
-  function writeJson(key: string, value: unknown) {
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-      // Dann gilt es nur bis zum Neuladen.
-    }
-  }
 
   const isFav = (ns: string) => isFavorite(ui.context, ns);
 
