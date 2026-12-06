@@ -6,7 +6,6 @@
 //! die nur vom Cluster aus erreichbar ist; dann nennt `target` den Pod, über den es läuft.
 
 use std::{
-    fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -211,18 +210,9 @@ pub struct Store {
 
 impl Store {
     /// Lädt die Profile aus `dir`. Eine fehlende Datei bedeutet: noch keine Profile.
-    /// Eine beschädigte Datei ist ein Fehler, damit sie nicht stillschweigend überschrieben wird.
     pub fn load(dir: &Path) -> Result<Self, Error> {
         let path = dir.join("profiles.json");
-        let profiles = match fs::read_to_string(&path) {
-            Ok(text) => {
-                serde_json::from_str::<FileFormat>(&text)
-                    .map_err(|e| Error::io(format!("{} ist beschädigt: {e}", path.display())))?
-                    .profiles
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(Error::io(format!("{} lässt sich nicht lesen: {e}", path.display()))),
-        };
+        let profiles = disk::read_json::<FileFormat>(&path)?.map_or_else(Vec::new, |f| f.profiles);
         Ok(Self { path, profiles: Mutex::new(profiles) })
     }
 
@@ -236,39 +226,40 @@ impl Store {
 
     pub fn create(&self, input: ProfileInput) -> Result<Profile, Error> {
         let profile = build(new_id(), input)?;
-        let mut all = self.profiles.lock().unwrap();
-        let mut next = all.clone();
-        next.push(profile.clone());
-        self.write(&next)?;
-        *all = next;
-        Ok(profile)
+        self.change(|all| {
+            all.push(profile.clone());
+            Ok(profile)
+        })
     }
 
     pub fn update(&self, id: &str, input: ProfileInput) -> Result<Profile, Error> {
-        let mut all = self.profiles.lock().unwrap();
-        let index = all.iter().position(|p| p.id == id).ok_or_else(missing)?;
-        let profile = build(id.to_string(), input)?;
-        let mut next = all.clone();
-        next[index] = profile.clone();
-        self.write(&next)?;
-        *all = next;
-        Ok(profile)
+        self.change(|all| {
+            let stored = all.iter_mut().find(|p| p.id == id).ok_or_else(missing)?;
+            *stored = build(id.to_string(), input)?;
+            Ok(stored.clone())
+        })
     }
 
     pub fn delete(&self, id: &str) -> Result<(), Error> {
-        let mut all = self.profiles.lock().unwrap();
-        let next: Vec<Profile> = all.iter().filter(|p| p.id != id).cloned().collect();
-        if next.len() == all.len() {
-            return Err(missing());
-        }
-        self.write(&next)?;
-        *all = next;
-        Ok(())
+        self.change(|all| {
+            let before = all.len();
+            all.retain(|p| p.id != id);
+            if all.len() == before {
+                return Err(missing());
+            }
+            Ok(())
+        })
     }
 
-    fn write(&self, profiles: &[Profile]) -> Result<(), Error> {
-        disk::write_json(&self.path, &FileFormat { version: 1, profiles: profiles.to_vec() })
-            .map_err(|e| Error::io(format!("Profile konnten nicht gespeichert werden ({}): {e}", self.path.display())))
+    /// Ändert die Profile und schreibt sie. Scheitert die Änderung oder das Schreiben, bleibt alles, wie es war.
+    fn change<T>(&self, edit: impl FnOnce(&mut Vec<Profile>) -> Result<T, Error>) -> Result<T, Error> {
+        let mut all = self.profiles.lock().unwrap();
+        let mut next = all.clone();
+        let result = edit(&mut next)?;
+        disk::write_json(&self.path, &FileFormat { version: 1, profiles: next.clone() })
+            .map_err(|e| Error::io(format!("Profile konnten nicht gespeichert werden ({}): {e}", self.path.display())))?;
+        *all = next;
+        Ok(result)
     }
 }
 
@@ -280,6 +271,7 @@ fn missing() -> Error {
 mod tests {
     use super::*;
     use crate::ErrorKind;
+    use std::fs;
 
     fn input(forwards: Vec<ForwardInput>) -> ProfileInput {
         ProfileInput {

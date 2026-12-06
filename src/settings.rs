@@ -2,7 +2,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -91,11 +90,7 @@ pub struct SettingsStore {
 impl SettingsStore {
     pub fn load(dir: &Path) -> Result<Self, Error> {
         let path = dir.join("settings.json");
-        let data = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| Error::io(format!("{} ist beschädigt: {e}", path.display())))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
-            Err(e) => return Err(Error::io(format!("{} lässt sich nicht lesen: {e}", path.display()))),
-        };
+        let data = disk::read_json(&path)?.unwrap_or_default();
         Ok(Self { path, data: Mutex::new(data) })
     }
 
@@ -131,6 +126,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn settings_survive_a_restart_and_old_files_get_defaults() {

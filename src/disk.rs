@@ -1,4 +1,4 @@
-//! Dateien schreiben, ohne dass je eine halbe liegen bleibt, und Pfade als Text.
+//! Dateien schreiben, ohne dass je eine halbe liegen bleibt, JSON lesen und Pfade als Text.
 
 use std::{
     ffi::OsString,
@@ -7,7 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Serialize};
+
+use crate::Error;
 
 /// Schreibt erst in eine Nachbardatei und benennt dann um. `private`: Nur der eigene Nutzer darf
 /// die Datei lesen. Den Ordner muss es schon geben.
@@ -47,6 +49,16 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let text = serde_json::to_string_pretty(value)?;
     make_dir(path)?;
     replace(path, (text + "\n").as_bytes(), false)
+}
+
+/// Liest `path` als JSON; `None`, wenn es die Datei nicht gibt. Eine beschädigte Datei ist ein Fehler
+/// und gilt nicht als leer, sonst überschriebe der nächste Speicherstand sie stillschweigend.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| Error::io(format!("{} ist beschädigt: {e}", path.display()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(format!("{} lässt sich nicht lesen: {e}", path.display()))),
+    }
 }
 
 /// Pfad als Text mit `/`, auch auf Windows: Java nimmt beides.
