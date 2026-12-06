@@ -14,6 +14,8 @@ import org.apache.kafka.clients.producer.*;
 import org.apache.kafka.common.serialization.*;
 
 public class KafkaCheck {
+    static final String PROPERTIES_PREFIX = "SPRING_KAFKA_PROPERTIES_";
+
     static String env(String name) {
         String v = System.getenv(name);
         return v == null || v.isEmpty() ? null : v;
@@ -36,8 +38,8 @@ public class KafkaCheck {
         put(p, "ssl.truststore.password", env("SPRING_KAFKA_SSL_TRUST_STORE_PASSWORD"));
         // spring.kafka.properties.* aus Variablen (Map-Schlüssel: klein, _ wird .) ...
         for (Map.Entry<String, String> e : System.getenv().entrySet()) {
-            if (e.getKey().startsWith("SPRING_KAFKA_PROPERTIES_")) {
-                p.put(e.getKey().substring(24).toLowerCase(Locale.ROOT).replace('_', '.'), e.getValue());
+            if (e.getKey().startsWith(PROPERTIES_PREFIX)) {
+                p.put(e.getKey().substring(PROPERTIES_PREFIX.length()).toLowerCase(Locale.ROOT).replace('_', '.'), e.getValue());
             }
         }
         // ... und aus SPRING_APPLICATION_JSON (flache Schlüssel mit Zeichenketten genügen hier).
