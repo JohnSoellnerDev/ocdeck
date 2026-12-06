@@ -109,7 +109,4 @@
     resize: vertical;
     word-break: break-all;
   }
-  .importwin .banner {
-    margin: 0;
-  }
 </style>

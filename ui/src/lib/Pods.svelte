@@ -186,6 +186,9 @@
     padding: 6px 4px 2px 8px;
     border-top: 1px solid var(--line);
   }
+  .ghead:hover .tools {
+    opacity: 1;
+  }
   .want {
     min-width: 20px;
     text-align: center;

@@ -24,7 +24,7 @@
 <div class="tabs">
   <button class="tab" class:on={tab === 'vars'} aria-expanded={tab === 'vars'} onclick={() => toggle('vars')}>
     <Icon name="list" size={14} /><b>{preview.vars.length}</b> Variablen
-    {#if changedVars}<span class="lsbadge acc">{changedVars} angepasst</span>{/if}
+    {#if changedVars}<span class="badge acc">{changedVars} angepasst</span>{/if}
   </button>
   {#if preview.links.length > 0}
     <button class="tab" class:on={tab === 'links'} aria-expanded={tab === 'links'} onclick={() => toggle('links')}>
@@ -67,8 +67,8 @@
         <code class="local">localhost:{l.local_port}</code>
       {/if}
       <span class="used">
-        {#each l.vars as name (name)}<span class="lsbadge">{name}</span>{/each}
-        {#if l.pod && l.vars.length === 0}<span class="lsbadge">Broker</span>{/if}
+        {#each l.vars as name (name)}<span class="badge">{name}</span>{/each}
+        {#if l.pod && l.vars.length === 0}<span class="badge">Broker</span>{/if}
       </span>
     {/each}
   </div>
@@ -79,7 +79,7 @@
       <div class="file">
         <Icon name={f.secret ? 'lock' : 'file'} size={13} />
         <code class="grow">{f.pod_path}</code>
-        {#if f.secret}<span class="lsbadge">Secret</span>{/if}
+        {#if f.secret}<span class="badge">Secret</span>{/if}
         {#each fileNotes as n (n.text)}<span class="iconnote filenote"><Icon name="warn" size={12} />{n.text}</span>{/each}
       </div>
     {/each}

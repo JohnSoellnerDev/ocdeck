@@ -296,9 +296,6 @@
     font-weight: 600;
     color: var(--fg2);
   }
-  .localwin .banner {
-    margin: 0;
-  }
   .sec {
     display: flex;
     flex-direction: column;
