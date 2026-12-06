@@ -36,7 +36,17 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Läuft mit Java 8 und neuer, ohne weitere Bibliotheken; übersetzt mit `javac --release 8`.
  */
 public final class OcdeckRelay {
+    /** Was der Weiterleiter auf einer wartenden Verbindung schickt, wie in `takeover/tunnel.rs`. */
     static final int PING = 0, CONNECT = 1, PROBE = 2;
+    /** Die Antwort von ocdeck, wie in `takeover/tunnel.rs`. */
+    static final int NO = 0, YES = 1;
+    /** So lange wartet der Weiterleiter auf die Antwort zu einer neuen Verbindung. */
+    static final long CONNECT_WAIT_MS = 10000;
+    /**
+     * So lange wartet der Weiterleiter auf die Antwort zu einer Probe, danach schließt er den Tunnel.
+     * Länger als ocdeck versucht, die App zu erreichen (`CONNECT_LOCAL` in `takeover/tunnel.rs`).
+     */
+    static final long PROBE_WAIT_MS = 2500;
     /** Verbindungen von ocdeck, die auf eine Aufgabe warten. */
     static final LinkedBlockingDeque<OcdeckRelay> IDLE = new LinkedBlockingDeque<OcdeckRelay>();
     /** Offene Verbindungen von ocdeck, wartend oder in Gebrauch. */
@@ -68,8 +78,7 @@ public final class OcdeckRelay {
         start("tunnel", () -> acceptTunnels(tunnels));
         start("health", () -> acceptHealth(health));
         for (final ServerSocket app : apps) start("port-" + app.getLocalPort(), () -> acceptClients(app));
-        // Beim Beenden des Pods noch weiterarbeiten: Bis alle Knoten den Pod aus dem Service genommen
-        // haben, kommen noch Anfragen an.
+        // Beim Beenden des Pods noch weiterarbeiten (siehe LINGER_MS).
         Runtime.getRuntime().addShutdownHook(new Thread(OcdeckRelay::linger, "ocdeck-linger"));
         log("lauscht auf Port " + join(ports) + " und wartet auf ocdeck.");
         while (true) {
@@ -112,10 +121,10 @@ public final class OcdeckRelay {
             for (int attempt = 0; attempt < 3; attempt++) {
                 OcdeckRelay t = IDLE.pollFirst(3, TimeUnit.SECONDS);
                 if (t == null) break;
-                int answer = t.ask(CONNECT, port, 10000);
+                int answer = t.ask(CONNECT, port, CONNECT_WAIT_MS);
                 if (answer < 0) continue;
                 // Die Verbindung dient jetzt dieser einen Anfrage oder wird geschlossen; ocdeck öffnet eine neue.
-                if (answer == 1) {
+                if (answer == YES) {
                     pipe(client, t.socket, t::close);
                     return;
                 }
@@ -132,17 +141,19 @@ public final class OcdeckRelay {
 
     /**
      * Warum der Pod nicht bereit ist, oder null, wenn die App auf dem Rechner antwortet. Fragt über
-     * einen freien Tunnel, der danach weiter wartet.
+     * einen freien Tunnel, der danach weiter wartet. Das dauert meist Millisekunden; nur wenn Tunnel
+     * gerade abbrechen, kann es länger dauern, als die Readiness-Probe wartet (`timeoutSeconds` in
+     * `takeover/mod.rs`). Das zählt dann als ein Fehlschlag.
      */
     static String notReady() throws InterruptedException {
         for (int attempt = 0; attempt < 2; attempt++) {
             OcdeckRelay t = IDLE.pollFirst(2, TimeUnit.SECONDS);
             if (t == null) break;
-            int answer = t.ask(PROBE, readyPort, 2500);
+            int answer = t.ask(PROBE, readyPort, PROBE_WAIT_MS);
             if (answer < 0) continue;
             t.release();
             IDLE.addFirst(t);
-            return answer == 1 ? null : "Die App antwortet nicht\n";
+            return answer == YES ? null : "Die App antwortet nicht\n";
         }
         return LIVE.get() == 0 ? "ocdeck ist nicht verbunden\n" : "Alle Verbindungen von ocdeck sind belegt\n";
     }
@@ -256,7 +267,7 @@ public final class OcdeckRelay {
         }
     }
 
-    /** Schickt eine Aufgabe und wartet auf die Antwort: 1 ja, 0 nein, -1 der Tunnel ist weg. */
+    /** Schickt eine Aufgabe und wartet auf die Antwort: YES, NO oder -1, wenn der Tunnel weg ist. */
     int ask(int kind, int port, long timeoutMs) throws InterruptedException {
         BlockingQueue<Integer> answer = new ArrayBlockingQueue<Integer>(1);
         boolean sent;
@@ -284,7 +295,7 @@ public final class OcdeckRelay {
             close();
             return -1;
         }
-        return got == 1 ? 1 : 0;
+        return got == YES ? YES : NO;
     }
 
     /** Nach einer Frage wartet die Verbindung wieder auf eine Aufgabe. */

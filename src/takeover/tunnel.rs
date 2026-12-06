@@ -15,7 +15,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     sync::Notify,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 
 use crate::oc::now_ms;
@@ -24,13 +24,16 @@ use crate::oc::now_ms;
 const POOL: usize = 4;
 /// Schließt sich eine Tunnel-Verbindung schneller, lauscht im Pod noch niemand.
 const QUICK_CLOSE: Duration = Duration::from_millis(1500);
+/// So lange darf die App auf dem Rechner brauchen, eine Verbindung anzunehmen. Bleibt unter
+/// `PROBE_WAIT_MS` in `OcdeckRelay`: So lange wartet der Weiterleiter auf die Antwort zu einer
+/// Probe, danach schließt er den Tunnel.
 const CONNECT_LOCAL: Duration = Duration::from_secs(2);
 
 /// Was der Weiterleiter auf einer wartenden Verbindung schickt, wie in `OcdeckRelay`.
 const PING: u8 = 0;
 const CONNECT: u8 = 1;
 const PROBE: u8 = 2;
-/// Die Antwort von ocdeck: Die App auf dem Rechner nimmt an oder nicht.
+/// Die Antwort von ocdeck, wie in `OcdeckRelay`: Die App auf dem Rechner nimmt an oder nicht.
 const YES: u8 = 1;
 const NO: u8 = 0;
 
@@ -39,7 +42,8 @@ const NO: u8 = 0;
 pub struct Pool {
     /// Verbindungen, die gerade auf eine Aufgabe warten.
     idle: AtomicUsize,
-    /// Verbindungen, die stehen (länger offen als `QUICK_CLOSE` oder mit einer Nachricht).
+    /// Verbindungen, die stehen (länger offen als `QUICK_CLOSE` oder mit einer Nachricht), wartend
+    /// oder in Gebrauch; wie `LIVE` in `OcdeckRelay`.
     alive: AtomicUsize,
     /// Wie viele Verbindungen aus dem Cluster schon zur App gingen.
     pub served: AtomicU64,
@@ -49,23 +53,24 @@ pub struct Pool {
 }
 
 impl Pool {
-    /// Steht mindestens eine Verbindung zum Weiterleiter?
+    /// Steht mindestens eine Verbindung zum Weiterleiter, wartend oder in Gebrauch?
     pub fn connected(&self) -> bool {
         self.alive.load(Ordering::SeqCst) > 0
     }
 }
 
-/// Eine Verbindung zum Weiterleiter, die auf eine Aufgabe wartet. Solange es sie gibt, zählt sie in
-/// `Pool::idle`, sobald sie steht, auch in `Pool::alive`.
-struct Waiting {
+/// Wie eine Verbindung zum Weiterleiter im `Pool` zählt, solange sie offen ist: in `idle`, bis sie
+/// eine Aufgabe bekommt, in `alive`, sobald sie steht.
+struct Counted {
     pool: Arc<Pool>,
+    idle: bool,
     alive: bool,
 }
 
-impl Waiting {
+impl Counted {
     fn new(pool: Arc<Pool>) -> Self {
         pool.idle.fetch_add(1, Ordering::SeqCst);
-        Self { pool, alive: false }
+        Self { pool, idle: true, alive: false }
     }
 
     fn mark_alive(&mut self) {
@@ -73,35 +78,46 @@ impl Waiting {
             self.pool.alive.fetch_add(1, Ordering::SeqCst);
         }
     }
+
+    /// Die Verbindung wartet nicht mehr auf eine Aufgabe; der Vorrat öffnet eine neue.
+    fn leave_idle(&mut self) {
+        if std::mem::replace(&mut self.idle, false) {
+            self.pool.idle.fetch_sub(1, Ordering::SeqCst);
+            self.pool.wake.notify_one();
+        }
+    }
 }
 
-impl Drop for Waiting {
+impl Drop for Counted {
     fn drop(&mut self) {
-        self.pool.idle.fetch_sub(1, Ordering::SeqCst);
+        self.leave_idle();
         if self.alive {
             self.pool.alive.fetch_sub(1, Ordering::SeqCst);
         }
-        self.pool.wake.notify_one();
     }
 }
 
 /// Hält Verbindungen zum Weiterleiter offen. `tunnel` ist der lokale Port des Forwards zum
-/// Tunnel-Port im Pod, `ports` legt Ports der App auf andere lokale Ports.
+/// Tunnel-Port im Pod, `ports` legt Ports der App auf andere lokale Ports. Wer die Aufgabe
+/// abbricht, beendet auch ihre Verbindungen.
 pub fn spawn_pool(tunnel: u16, ports: BTreeMap<u16, u16>, pool: Arc<Pool>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let ports = Arc::new(ports);
+        let mut connections = JoinSet::new();
         let mut failures: u32 = 0;
         loop {
             while pool.idle.load(Ordering::SeqCst) < POOL {
                 match TcpStream::connect(("127.0.0.1", tunnel)).await {
                     Ok(stream) => {
                         let _ = stream.set_nodelay(true);
-                        let (waiting, ports) = (Waiting::new(pool.clone()), ports.clone());
-                        tokio::spawn(async move { serve_tunnel(stream, &ports, waiting).await });
+                        let (counted, ports) = (Counted::new(pool.clone()), ports.clone());
+                        connections.spawn(async move { serve_tunnel(stream, &ports, counted).await });
                     }
                     Err(_) => break,
                 }
             }
+            // Fertige Verbindungen abräumen, damit die Liste nicht wächst.
+            while connections.try_join_next().is_some() {}
             if pool.connected() {
                 failures = 0;
                 // Bis eine Verbindung ihre Aufgabe bekommt oder abbricht.
@@ -117,22 +133,22 @@ pub fn spawn_pool(tunnel: u16, ports: BTreeMap<u16, u16>, pool: Arc<Pool>) -> Jo
 }
 
 /// Eine Verbindung zum Weiterleiter, bis sie eine Verbindung zur App getragen hat oder abbricht.
-async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, mut waiting: Waiting) {
+async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, mut counted: Counted) {
     let opened = tokio::time::Instant::now();
     loop {
-        let read = if waiting.alive {
+        let read = if counted.alive {
             stream.read_u8().await
         } else {
             match tokio::time::timeout(QUICK_CLOSE.saturating_sub(opened.elapsed()), stream.read_u8()).await {
                 Ok(r) => r,
                 Err(_) => {
-                    waiting.mark_alive();
+                    counted.mark_alive();
                     continue;
                 }
             }
         };
         let Ok(kind) = read else { return };
-        waiting.mark_alive();
+        counted.mark_alive();
         if kind == PING {
             continue;
         }
@@ -140,7 +156,7 @@ async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, mut wai
         let local = ports.get(&port).copied().unwrap_or(port);
         let app = tokio::time::timeout(CONNECT_LOCAL, TcpStream::connect(("127.0.0.1", local))).await.ok().and_then(Result::ok);
         if app.is_some() {
-            waiting.pool.app_ms.store(now_ms(), Ordering::SeqCst);
+            counted.pool.app_ms.store(now_ms(), Ordering::SeqCst);
         }
         match (kind, app) {
             (PROBE, app) => {
@@ -149,9 +165,8 @@ async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, mut wai
                 }
             }
             (CONNECT, Some(mut app)) => {
-                waiting.pool.served.fetch_add(1, Ordering::SeqCst);
-                // Ab hier trägt die Verbindung die Anfrage; der Vorrat öffnet schon eine neue.
-                drop(waiting);
+                counted.pool.served.fetch_add(1, Ordering::SeqCst);
+                counted.leave_idle();
                 let _ = app.set_nodelay(true);
                 if stream.write_u8(YES).await.is_ok() {
                     let _ = tokio::io::copy_bidirectional(&mut stream, &mut app).await;
@@ -159,7 +174,6 @@ async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, mut wai
                 return;
             }
             _ => {
-                drop(waiting);
                 let _ = stream.write_u8(NO).await;
                 return;
             }
@@ -278,5 +292,27 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Die App antwortet nicht"), "{answer}");
         task.abort();
         let _ = relay.kill().await;
+    }
+
+    /// Ein Weiterleiter, der die erste Verbindung von ocdeck gleich für eine Anfrage braucht.
+    #[tokio::test]
+    async fn a_connection_in_use_counts_as_connected_and_ends_with_the_pool() {
+        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app_port = app.local_addr().unwrap().port();
+        let pool = Arc::new(Pool::default());
+        let task = spawn_pool(relay.local_addr().unwrap().port(), BTreeMap::new(), pool.clone());
+        let (mut busy, _) = relay.accept().await.unwrap();
+        busy.write_u8(CONNECT).await.unwrap();
+        busy.write_u16(app_port).await.unwrap();
+        let (_app_side, _) = app.accept().await.unwrap();
+        assert_eq!(busy.read_u8().await.unwrap(), YES);
+        // Die übrigen Verbindungen stehen erst nach `QUICK_CLOSE`; die eine in Gebrauch schon jetzt.
+        assert!(pool.connected());
+        assert_eq!(pool.served.load(Ordering::SeqCst), 1);
+
+        task.abort();
+        let end = tokio::time::timeout(Duration::from_secs(5), busy.read_u8()).await;
+        assert!(matches!(end, Ok(Err(_))), "{end:?}");
     }
 }

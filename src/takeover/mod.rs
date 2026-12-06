@@ -199,7 +199,8 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
             .collect();
         command.extend([old.tunnel, old.health, old.ready].iter().chain(ports.iter()).map(u16::to_string));
         // Erst nach drei Fehlschlägen nicht mehr bereit: Eine einzelne langsame Antwort (etwa wenn der
-        // Knoten ausgelastet ist) soll den Dienst nicht für alle unterbrechen.
+        // Knoten ausgelastet ist oder Tunnel abbrechen, siehe `notReady` in `OcdeckRelay`) soll den
+        // Dienst nicht für alle unterbrechen.
         let readiness = json!({
             "httpGet": {"path": "/ocdeck/ready", "port": old.health},
             "periodSeconds": 2,
