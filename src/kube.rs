@@ -420,13 +420,27 @@ pub struct Container<'a> {
     pub status: Option<&'a Value>,
 }
 
-impl Container<'_> {
+impl<'a> Container<'a> {
     pub fn running(&self) -> bool {
         self.status.is_some_and(|s| s.pointer("/state/running").is_some())
     }
 
     pub fn ready(&self) -> bool {
         self.status.is_some_and(|s| is_true(s, "/ready"))
+    }
+
+    pub fn image(&self) -> &'a str {
+        str_at(self.spec, "/image").or_else(|| self.status.and_then(|s| str_at(s, "/image"))).unwrap_or_default()
+    }
+
+    /// Ein Init-Container, der neben der App weiterläuft (`restartPolicy: Always`).
+    pub fn is_sidecar(&self) -> bool {
+        self.init && str_at(self.spec, "/restartPolicy") == Some("Always")
+    }
+
+    /// Ein Teil des Zustands, etwa `/state/waiting`; `None` auch, solange der Container nicht angelegt ist.
+    pub fn state_at(&self, pointer: &str) -> Option<&'a Value> {
+        self.status.and_then(|s| s.pointer(pointer))
     }
 }
 

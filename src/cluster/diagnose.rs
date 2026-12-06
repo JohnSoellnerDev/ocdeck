@@ -131,23 +131,12 @@ fn unschedulable(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
     Some(Diagnosis::new(cause))
 }
 
-impl<'a> Container<'a> {
-    /// "Der Container „app“" bzw. "Der Init-Container „migrate“".
-    fn subject(&self) -> String {
-        if self.init {
-            format!("Der Init-Container „{}“", self.name)
-        } else {
-            format!("Der Container „{}“", self.name)
-        }
-    }
-
-    fn image(&self) -> &'a str {
-        str_at(self.spec, "/image").or_else(|| self.status.and_then(|s| str_at(s, "/image"))).unwrap_or_default()
-    }
-
-    /// Ein Init-Container, der neben der App weiterläuft (`restartPolicy: Always`).
-    fn is_sidecar(&self) -> bool {
-        self.init && str_at(self.spec, "/restartPolicy") == Some("Always")
+/// "Der Container „app“" bzw. "Der Init-Container „migrate“".
+fn subject(c: &Container) -> String {
+    if c.init {
+        format!("Der Init-Container „{}“", c.name)
+    } else {
+        format!("Der Container „{}“", c.name)
     }
 }
 
@@ -157,22 +146,21 @@ fn containers(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
 }
 
 fn container(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
-    let status = c.status?;
-    if let Some(waiting) = status.pointer("/state/waiting") {
+    if let Some(waiting) = c.state_at("/state/waiting") {
         let message = str_at(waiting, "/message").unwrap_or_default();
         return match str_at(waiting, "/reason").unwrap_or_default() {
             "ErrImagePull" | "ImagePullBackOff" => Some(image(c, message, events)),
             "InvalidImageName" => Some(Diagnosis::new(format!("Der Image-Name „{}“ ist ungültig.", c.image()))),
             "CreateContainerConfigError" => Some(config(c, message)),
             "CreateContainerError" | "RunContainerError" => Some(start_error(c, message)),
-            "CrashLoopBackOff" => Some(crash(c, status, events)),
+            "CrashLoopBackOff" => Some(crash(c, events)),
             // ContainerCreating, PodInitializing: Das klärt `creating` oder es dauert einfach.
             _ => None,
         };
     }
-    if let Some(t) = status.pointer("/state/terminated") {
+    if let Some(t) = c.state_at("/state/terminated") {
         let failed = i64_at(t, "/exitCode").is_some_and(|code| code != 0);
-        return failed.then(|| crash(c, status, events));
+        return failed.then(|| crash(c, events));
     }
     if c.init && !c.is_sidecar() && c.running() {
         return Some(Diagnosis::new(format!("Der Pod wartet auf den Init-Container „{}“.", c.name)).logs(c.name, false));
@@ -223,26 +211,26 @@ fn config(c: &Container, message: &str) -> Diagnosis {
     if message.contains("runAsNonRoot") {
         return Diagnosis::new("Das Image läuft als root, der Pod verlangt aber runAsNonRoot.");
     }
-    Diagnosis::new(format!("{} lässt sich nicht einrichten.", c.subject())).detail(message)
+    Diagnosis::new(format!("{} lässt sich nicht einrichten.", subject(c))).detail(message)
 }
 
 fn start_error(c: &Container, message: &str) -> Diagnosis {
     let lower = message.to_lowercase();
     if has_any(&lower, &["executable file not found", "no such file or directory"]) {
-        Diagnosis::new(format!("{} findet seinen Startbefehl nicht.", c.subject())).detail(message)
+        Diagnosis::new(format!("{} findet seinen Startbefehl nicht.", subject(c))).detail(message)
     } else {
-        Diagnosis::new(format!("{} lässt sich nicht starten.", c.subject())).detail(message)
+        Diagnosis::new(format!("{} lässt sich nicht starten.", subject(c))).detail(message)
     }
 }
 
 /// Der Container endet und wird neu gestartet.
-fn crash(c: &Container, status: &Value, events: &[EventInfo]) -> Diagnosis {
+fn crash(c: &Container, events: &[EventInfo]) -> Diagnosis {
     // Wartet er auf den Neustart, steht das Ende im vorherigen Lauf; ist er gerade beendet, im aktuellen.
-    let (ended, previous) = match status.pointer("/state/terminated") {
+    let (ended, previous) = match c.state_at("/state/terminated") {
         Some(t) => (Some(t), false),
-        None => (status.pointer("/lastState/terminated"), true),
+        None => (c.state_at("/lastState/terminated"), true),
     };
-    let subject = c.subject();
+    let subject = subject(c);
     let Some(t) = ended else {
         return Diagnosis::new(format!("{subject} startet immer wieder neu.")).logs(c.name, previous);
     };
@@ -296,9 +284,7 @@ fn killed_by_probe(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
 
 /// Ein Container hängt beim Anlegen, meist an einem Volume.
 fn creating(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
-    let stuck = list(pod, "/status/initContainerStatuses")
-        .chain(list(pod, "/status/containerStatuses"))
-        .any(|s| str_at(s, "/state/waiting/reason") == Some("ContainerCreating"));
+    let stuck = kube::containers(pod).any(|c| c.state_at("/state/waiting/reason").and_then(Value::as_str) == Some("ContainerCreating"));
     if !stuck {
         return None;
     }
