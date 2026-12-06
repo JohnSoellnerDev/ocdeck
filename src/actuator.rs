@@ -21,12 +21,12 @@ use futures_util::future::join_all;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
+    io::{AsyncBufReadExt, BufReader},
     process::Child,
 };
 
 use crate::{
+    http,
     kube::{self, is_true, list, port_at, str_at, text, PodContainer, WorkloadRef},
     oc::{explain_or, LogEntry, Oc, Stderr},
     rework::{self, Remembered},
@@ -40,8 +40,6 @@ const EXPOSURE_VAR: &str = "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE";
 const LEVELS: [&str; 7] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "OFF"];
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(15);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-/// Die Liste aller Logger kann groß werden; mehr ist sicher keine Antwort des Actuators.
-const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 /// Jeder Port bekommt beim Suchen einen eigenen Forward, alle zugleich; mehr probiert ocdeck nicht aus.
 const MAX_CANDIDATES: usize = 5;
 /// So viele Pods bekommen einen neuen Level zugleich, jeder über einen eigenen Forward.
@@ -451,67 +449,6 @@ impl Tunnel {
     }
 }
 
-/// Eine Anfrage an localhost. HTTP/1.0, damit der Server die Verbindung nach der Antwort schließt
-/// und nicht in Stücken (chunked) antwortet; das hält diesen Client klein.
-async fn http(port: u16, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), String> {
-    let exchange = async {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
-        let mut request = format!("{method} {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\nConnection: close\r\n");
-        if let Some(body) = body {
-            request.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
-        } else {
-            request.push_str("\r\n");
-        }
-        stream.write_all(request.as_bytes()).await.map_err(|e| e.to_string())?;
-        let mut raw = Vec::new();
-        (&mut stream).take(MAX_RESPONSE as u64 + 1).read_to_end(&mut raw).await.map_err(|e| e.to_string())?;
-        if raw.len() > MAX_RESPONSE {
-            return Err("Die Antwort ist zu groß.".to_string());
-        }
-        parse_response(&raw)
-    };
-    tokio::time::timeout(HTTP_TIMEOUT, exchange).await.map_err(|_| "Keine Antwort in der Zeit.".to_string())?
-}
-
-fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Keine vollständige HTTP-Antwort.")?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse().ok())
-        .ok_or("Keine HTTP-Antwort.")?;
-    let chunked = head.lines().any(|l| {
-        let l = l.to_ascii_lowercase();
-        l.starts_with("transfer-encoding:") && l.contains("chunked")
-    });
-    let body = &raw[split + 4..];
-    let body = if chunked { dechunk(body)? } else { body.to_vec() };
-    Ok((status, String::from_utf8_lossy(&body).into_owned()))
-}
-
-/// Setzt einen in Stücken übertragenen Körper zusammen. Auf eine Anfrage nach HTTP/1.0 darf ein Server
-/// so nicht antworten; ocdeck verlässt sich nicht darauf.
-fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
-    let broken = || "Die Antwort ist unvollständig.".to_string();
-    let mut out = Vec::new();
-    loop {
-        let end = rest.windows(2).position(|w| w == b"\r\n").ok_or_else(broken)?;
-        let size_line = String::from_utf8_lossy(&rest[..end]);
-        let size = usize::from_str_radix(size_line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| broken())?;
-        rest = &rest[end + 2..];
-        if size == 0 {
-            return Ok(out);
-        }
-        if rest.len() < size + 2 {
-            return Err(broken());
-        }
-        out.extend_from_slice(&rest[..size]);
-        rest = &rest[size + 2..];
-    }
-}
-
 /// Was ein Port über den Actuator verrät.
 enum Probe {
     Found(Endpoint, Loggers),
@@ -531,7 +468,7 @@ async fn probe(oc: &Oc, pod: &PodContainer, port: u16, bases: Vec<String>) -> Pr
     };
     let mut outcome = Probe::Nothing;
     for base in bases {
-        match http(tunnel.local, "GET", &format!("{base}/loggers"), None).await {
+        match http::request(tunnel.local, "GET", &format!("{base}/loggers"), &[], None, HTTP_TIMEOUT).await {
             Ok((200, body)) => {
                 if let Some(loggers) = parse_loggers(&body) {
                     outcome = Probe::Found(Endpoint { port, base }, loggers);
@@ -540,7 +477,7 @@ async fn probe(oc: &Oc, pod: &PodContainer, port: u16, bases: Vec<String>) -> Pr
             }
             Ok((401 | 403, _)) => outcome = Probe::Locked,
             Ok((404, _)) => {
-                if let Ok((200, body)) = http(tunnel.local, "GET", &base, None).await {
+                if let Ok((200, body)) = http::request(tunnel.local, "GET", &base, &[], None, HTTP_TIMEOUT).await {
                     if let Some(exposed) = parse_exposure(&body) {
                         outcome = Probe::Hidden(port, exposed);
                     }
@@ -601,9 +538,9 @@ async fn find(oc: &Oc, w: &WorkloadRef, pod: &Value) -> Result<Actuator, Error> 
 async fn set_level_in(oc: &Oc, pod: &PodContainer, endpoint: &Endpoint, logger: &str, level: Option<&str>) -> Result<(), Error> {
     let tunnel = open_tunnel(oc, pod, endpoint.port).await?;
     let body = json!({ "configuredLevel": level }).to_string();
-    let result = http(tunnel.local, "POST", &format!("{}/loggers/{logger}", endpoint.base), Some(&body)).await;
+    let result = http::request(tunnel.local, "POST", &format!("{}/loggers/{logger}", endpoint.base), &[], Some(&body), HTTP_TIMEOUT).await;
     tunnel.close().await;
-    match result.map_err(Error::other)? {
+    match result? {
         (200 | 204, _) => Ok(()),
         (status, _) => Err(Error::other(format!("Der Actuator antwortete mit {status}."))),
     }
@@ -612,7 +549,6 @@ async fn set_level_in(oc: &Oc, pod: &PodContainer, endpoint: &Endpoint, logger: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::TcpListener;
 
     #[test]
     fn the_logger_list_puts_root_first_and_groups_last() {
@@ -741,34 +677,5 @@ mod tests {
         assert!(valid_level("DEBUG") && valid_level("FATAL") && !valid_level("debug") && !valid_level("VERBOSE"));
         assert_eq!(forwarded_port("Forwarding from 127.0.0.1:41234 -> 8080"), Some(41234));
         assert_eq!(forwarded_port("Forwarding from [::1]:41234 -> 8080"), None);
-    }
-
-    #[test]
-    fn responses_are_read_with_and_without_chunks() {
-        assert_eq!(parse_response(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap(), (204, String::new()));
-        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n";
-        assert_eq!(parse_response(chunked).unwrap(), (200, "{\"a\":1}".to_string()));
-        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nkurz").is_err());
-        assert!(parse_response(b"Unsinn").is_err());
-    }
-
-    #[tokio::test]
-    async fn a_request_reaches_a_local_server() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = socket.read(&mut buf).await.unwrap();
-            let request = String::from_utf8_lossy(&buf[..n]).to_string();
-            socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
-            request
-        });
-        let (status, _) = http(port, "POST", "/actuator/loggers/com.example", Some(r#"{"configuredLevel":"DEBUG"}"#)).await.unwrap();
-        assert_eq!(status, 204);
-        let request = server.await.unwrap();
-        assert!(request.starts_with("POST /actuator/loggers/com.example HTTP/1.0\r\n"));
-        assert!(request.contains("Content-Type: application/json\r\n"));
-        assert!(request.ends_with("\r\n\r\n{\"configuredLevel\":\"DEBUG\"}"));
     }
 }

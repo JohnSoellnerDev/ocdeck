@@ -10,6 +10,7 @@ mod events;
 mod files;
 mod forward;
 mod hosts;
+mod http;
 mod intellij;
 mod kube;
 mod local;
