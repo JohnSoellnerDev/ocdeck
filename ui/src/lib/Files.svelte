@@ -2,18 +2,18 @@
   // Dateien in einem Container: links der Baum, rechts der gewählte Ordner oder die gewählte Datei.
   // Lesen und Herunterladen geht immer, Ändern, Hochladen und Löschen nur außerhalb
   // schreibgeschützter Cluster.
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api, files, inApp, type FileTarget } from './api';
-  import { attempt, errorText, notify } from './feedback.svelte';
+  import { attempt, notify } from './feedback.svelte';
   import FileEditor from './FileEditor.svelte';
   import FileEntryLabel from './FileEntryLabel.svelte';
   import { ancestors, baseName, join, parent } from './filepath';
+  import { FileTree } from './filetree.svelte';
   import FolderView from './FolderView.svelte';
   import Icon from './Icon.svelte';
-  import { Newest } from './latest';
   import Modal from './Modal.svelte';
   import { isProtected, type PodSession } from './state.svelte';
-  import type { FileEntry, Listing } from './types';
+  import type { FileEntry } from './types';
   import { Uploads } from './uploads.svelte';
 
   let { session, onclose }: { session: PodSession; onclose: () => void } = $props();
@@ -23,107 +23,24 @@
   const target = $derived<FileTarget>({ context: session.context, namespace: session.namespace, name: session.pod, container });
   const locked = $derived(isProtected(session.context));
 
-  let dirs = $state<Record<string, Listing>>({});
-  let open = $state<Record<string, boolean>>({});
-  /** Ordner, die gerade gelesen werden, mit dem Abruf, auf den man warten kann. Er sagt, ob er geklappt hat. */
-  let loading = $state<Record<string, Promise<boolean> | undefined>>({});
-  let problem = $state<string | null>(null);
-  let starting = $state(true);
-  let refreshing = $state(false);
-
-  /**
-   * Gewählter Ordner oder gewählte Datei. Jede Wahl ist ein neues Objekt; die Ansicht rechts entsteht
-   * dafür neu (`{#key}`), auch wenn dieselbe Datei noch einmal gewählt wird.
-   */
-  let selection = $state.raw({ path: '/', dir: true });
+  const tree = new FileTree({
+    target: () => target,
+    list: (t, paths) => files.list(t, paths),
+    onError: (msg) => notify(msg, 'err'),
+  });
   let editor = $state<ReturnType<typeof FileEditor>>();
   /** Was nach einer Rückfrage zu ungespeicherten Änderungen geschehen soll. */
   let pending = $state<(() => void) | null>(null);
   let jump = $state('');
-  // Jeder Neubeginn (anderer Container, erneuter Versuch) sagt den vorigen ab.
-  const beginRequest = new Newest();
 
   const uploads = new Uploads((at, dir) => {
     // Ein Upload in einen Container, der nicht mehr gezeigt wird, ändert am Baum nichts.
-    if (at.container === container) void reload([dir]);
+    if (at.container === container) void tree.reload([dir]);
   });
 
-  /** Liest Ordner ein, alle in einem Aufruf; wird einer schon gelesen, gilt dieser Abruf. */
-  const load = (paths: string[]) => read(paths.filter((p) => !loading[p]), paths);
-
-  /** Liest Ordner auf jeden Fall neu, etwa nach einer Änderung, die ein laufender Abruf nicht mehr sieht. */
-  const reload = (paths: string[]) => read(paths, paths);
-
-  /**
-   * Fragt `wanted` ab und wartet, bis alle `paths` gelesen sind; sagt, ob dabei kein Abruf scheiterte.
-   * Für jeden Ordner gilt nur der letzte Abruf; nach einem Neubeginn (`loading = {}`) keiner der alten mehr.
-   */
-  async function read(wanted: string[], paths: string[]): Promise<boolean> {
-    if (wanted.length > 0) {
-      const job: Promise<boolean> = files
-        .list(target, [...new Set(wanted)])
-        .then(
-          (r) => {
-            for (const l of r.listings) if (loading[l.path] === job) dirs[l.path] = l;
-            return true;
-          },
-          (e) => {
-            if (wanted.some((p) => loading[p] === job)) notify(errorText(e), 'err');
-            return false;
-          },
-        )
-        .finally(() => {
-          for (const p of wanted) if (loading[p] === job) delete loading[p];
-        });
-      for (const p of wanted) loading[p] = job;
-    }
-    const done = await Promise.all(paths.map((p) => loading[p]));
-    return !done.includes(false);
-  }
-
-  /** Beginnt im Arbeitsverzeichnis des Containers, mit dem Weg dorthin aufgeklappt. */
-  function begin() {
-    dirs = {};
-    open = {};
-    loading = {};
-    problem = null;
-    starting = true;
-    selection = { path: '/', dir: true };
-    // Abgesagt wird nur das Anwenden. Bis dahin fragt der Abruf nur, und zwar den Container, mit dem er begann.
-    const at = target;
-    void beginRequest.run(
-      async () => {
-        const [work, root] = (await files.list(at, ['.', '/'])).listings;
-        const between = ancestors(work.path).filter((p) => p !== '/' && p !== work.path);
-        let rest: Listing[] = [];
-        let failed: string | null = null;
-        // Scheitert der Weg dorthin, beginnt die Ansicht trotzdem; der Baum bleibt dort leer.
-        if (between.length > 0) {
-          try {
-            rest = (await files.list(at, between)).listings;
-          } catch (e) {
-            failed = errorText(e);
-          }
-        }
-        return { work, listings: [root, work, ...rest], failed };
-      },
-      ({ work, listings, failed }) => {
-        for (const l of listings) dirs[l.path] = l;
-        for (const p of ancestors(work.path)) open[p] = true;
-        selection = { path: work.path, dir: true };
-        starting = false;
-        if (failed) notify(failed, 'err');
-      },
-      {
-        fail: (e) => {
-          problem = errorText(e);
-          starting = false;
-        },
-      },
-    );
-  }
-
-  begin();
+  void tree.begin();
+  // Nach dem Schließen ändert kein Abruf mehr etwas.
+  onMount(() => () => tree.cancel());
 
   /** Fragt nach, bevor ungespeicherte Änderungen verloren gingen. */
   function guard(action: () => void) {
@@ -131,58 +48,19 @@
     else action();
   }
 
-  function openDir(path: string, toggle = false) {
-    if (toggle && selection.dir && selection.path === path) {
-      open[path] = !open[path];
-      return;
-    }
-    selection = { path, dir: true };
-    for (const p of ancestors(path)) open[p] = true;
-    // Der gewählte Ordner kommt immer frisch, der Weg dorthin aus dem, was schon geladen ist.
-    void load([...ancestors(path).filter((p) => !dirs[p]), path]);
-  }
-
-  function openFile(path: string) {
-    selection = { path, dir: false };
-    const dir = parent(path);
-    for (const p of ancestors(dir)) open[p] = true;
-    void load(ancestors(dir).filter((p) => !dirs[p]));
-  }
-
   function pick(path: string, entry: FileEntry, toggle = false) {
-    if (entry.kind === 'dir') guard(() => openDir(path, toggle));
-    else guard(() => openFile(path));
-  }
-
-  function toggle(path: string) {
-    open[path] = !open[path];
-    if (open[path] && !dirs[path]) void load([path]);
+    if (entry.kind === 'dir') guard(() => tree.openDir(path, toggle));
+    else guard(() => tree.openFile(path));
   }
 
   /** Springt zu einem eingetippten Pfad, Ordner oder Datei. */
   async function go(e: SubmitEvent) {
     e.preventDefault();
-    let path = jump.trim();
-    if (!path.startsWith('/')) {
-      notify('Bitte einen Pfad ab „/“ angeben', 'err');
-      return;
-    }
-    if (path.length > 1) path = path.replace(/\/+$/, '');
-    if (path === '/') return guard(() => openDir('/'));
-    const dir = parent(path);
-    // Den Fehler hat `read` schon gemeldet; eine Meldung hier verdrängte ihn. Eine ältere Liste des Ordners
-    // gilt dann nicht mehr.
-    if (!(await load([dir]))) return;
-    const listing = dirs[dir];
-    // Fehlt sie trotzdem, hat die Ansicht inzwischen neu begonnen oder ein neuerer Abruf den Ordner übernommen.
-    if (!listing) return;
-    const entry = listing.entries.find((x) => x.name === baseName(path));
-    if (!entry) {
-      notify(listing.error ?? `${path} gibt es nicht`, 'err');
-      return;
-    }
+    const res = await tree.resolve(jump);
+    if (!res) return;
+    if (res.kind === 'root') return guard(() => tree.openDir('/'));
     jump = '';
-    pick(path, entry);
+    pick(res.path, res.entry);
   }
 
   async function saveAndContinue() {
@@ -221,20 +99,13 @@
   async function remove(path: string, dir: boolean) {
     if (!(await attempt(() => files.remove(target, path, dir)))) return;
     notify(dir ? 'Ordner gelöscht' : 'Datei gelöscht');
-    delete dirs[path];
-    if (selection.path === path || selection.path.startsWith(path + '/')) selection = { path: parent(path), dir: true };
-    await reload([parent(path)]);
+    await tree.afterRemove(path);
   }
 
-  async function refresh() {
-    refreshing = true;
-    const folder = selection.dir ? selection.path : parent(selection.path);
-    const visible = Object.keys(dirs).filter((p) => open[p] || p === folder);
-    // Zugeklappte Ordner werden beim nächsten Aufklappen frisch gelesen.
-    for (const p of Object.keys(dirs)) if (!visible.includes(p)) delete dirs[p];
-    await reload(visible);
-    if (!editor?.hasChanges()) await editor?.reload();
-    refreshing = false;
+  function refresh() {
+    return tree.refresh(async () => {
+      if (!editor?.hasChanges()) await editor?.reload();
+    });
   }
 
   function onKey(e: KeyboardEvent) {
@@ -254,7 +125,7 @@
     select.value = container;
     guard(() => {
       container = next;
-      begin();
+      void tree.begin();
     });
   }
 </script>
@@ -262,15 +133,15 @@
 <svelte:window onkeydown={onKey} />
 
 {#snippet branch(dir: string, depth: number)}
-  {@const l = dirs[dir]}
+  {@const l = tree.dirs[dir]}
   {#if l?.error}
     <div class="hint err" style:padding-left="{depth * 14 + 24}px">{l.error}</div>
   {:else if l}
     {#each l.entries as e (e.name)}
       {@const p = join(dir, e.name)}
-      <div class="node" class:on={selection.path === p} style:padding-left="{depth * 14}px">
+      <div class="node" class:on={tree.selection.path === p} style:padding-left="{depth * 14}px">
         {#if e.kind === 'dir'}
-          <button class="toggle" class:open={open[p]} tabindex="-1" aria-label={open[p] ? 'Zuklappen' : 'Aufklappen'} onclick={() => toggle(p)}>
+          <button class="toggle" class:open={tree.open[p]} tabindex="-1" aria-label={tree.open[p] ? 'Zuklappen' : 'Aufklappen'} onclick={() => tree.toggle(p)}>
             <Icon name="chevron" size={12} />
           </button>
         {:else}
@@ -278,12 +149,12 @@
         {/if}
         <button class="name" data-path={p} title={p} onclick={() => pick(p, e, true)}><FileEntryLabel entry={e} /></button>
       </div>
-      {#if e.kind === 'dir' && open[p]}{@render branch(p, depth + 1)}{/if}
+      {#if e.kind === 'dir' && tree.open[p]}{@render branch(p, depth + 1)}{/if}
     {/each}
     {#if l.entries.length === 0}
       <div class="hint faint" style:padding-left="{depth * 14 + 24}px">leer</div>
     {/if}
-  {:else if loading[dir]}
+  {:else if tree.loading[dir]}
     <div class="hint faint" style:padding-left="{depth * 14 + 24}px">lädt …</div>
   {/if}
 {/snippet}
@@ -292,7 +163,7 @@
   <nav class="crumbs" aria-label="Pfad">
     {#each ancestors(path) as p, i (p)}
       {#if i > 1}<span class="faint">/</span>{/if}
-      <button onclick={() => guard(() => openDir(p))}>{i === 0 ? '/' : baseName(p)}</button>
+      <button onclick={() => guard(() => tree.openDir(p))}>{i === 0 ? '/' : baseName(p)}</button>
     {/each}
   </nav>
 {/snippet}
@@ -309,7 +180,7 @@
           {#each session.containers as c (c)}<option value={c}>{c}</option>{/each}
         </select>
       {/if}
-      <button class="icon" class:spin={refreshing} aria-label="Aktualisieren" title="Aktualisieren" onclick={refresh}>
+      <button class="icon" class:spin={tree.refreshing} aria-label="Aktualisieren" title="Aktualisieren" onclick={refresh}>
         <Icon name="refresh" />
       </button>
       <button class="icon" aria-label="Dateien schließen" onclick={() => guard(onclose)}><Icon name="x" /></button>
@@ -317,19 +188,19 @@
 
     {#if pending}
       <div class="bar">
-        <span class="grow">Änderungen an <code>{baseName(selection.path)}</code> sind nicht gespeichert.</span>
+        <span class="grow">Änderungen an <code>{baseName(tree.selection.path)}</code> sind nicht gespeichert.</span>
         <button class="btn sm pri" disabled={editor?.isSaving()} onclick={saveAndContinue}>Speichern</button>
         <button class="btn sm" onclick={discardAndContinue}>Verwerfen</button>
         <button class="lnk" onclick={() => (pending = null)}>Abbrechen</button>
       </div>
     {/if}
 
-    {#if problem}
+    {#if tree.problem}
       <div class="empty fempty">
-        <span class="err">{problem}</span>
-        <button class="btn sm" onclick={begin}>Erneut versuchen</button>
+        <span class="err">{tree.problem}</span>
+        <button class="btn sm" onclick={() => void tree.begin()}>Erneut versuchen</button>
       </div>
-    {:else if starting}
+    {:else if tree.starting}
       <div class="empty fempty">lädt …</div>
     {:else}
       <div class="body">
@@ -338,43 +209,43 @@
             <input class="in" bind:value={jump} placeholder="Gehe zu /pfad" aria-label="Pfad öffnen" spellcheck="false" />
           </form>
           <div class="tree" role="tree" aria-label="Ordner">
-            <div class="node" class:on={selection.path === '/'}>
-              <button class="toggle" class:open={open['/']} tabindex="-1" aria-label="Wurzel aufklappen" onclick={() => toggle('/')}>
+            <div class="node" class:on={tree.selection.path === '/'}>
+              <button class="toggle" class:open={tree.open['/']} tabindex="-1" aria-label="Wurzel aufklappen" onclick={() => tree.toggle('/')}>
                 <Icon name="chevron" size={12} />
               </button>
-              <button class="name" data-path="/" onclick={() => guard(() => openDir('/', true))}>
+              <button class="name" data-path="/" onclick={() => guard(() => tree.openDir('/', true))}>
                 <FileEntryLabel entry={{ name: '/', kind: 'dir', link: false }} />
               </button>
             </div>
-            {#if open['/']}{@render branch('/', 1)}{/if}
+            {#if tree.open['/']}{@render branch('/', 1)}{/if}
           </div>
         </div>
 
-        {#key selection}
-          {#if selection.dir}
+        {#key tree.selection}
+          {#if tree.selection.dir}
             <FolderView
               {target}
-              path={selection.path}
-              listing={dirs[selection.path]}
-              loading={!!loading[selection.path]}
+              path={tree.selection.path}
+              listing={tree.dirs[tree.selection.path]}
+              loading={!!tree.loading[tree.selection.path]}
               {locked}
               {crumbs}
               onpick={pick}
               ondownload={download}
               onremove={remove}
               {uploads}
-              onchanged={(dir) => reload([dir])}
+              onchanged={(dir) => tree.reload([dir])}
             />
           {:else}
             <FileEditor
               bind:this={editor}
               {target}
-              path={selection.path}
+              path={tree.selection.path}
               {locked}
               {crumbs}
-              ondownload={() => download(selection.path, false)}
-              onremove={() => remove(selection.path, false)}
-              onsaved={(path) => void reload([parent(path)])}
+              ondownload={() => download(tree.selection.path, false)}
+              onremove={() => remove(tree.selection.path, false)}
+              onsaved={(path) => void tree.reload([parent(path)])}
             />
           {/if}
         {/key}

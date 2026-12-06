@@ -13,135 +13,40 @@
 mod setup;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     net::SocketAddrV4,
     sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::{net::TcpStream, task::JoinHandle};
+use tokio::{sync::broadcast, task::JoinHandle};
 
 use crate::{
-    app::{duration_from_env, App},
-    cluster, disk,
+    app::{self, App},
+    disk,
     events::Event,
     forward::{Key, Owner, Spec},
     hosts::{self, Target},
     kube::{self, WorkloadRef},
     local::{HostRoute, Link},
-    oc::now_ms,
-    ports,
-    takeover::{self, tunnel::Pool},
-    Error, ErrorKind,
+    settings::{LocalSetup, SettingsStore},
+    takeover::{
+        live::{self, Live, RedirectStore, Returning},
+        tunnel::Pool,
+    },
+    Error,
 };
-use setup::{compute, link_key, write, Computed};
+use setup::{compute, link_key, write};
 
+pub use crate::takeover::live::Redirect;
 pub use setup::{preview, remove, save, valid_id, Choice, Preview, Saved};
-
-/// So oft sieht ocdeck nach, ob die lokale App antwortet.
-const WATCH: Duration = Duration::from_secs(3);
-/// So lange darf die App auf dem Rechner brauchen, eine Verbindung anzunehmen. Auf dem eigenen
-/// Rechner geht das sofort oder gar nicht; ein Blick soll daran nicht hängen bleiben.
-const APP_ANSWER: Duration = Duration::from_millis(800);
-/// Jeder so vielte Blick prüft auch den Workload im Cluster.
-const CLUSTER_EVERY: u32 = 5;
-/// Solange der Weiterleiter startet, sieht jeder so vielte Blick nach, ob seine Pods scheitern. Öfter
-/// als `CLUSTER_EVERY`, denn bis dahin erreicht niemand den Dienst.
-const RELAY_EVERY: u32 = 2;
-/// Scheitert das Zurückholen, versucht es die Beobachtung frühestens nach dieser Zeit wieder; jeder
-/// Versuch geht an den Cluster.
-const RESTORE_RETRY: Duration = Duration::from_secs(30);
-
-/// So lange hält ocdeck den Tunnel beim Zurückwechseln höchstens offen.
-const RETURN_WAIT: Duration = Duration::from_secs(300);
-
-/// So lange darf die lokale App beim Umleiten fehlen, bevor ocdeck zurückholt.
-const GONE_AFTER: Duration = Duration::from_secs(600);
 
 /// Beim Beenden darf ein Vorbereiten, das gerade läuft, so lange noch fertig werden.
 const SHUTDOWN_PREPARE: Duration = Duration::from_secs(30);
 /// Beim Beenden darf das Zurückholen eines Dienstes so lange dauern; danach beendet sich ocdeck
 /// trotzdem, auch wenn der Dienst dann umgeleitet bleibt.
 const SHUTDOWN_BACK: Duration = Duration::from_secs(15);
-
-/// Die Tests kürzen die Frist über `OCDECK_LOCAL_GONE_SECS`.
-fn gone_after() -> Duration {
-    duration_from_env("OCDECK_LOCAL_GONE_SECS", GONE_AFTER)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    /// Der Weiterleiter startet im Pod, der Tunnel steht noch nicht.
-    Starting,
-    /// Der Tunnel steht, die App auf dem Rechner antwortet nicht.
-    Waiting,
-    /// Anfragen aus dem Cluster gehen an die App auf dem Rechner.
-    Active,
-}
-
-/// Wie es um die Umleitung steht.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Redirect {
-    pub phase: Phase,
-    /// Ports der App im Pod und auf dem Rechner.
-    pub ports: Vec<(u16, u16)>,
-    /// Ohne Ports: Die Pods sind nur gestoppt, nichts wird weitergeleitet.
-    pub stopped_only: bool,
-    /// Forward zum Weiterleiter (`Owner::Local`).
-    pub forward_id: String,
-    /// Wer umgeleitet hat; mit `since_ms` die Kennung dieser Umleitung im Cluster.
-    pub user: String,
-    pub since_ms: u64,
-    /// Seit wann dieses ocdeck die Umleitung beobachtet; ab da zählt die Frist ohne App.
-    #[serde(skip)]
-    pub watched_from_ms: u64,
-    /// Zuletzt hat die lokale App geantwortet.
-    pub app_seen_ms: Option<u64>,
-    /// Verbindungen aus dem Cluster, die schon zur App gingen.
-    pub served: u64,
-    /// Nach so vielen Sekunden ohne App holt ocdeck zurück.
-    pub gone_after_secs: u64,
-    /// Seit wann der Dienst zurück in den Cluster wechselt. Bis seine Pods bereit sind, bleibt der
-    /// Tunnel offen, damit weiter alles ankommt.
-    pub returning_ms: Option<u64>,
-}
-
-impl Redirect {
-    /// Trägt einen Blick ein: was der Tunnel gesehen hat und ob die App auf dem Rechner antwortet.
-    /// Gibt zurück, ob sich etwas geändert hat, das die Oberfläche zeigt; der Zeitpunkt allein ändert
-    /// sich bei jedem Blick.
-    fn observe(&mut self, pool: Option<&Pool>, app_up: bool) -> bool {
-        let shown = |r: &Redirect| (r.phase, r.served, r.app_seen_ms.is_some());
-        let before = shown(self);
-        if app_up {
-            self.app_seen_ms = Some(now_ms());
-        }
-        // Auch Verbindungen über den Tunnel zählen: Sie sehen eine App, die nur kurz lief.
-        let tunnel_seen = pool.map_or(0, |p| p.app_ms.load(Ordering::SeqCst));
-        if tunnel_seen > self.app_seen_ms.unwrap_or(0) {
-            self.app_seen_ms = Some(tunnel_seen);
-        }
-        self.served = pool.map_or(0, |p| p.served.load(Ordering::SeqCst));
-        let connected = pool.is_some_and(Pool::connected);
-        self.phase = if self.stopped_only || (connected && app_up) {
-            Phase::Active
-        } else if connected {
-            Phase::Waiting
-        } else {
-            Phase::Starting
-        };
-        shown(self) != before
-    }
-
-    /// Fehlt die App so lange, dass ocdeck zurückholt? Die Frist läuft, seit sie zuletzt antwortete,
-    /// frühestens seit Beginn der Beobachtung.
-    fn app_gone(&self) -> bool {
-        let since = self.app_seen_ms.unwrap_or(0).max(self.watched_from_ms);
-        now_ms().saturating_sub(since) >= self.gone_after_secs * 1000
-    }
-}
 
 /// Ein Dienst, den die App über einen Forward erreicht.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,37 +75,35 @@ pub struct Run {
     pub redirect: Option<Redirect>,
 }
 
+/// Ein lokaler Start in `Runs`. Seine Umleitung steht nur in `live`; `snapshot` liest sie von dort.
 struct Entry {
-    run: Run,
-    pool: Option<(Arc<Pool>, JoinHandle<()>)>,
-    watch: Option<JoinHandle<()>>,
+    id: String,
+    workload: WorkloadRef,
+    env_file: String,
+    links: Vec<LinkState>,
+    hosts: Vec<HostRoute>,
+    live: Option<Live>,
 }
 
 impl Entry {
-    /// Löst die Umleitung: Tunnel und Beobachtung aus. `from_watch`: Aufruf aus der Beobachtung
-    /// selbst, die sich dabei nicht abbrechen darf. Der Forward zum Weiterleiter der zurückgegebenen
-    /// Umleitung ist noch offen.
-    fn end_redirect(&mut self, from_watch: bool) -> Option<Redirect> {
-        if let Some((_, task)) = self.pool.take() {
-            task.abort();
+    fn snapshot(&self) -> Run {
+        Run {
+            id: self.id.clone(),
+            workload: self.workload.clone(),
+            env_file: self.env_file.clone(),
+            links: self.links.clone(),
+            hosts: self.hosts.clone(),
+            redirect: self.live.as_ref().map(|l| l.state.clone()),
         }
-        match self.watch.take() {
-            Some(task) if !from_watch => task.abort(),
-            _ => {}
-        }
-        self.run.redirect.take()
     }
 }
 
-impl Drop for Entry {
-    fn drop(&mut self) {
-        self.end_redirect(false);
-    }
-}
+/// Die lokalen Starts dieses Laufs von ocdeck. Jede Änderung meldet `Runs` selbst der Oberfläche
+/// (`Event::Local`), nachdem es die Sperre wieder freigegeben hat.
+#[derive(Clone)]
+pub struct Runs(Arc<RunsInner>);
 
-/// Die lokalen Starts dieses Laufs von ocdeck.
-#[derive(Default)]
-pub struct Runs {
+struct RunsInner {
     open: Mutex<HashMap<String, Entry>>,
     /// Immer nur ein Vorbereiten auf einmal; IntelliJ und die Oberfläche könnten gleichzeitig.
     busy: tokio::sync::Mutex<()>,
@@ -208,37 +111,176 @@ pub struct Runs {
     closing: std::sync::atomic::AtomicBool,
     /// Die Adressen, an denen ocdeck für die Namen von Kafka annimmt.
     routers: hosts::Routers,
+    events: broadcast::Sender<Event>,
 }
 
 impl Runs {
+    pub fn new(events: broadcast::Sender<Event>) -> Self {
+        Self(Arc::new(RunsInner {
+            open: Mutex::default(),
+            busy: tokio::sync::Mutex::default(),
+            closing: Default::default(),
+            routers: hosts::Routers::default(),
+            events,
+        }))
+    }
+
     pub fn list(&self) -> Vec<Run> {
-        let mut out: Vec<Run> = self.open.lock().unwrap().values().map(|e| e.run.clone()).collect();
+        let mut out: Vec<Run> = self.0.open.lock().unwrap().values().map(Entry::snapshot).collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));
         out
     }
 
     pub fn get(&self, id: &str) -> Option<Run> {
-        self.open.lock().unwrap().get(id).map(|e| e.run.clone())
+        self.0.open.lock().unwrap().get(id).map(Entry::snapshot)
+    }
+
+    fn changed(&self) {
+        let _ = self.0.events.send(Event::Local);
+    }
+
+    /// Legt den lokalen Start `id` an oder trägt neue Forwards und Namen ein; eine Umleitung bleibt.
+    pub fn upsert(&self, id: &str, workload: &WorkloadRef, env_file: String, links: Vec<LinkState>, hosts: Vec<HostRoute>) -> Run {
+        let run = {
+            let mut open = self.0.open.lock().unwrap();
+            let entry = open.entry(id.to_string()).or_insert_with(|| Entry {
+                id: id.to_string(),
+                workload: workload.clone(),
+                env_file,
+                links: Vec::new(),
+                hosts: Vec::new(),
+                live: None,
+            });
+            entry.links = links;
+            entry.hosts = hosts;
+            entry.snapshot()
+        };
+        self.changed();
+        run
+    }
+
+    /// Vergisst den lokalen Start `id`; eine Umleitung endet mit ihm (siehe `Live`).
+    pub fn remove(&self, id: &str) {
+        let removed = self.0.open.lock().unwrap().remove(id);
+        if removed.is_some() {
+            drop(removed);
+            self.changed();
+        }
+    }
+
+    /// Merkt sich einen eingerichteten lokalen Start in den Einstellungen.
+    pub fn save_setup(&self, settings: &SettingsStore, id: String, setup: LocalSetup) -> Result<(), Error> {
+        settings.update(|s| {
+            s.local.insert(id, setup);
+        })?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Vergisst einen eingerichteten lokalen Start; gibt zurück, was eingerichtet war.
+    pub fn remove_setup(&self, settings: &SettingsStore, id: &str) -> Result<Option<LocalSetup>, Error> {
+        let mut removed = None;
+        settings.update(|s| removed = s.local.remove(id))?;
+        if removed.is_some() {
+            self.changed();
+        }
+        Ok(removed)
+    }
+
+    /// Öffnet und schließt die Adressen für die Namen von Kafka, wie es die lokalen Starts brauchen.
+    /// Gibt zurück, welche sich nicht öffnen ließen.
+    fn sync_routers(&self) -> Vec<String> {
+        let distinct = hosts::distinct_loopback();
+        let mut wanted: HashMap<SocketAddrV4, Vec<Target>> = HashMap::new();
+        for run in self.list() {
+            for (addr, target) in hosts::listeners(&run.hosts, distinct) {
+                wanted.entry(addr).or_default().push(target);
+            }
+        }
+        self.0.routers.sync(wanted)
     }
 }
 
-/// Öffnet und schließt die Adressen für die Namen von Kafka, wie es die lokalen Starts brauchen.
-/// Gibt zurück, welche sich nicht öffnen ließen.
-fn sync_routers(app: &App) -> Vec<String> {
-    let distinct = hosts::distinct_loopback();
-    let mut wanted: HashMap<SocketAddrV4, Vec<Target>> = HashMap::new();
-    for run in app.local.list() {
-        for (addr, target) in hosts::listeners(&run.hosts, distinct) {
-            wanted.entry(addr).or_default().push(target);
-        }
+impl RedirectStore for Runs {
+    fn get(&self, id: &str) -> Option<(WorkloadRef, Option<Redirect>)> {
+        self.0.open.lock().unwrap().get(id).map(|e| (e.workload.clone(), e.live.as_ref().map(|l| l.state.clone())))
     }
-    app.local.routers.sync(wanted)
+
+    fn find_redirected(&self, w: &WorkloadRef) -> Option<String> {
+        let open = self.0.open.lock().unwrap();
+        let mut ids: Vec<&String> = open.values().filter(|e| &e.workload == w && e.live.is_some()).map(|e| &e.id).collect();
+        ids.sort();
+        ids.first().map(|id| id.to_string())
+    }
+
+    fn attach(
+        &self,
+        id: &str,
+        redirect: Redirect,
+        pool: Option<(Arc<Pool>, JoinHandle<()>)>,
+        spawn_watch: Box<dyn FnOnce() -> JoinHandle<()> + Send>,
+    ) -> bool {
+        // Eine alte Umleitung endet hier (siehe `Drop for Live`), erst nach der Sperre.
+        let old = {
+            let mut open = self.0.open.lock().unwrap();
+            let Some(entry) = open.get_mut(id) else { return false };
+            entry.live.replace(Live::new(redirect, pool, Some(spawn_watch())))
+        };
+        drop(old);
+        self.changed();
+        true
+    }
+
+    fn observe(&self, id: &str, app_up: bool) -> Option<(WorkloadRef, Redirect)> {
+        let (seen, changed) = {
+            let mut open = self.0.open.lock().unwrap();
+            let entry = open.get_mut(id)?;
+            let live = entry.live.as_mut()?;
+            let changed = live.observe(app_up);
+            ((entry.workload.clone(), live.state.clone()), changed)
+        };
+        if changed {
+            self.changed();
+        }
+        Some(seen)
+    }
+
+    fn mark_returning(&self, id: &str) -> Returning {
+        let marked = self.0.open.lock().unwrap().get_mut(id).and_then(|e| e.live.as_mut()).map_or(Returning::Immediate, Live::mark_returning);
+        if marked == Returning::Started {
+            self.changed();
+        }
+        marked
+    }
+
+    fn end(&self, id: &str, from_watch: bool) -> Option<Redirect> {
+        let live = self.0.open.lock().unwrap().get_mut(id).and_then(|e| e.live.take());
+        let ended = live.map(|l| l.end(from_watch));
+        if ended.is_some() {
+            self.changed();
+        }
+        ended
+    }
+}
+
+/// Was eine Umleitung von ocdeck braucht. Nur Teile von `App`, nie `App` selbst: Die Beobachtung
+/// hielte es sonst über `Runs` am Leben.
+fn redirect_deps(app: &App) -> live::Deps {
+    let (events, settings) = (app.events.clone(), app.settings.clone());
+    let writable = app.settings.clone();
+    live::Deps {
+        oc: app.oc.clone(),
+        forwards: app.forwards.clone(),
+        store: Arc::new(app.local.clone()),
+        alert: Arc::new(move |text| app::alert(&events, &settings, text)),
+        ensure_writable: Arc::new(move |context| writable.ensure_writable(context)),
+    }
 }
 
 /// Vorbereiten vor dem Start: Werte frisch holen, Forwards öffnen, auf Wunsch umleiten.
 pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
-    let _busy = app.local.busy.lock().await;
-    if app.local.closing.load(Ordering::SeqCst) {
+    let _busy = app.local.0.busy.lock().await;
+    if app.local.0.closing.load(Ordering::SeqCst) {
         return Err(Error::invalid("ocdeck wird gerade beendet."));
     }
     let setup = app.settings.get().local.get(id).cloned().ok_or_else(|| Error::missing(format!("Einen lokalen Start „{id}“ gibt es nicht.")))?;
@@ -266,31 +308,17 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
             drain: false,
         });
     }
-    let run = {
-        let mut open = app.local.open.lock().unwrap();
-        let entry = open.entry(id.to_string()).or_insert_with(|| Entry {
-            run: Run {
-                id: id.to_string(),
-                workload: w.clone(),
-                env_file: disk::slash_path(&computed.paths.env_file),
-                links: Vec::new(),
-                hosts: Vec::new(),
-                redirect: None,
-            },
-            pool: None,
-            watch: None,
-        });
-        entry.run.links = links;
-        entry.run.hosts = computed.plan.hosts.clone();
-        entry.run.clone()
-    };
-    let problems = sync_routers(app);
+    let run = app.local.upsert(id, w, disk::slash_path(&computed.paths.env_file), links, computed.plan.hosts.clone());
+    let problems = app.local.sync_routers();
     stop_unused_links(app).await;
     if !problems.is_empty() {
         return Err(Error::io(format!("Kafka aus dem Cluster ist so nicht erreichbar: {}", problems.join(" "))));
     }
     let run = match (setup.intercept, run.redirect.is_some()) {
-        (true, false) => start_redirect(app, id, w, &setup.ports, &computed).await?,
+        (true, false) => {
+            live::start(&redirect_deps(app), id, w, &setup.ports, &computed.paths.dir).await?;
+            app.local.get(id).unwrap_or(run)
+        }
         // Umleiten ist inzwischen abgewählt.
         (false, true) => {
             back(app, id).await?;
@@ -298,268 +326,18 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         }
         _ => run,
     };
-    let _ = app.events.send(Event::Local);
     Ok(run)
-}
-
-/// Leitet den Verkehr aus dem Cluster zur lokalen App um.
-async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: &BTreeMap<u16, u16>, computed: &Computed) -> Result<Run, Error> {
-    app.settings.ensure_writable(w.context())?;
-    let user = cluster::whoami(&app.oc, w.context()).await?;
-    // Vor dem Umleiten: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
-    let tunnel_port = ports::free()?;
-    let old = takeover::redirect(&app.oc, w, &computed.workload, &user, &computed.paths.dir).await?;
-    let forward_id = format!("{}|tunnel", w.key());
-    // Nur gestoppt, ohne Weiterleiter: kein Port, kein Tunnel, nichts für die Readiness.
-    let (app_ports, mut pool, ready_local) = match &old.relay {
-        None => (Vec::new(), None, None),
-        Some(relay) => {
-            let app_ports: Vec<(u16, u16)> = relay.ports.iter().map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
-            app.forwards.launch(Spec {
-                key: Key::new(Owner::Local, &forward_id),
-                context: w.context().to_string(),
-                namespace: w.namespace().to_string(),
-                target: w.target(),
-                remote_port: relay.tunnel,
-                local_port: tunnel_port,
-                host: None,
-                choose: takeover::is_relay_pod,
-                drain: true,
-            });
-            let state = Arc::new(Pool::default());
-            let task = takeover::tunnel::spawn_pool(tunnel_port, app_ports.iter().copied().collect(), state.clone());
-            let ready_local = app_ports.iter().find(|(p, _)| *p == relay.ready).map(|(_, l)| *l);
-            (app_ports, Some((state, task)), ready_local)
-        }
-    };
-    let redirect = Redirect {
-        phase: Phase::Starting,
-        stopped_only: old.relay.is_none(),
-        ports: app_ports,
-        forward_id,
-        user: old.user.clone(),
-        since_ms: old.since,
-        watched_from_ms: now_ms(),
-        app_seen_ms: None,
-        served: 0,
-        gone_after_secs: gone_after().as_secs(),
-        returning_ms: None,
-    };
-    let attached = {
-        let mut open = app.local.open.lock().unwrap();
-        open.get_mut(id).map(|entry| {
-            entry.end_redirect(false);
-            entry.run.redirect = Some(redirect.clone());
-            entry.pool = pool.take();
-            entry.watch = Some(tokio::spawn(watch(app.clone(), id.to_string(), ready_local)));
-            entry.run.clone()
-        })
-    };
-    match attached {
-        Some(run) => Ok(run),
-        None => {
-            // Inzwischen beendet: Ohne Beobachtung bliebe der Dienst umgeleitet, also gleich zurück.
-            if let Some((_, task)) = pool {
-                task.abort();
-            }
-            app.forwards.stop(&Key::new(Owner::Local, &redirect.forward_id)).await;
-            if let Err(e) = restore_own(app, w, &redirect).await {
-                app.alert(format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", w.name()));
-            }
-            Err(Error::invalid("Der lokale Start wurde inzwischen beendet."))
-        }
-    }
-}
-
-/// Beobachtet eine Umleitung: Phase, App da oder weg, Workload noch umgeleitet.
-async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
-    let mut round: u32 = 0;
-    // Scheitert das Zurückholen, versucht es die Beobachtung später wieder und meldet es einmal.
-    let mut retry_at: u64 = 0;
-    let mut warned = false;
-    loop {
-        tokio::time::sleep(WATCH).await;
-        round = round.wrapping_add(1);
-        let app_up = match ready_local {
-            Some(port) => tokio::time::timeout(APP_ANSWER, TcpStream::connect(("127.0.0.1", port))).await.is_ok_and(|r| r.is_ok()),
-            None => false,
-        };
-        let Some((w, r)) = look(&app, &id, app_up) else { return };
-
-        // Auf dem Weg zurück: Tunnel zu, sobald kein Pod mit Weiterleiter mehr läuft.
-        if let Some(since) = r.returning_ms {
-            if !relays_left(&app, &w).await || now_ms().saturating_sub(since) >= RETURN_WAIT.as_millis() as u64 {
-                detach(&app, &id, true).await;
-                return;
-            }
-            continue;
-        }
-
-        if let Some(text) = restore_reason(&app, &w, &r, app_up, round).await {
-            if now_ms() < retry_at {
-                continue;
-            }
-            match finish(&app, &id, true, text).await {
-                Ok(()) => return,
-                Err(e) => {
-                    retry_at = now_ms() + RESTORE_RETRY.as_millis() as u64;
-                    if !std::mem::replace(&mut warned, true) {
-                        app.alert(format!("{} ließ sich nicht zurück in den Cluster holen ({e}). ocdeck versucht es weiter.", w.name()));
-                    }
-                    continue;
-                }
-            }
-        }
-        if round % CLUSTER_EVERY == 0 {
-            if let Some(text) = no_longer_ours(&app, &w, &r).await {
-                let _ = finish(&app, &id, false, text).await;
-                return;
-            }
-        }
-    }
-}
-
-/// Trägt einen Blick in die Umleitung von `id` ein (siehe `Redirect::observe`) und meldet der
-/// Oberfläche, was sich sichtbar geändert hat. `None`: Die Umleitung ist vorbei.
-fn look(app: &App, id: &str, app_up: bool) -> Option<(WorkloadRef, Redirect)> {
-    let mut open = app.local.open.lock().unwrap();
-    let entry = open.get_mut(id)?;
-    let pool = entry.pool.as_ref().map(|(p, _)| p.as_ref());
-    let r = entry.run.redirect.as_mut()?;
-    let changed = r.observe(pool, app_up);
-    let seen = (entry.run.workload.clone(), r.clone());
-    drop(open);
-    if changed {
-        let _ = app.events.send(Event::Local);
-    }
-    Some(seen)
-}
-
-/// Läuft noch ein Pod mit Weiterleiter? Lässt sich das nicht nachsehen, gilt ja: Dann bleibt der
-/// Tunnel offen, längstens `RETURN_WAIT`.
-async fn relays_left(app: &App, w: &WorkloadRef) -> bool {
-    match w.get(&app.oc).await {
-        Ok(workload) => w.pods(&app.oc, &workload).await.map_or(true, |pods| takeover::has_relay_pods(&pods)),
-        Err(e) => e.kind != ErrorKind::NotFound,
-    }
-}
-
-/// Warum ocdeck den Dienst von selbst zurückholt: Die App fehlt zu lange, oder der Weiterleiter
-/// startet nicht.
-async fn restore_reason(app: &App, w: &WorkloadRef, r: &Redirect, app_up: bool, round: u32) -> Option<String> {
-    let name = w.name();
-    if !r.stopped_only && !app_up && r.app_gone() {
-        let secs = r.gone_after_secs;
-        let minutes = (secs + 30) / 60;
-        let how_long = if minutes >= 1 { format!("{minutes} Minuten") } else { format!("{secs} Sekunden") };
-        return Some(format!("{name} läuft wieder im Cluster: Deine lokale App hat {how_long} lang nicht geantwortet."));
-    }
-    if r.phase == Phase::Starting && round % RELAY_EVERY == 0 {
-        let workload = w.get(&app.oc).await.ok()?;
-        let pods = w.pods(&app.oc, &workload).await.unwrap_or_default();
-        return takeover::relay_problem(&pods).map(|problem| format!("{name} läuft wieder im Cluster. {problem}"));
-    }
-    None
-}
-
-/// Was ocdeck meldet, wenn die Umleitung im Cluster nicht mehr die eigene ist: Jemand kann
-/// zurückgeholt und selbst umgeleitet haben.
-async fn no_longer_ours(app: &App, w: &WorkloadRef, r: &Redirect) -> Option<String> {
-    let name = w.name();
-    match w.get(&app.oc).await {
-        Ok(workload) => match takeover::mark(&workload) {
-            Some(m) if m.user == r.user && m.since == r.since_ms => None,
-            Some(m) => Some(format!("{name} wurde zurückgeholt und läuft jetzt lokal bei {}.", m.user)),
-            None => Some(format!("{name} wurde zurück in den Cluster geholt.")),
-        },
-        Err(e) if e.kind == ErrorKind::NotFound => Some(format!("{name} gibt es im Cluster nicht mehr.")),
-        Err(_) => None,
-    }
 }
 
 /// Holt einen umgeleiteten Dienst zurück in den Cluster, egal wer ihn umgeleitet hat.
 pub async fn restore(app: &Arc<App>, w: &WorkloadRef) -> Result<(), Error> {
-    let mine = app.local.list().into_iter().find(|r| &r.workload == w && r.redirect.is_some());
-    match mine {
-        Some(run) => back(app, &run.id).await?,
-        None => restore_workload(app, w, None).await?,
-    }
-    let _ = app.events.send(Event::Local);
-    Ok(())
+    live::restore(&redirect_deps(app), w).await
 }
 
-/// Holt einen Workload zurück in den Cluster (siehe `takeover::restore`) und meldet, was danach
-/// noch fehlt.
-async fn restore_workload(app: &App, w: &WorkloadRef, expected: Option<(&str, u64)>) -> Result<(), Error> {
-    if let Some(problem) = takeover::restore(&app.oc, w, expected).await? {
-        app.alert(problem);
-    }
-    Ok(())
-}
-
-/// Holt den Workload aus der eigenen Umleitung zurück in den Cluster.
-async fn restore_own(app: &App, w: &WorkloadRef, r: &Redirect) -> Result<(), Error> {
-    match restore_workload(app, w, Some((&r.user, r.since_ms))).await {
-        // Den Workload gibt es nicht mehr: nichts zurückzuholen.
-        Err(e) if e.kind == ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
-}
-
-/// Beendet die Umleitung in diesem ocdeck; mit `restore` holt es den Workload vorher zurück. Das
-/// geschieht, solange der Tunnel noch steht: Bis die Pods der App bereit sind, kommt weiter alles an.
-/// Scheitert das Zurückholen, bleibt die Umleitung bestehen.
-async fn finish(app: &Arc<App>, id: &str, restore: bool, notice: String) -> Result<(), Error> {
-    let Some(run) = app.local.get(id) else { return Ok(()) };
-    let Some(r) = run.redirect.clone() else { return Ok(()) };
-    if restore {
-        restore_own(app, &run.workload, &r).await?;
-    }
-    detach(app, id, true).await;
-    app.alert(notice);
-    Ok(())
-}
-
-/// Löst die Umleitung in diesem ocdeck (siehe `Entry::end_redirect`) und schließt den Forward zum
-/// Weiterleiter.
-async fn detach(app: &Arc<App>, id: &str, from_watch: bool) {
-    let redirect = app.local.open.lock().unwrap().get_mut(id).and_then(|entry| entry.end_redirect(from_watch));
-    if let Some(r) = redirect {
-        app.forwards.stop(&Key::new(Owner::Local, r.forward_id)).await;
-    }
-    let _ = app.events.send(Event::Local);
-}
-
-/// „Zurück in den Cluster“: die eigene Umleitung beenden, die Forwards zu den Diensten bleiben.
-/// Der Tunnel bleibt offen, bis die Pods der App bereit sind (siehe `watch`); so geht der Wechsel
-/// ohne Lücke, solange die App auf dem Rechner noch läuft. Scheitert das Zurückholen, bleibt die
-/// Umleitung bestehen.
+/// „Zurück in den Cluster“: die eigene Umleitung beenden, die Forwards zu den Diensten bleiben
+/// (siehe `takeover::live::back`).
 pub async fn back(app: &Arc<App>, id: &str) -> Result<(), Error> {
-    let run = app.local.get(id).ok_or_else(|| Error::invalid(format!("Der lokale Start „{id}“ läuft nicht.")))?;
-    let Some(r) = run.redirect.clone() else { return Ok(()) };
-    if r.returning_ms.is_some() {
-        return Ok(());
-    }
-    restore_own(app, &run.workload, &r).await?;
-    let watched = {
-        let mut open = app.local.open.lock().unwrap();
-        open.get_mut(id).is_some_and(|entry| {
-            let watching = entry.watch.as_ref().is_some_and(|t| !t.is_finished());
-            match entry.run.redirect.as_mut() {
-                Some(x) if watching && !x.stopped_only => {
-                    x.returning_ms = Some(now_ms());
-                    true
-                }
-                _ => false,
-            }
-        })
-    };
-    if watched {
-        let _ = app.events.send(Event::Local);
-    } else {
-        detach(app, id, false).await;
-    }
-    Ok(())
+    live::back(&redirect_deps(app), id).await
 }
 
 /// Beendet einen lokalen Start ganz: Umleitung zurück, Forwards zu.
@@ -568,10 +346,9 @@ pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), Error> {
     if redirected {
         back(app, id).await?;
     }
-    app.local.open.lock().unwrap().remove(id);
-    let _ = sync_routers(app);
+    app.local.remove(id);
+    let _ = app.local.sync_routers();
     stop_unused_links(app).await;
-    let _ = app.events.send(Event::Local);
     Ok(())
 }
 
@@ -589,9 +366,159 @@ async fn stop_unused_links(app: &Arc<App>) {
 /// Beim Beenden von ocdeck: alle Umleitungen zurückholen, sonst wären die Dienste unerreichbar.
 /// Ein Vorbereiten, das gerade läuft, darf noch fertig werden; ein neues gibt es nicht mehr.
 pub async fn shutdown(app: &Arc<App>) {
-    app.local.closing.store(true, Ordering::SeqCst);
-    let _busy = tokio::time::timeout(SHUTDOWN_PREPARE, app.local.busy.lock()).await;
+    app.local.0.closing.store(true, Ordering::SeqCst);
+    let _busy = tokio::time::timeout(SHUTDOWN_PREPARE, app.local.0.busy.lock()).await;
     let ids: Vec<String> = app.local.list().into_iter().filter(|r| r.redirect.is_some()).map(|r| r.id).collect();
     let backs = ids.iter().map(|id| tokio::time::timeout(SHUTDOWN_BACK, back(app, id)));
     futures_util::future::join_all(backs).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::broadcast::{error::TryRecvError, Receiver};
+
+    use super::*;
+    use crate::{disk::TempDir, takeover::live::Phase};
+
+    fn orders() -> WorkloadRef {
+        WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap()
+    }
+
+    /// Wie oft `Event::Local` kam, seit zuletzt nachgesehen wurde.
+    fn local_events(rx: &mut Receiver<Event>) -> usize {
+        let mut n = 0;
+        loop {
+            match rx.try_recv() {
+                Ok(Event::Local) => n += 1,
+                Ok(_) => {}
+                Err(TryRecvError::Lagged(_)) => {}
+                Err(_) => return n,
+            }
+        }
+    }
+
+    fn redirect(stopped_only: bool) -> Redirect {
+        Redirect {
+            phase: Phase::Starting,
+            ports: if stopped_only { Vec::new() } else { vec![(8080, 8080)] },
+            stopped_only,
+            forward_id: "dev|shop|deployment/orders-api|tunnel".into(),
+            user: "anna".into(),
+            since_ms: 42,
+            watched_from: Some(tokio::time::Instant::now()),
+            app_seen_ms: None,
+            app_seen: None,
+            served: 0,
+            gone_after_secs: 600,
+            returning_ms: None,
+            returning_at: None,
+        }
+    }
+
+    fn watching() -> Box<dyn FnOnce() -> JoinHandle<()> + Send> {
+        Box::new(|| tokio::spawn(std::future::pending()))
+    }
+
+    #[tokio::test]
+    async fn every_change_to_the_runs_is_reported_and_nothing_else() {
+        let (events, mut rx) = broadcast::channel(64);
+        let runs = Runs::new(events);
+
+        let run = runs.upsert("orders", &orders(), "/tmp/orders.env".into(), Vec::new(), Vec::new());
+        assert_eq!((run.id.as_str(), run.redirect.is_none()), ("orders", true));
+        assert_eq!(local_events(&mut rx), 1, "upsert");
+
+        assert!(!runs.attach("unbekannt", redirect(false), None, Box::new(|| unreachable!("kein lokaler Start, keine Beobachtung"))));
+        assert_eq!(local_events(&mut rx), 0, "attach ohne lokalen Start");
+        assert!(runs.attach("orders", redirect(false), None, watching()));
+        assert_eq!(local_events(&mut rx), 1, "attach");
+        let shown = runs.get("orders").unwrap().redirect.unwrap();
+        assert_eq!((shown.user.as_str(), shown.since_ms, shown.phase), ("anna", 42, Phase::Starting));
+        assert_eq!(runs.find_redirected(&orders()).as_deref(), Some("orders"));
+
+        // Ohne sichtbare Änderung (Phase, Verbindungen, App gesehen) keine Meldung.
+        assert!(runs.observe("orders", false).is_some());
+        assert_eq!(local_events(&mut rx), 0, "observe ohne Änderung");
+        let (_, seen) = runs.observe("orders", true).unwrap();
+        assert!(seen.app_seen_ms.is_some() && seen.app_seen.is_some());
+        assert_eq!(local_events(&mut rx), 1, "observe: App gesehen");
+        runs.observe("orders", true).unwrap();
+        assert_eq!(local_events(&mut rx), 0, "observe: wieder gesehen, sonst gleich");
+        assert!(runs.observe("unbekannt", true).is_none());
+
+        assert_eq!(runs.mark_returning("orders"), Returning::Started);
+        assert_eq!(local_events(&mut rx), 1, "mark_returning");
+        assert!(runs.get("orders").unwrap().redirect.unwrap().returning_ms.is_some());
+        assert_eq!(runs.mark_returning("orders"), Returning::Already);
+        assert_eq!(local_events(&mut rx), 0, "mark_returning ein zweites Mal");
+
+        assert_eq!(runs.end("orders", false).map(|r| r.user), Some("anna".to_string()));
+        assert_eq!(local_events(&mut rx), 1, "end");
+        assert!(runs.get("orders").unwrap().redirect.is_none());
+        assert!(runs.end("orders", false).is_none());
+        assert_eq!(local_events(&mut rx), 0, "end ohne Umleitung");
+
+        runs.remove("orders");
+        assert_eq!(local_events(&mut rx), 1, "remove");
+        runs.remove("orders");
+        assert_eq!(local_events(&mut rx), 0, "remove ohne lokalen Start");
+        assert!(runs.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_redirect_without_relay_or_watch_is_not_kept_open_on_the_way_back() {
+        let runs = Runs::new(broadcast::channel(16).0);
+        runs.upsert("a", &orders(), String::new(), Vec::new(), Vec::new());
+        assert!(runs.attach("a", redirect(true), None, watching()));
+        assert_eq!(runs.mark_returning("a"), Returning::Immediate, "nur gestoppt: kein Tunnel offen zu halten");
+
+        runs.upsert("b", &orders(), String::new(), Vec::new(), Vec::new());
+        assert!(runs.attach("b", redirect(false), None, Box::new(|| tokio::spawn(async {}))));
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(runs.mark_returning("b"), Returning::Immediate, "die Beobachtung läuft nicht mehr");
+    }
+
+    #[tokio::test]
+    async fn ending_a_run_stops_its_watch() {
+        let runs = Runs::new(broadcast::channel(16).0);
+        runs.upsert("orders", &orders(), String::new(), Vec::new(), Vec::new());
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let watch = Box::new(move || {
+            tokio::spawn(async move {
+                let _tx = tx;
+                std::future::pending::<()>().await;
+            })
+        });
+        assert!(runs.attach("orders", redirect(false), None, watch));
+        runs.remove("orders");
+        // Die Beobachtung ist abgebrochen; ihr Ende schließt den Kanal.
+        assert!(tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().is_err());
+    }
+
+    #[test]
+    fn setups_are_saved_and_removed_with_a_report() {
+        let (events, mut rx) = broadcast::channel(16);
+        let runs = Runs::new(events);
+        let dir = TempDir::new("localrun-setups");
+        let settings = SettingsStore::load(&dir).unwrap();
+        let setup = LocalSetup {
+            workload: orders(),
+            project: String::new(),
+            main_class: String::new(),
+            module: String::new(),
+            intercept: true,
+            ports: Default::default(),
+        };
+        runs.save_setup(&settings, "orders".into(), setup.clone()).unwrap();
+        assert_eq!(local_events(&mut rx), 1, "save_setup");
+        assert_eq!(settings.get().local["orders"], setup);
+
+        assert_eq!(runs.remove_setup(&settings, "orders").unwrap(), Some(setup));
+        assert_eq!(local_events(&mut rx), 1, "remove_setup");
+        assert_eq!(runs.remove_setup(&settings, "orders").unwrap(), None);
+        assert_eq!(local_events(&mut rx), 0, "remove_setup ohne Eintrag");
+        assert!(settings.get().local.is_empty());
+    }
 }

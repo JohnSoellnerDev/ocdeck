@@ -1,6 +1,6 @@
 //! Einstellungen und der gemerkte Zustand zwischen zwei Starts.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -96,11 +96,12 @@ pub struct LocalSetup {
     pub ports: BTreeMap<u16, u16>,
 }
 
-pub struct SettingsStore(JsonFile<Settings>);
+#[derive(Clone)]
+pub struct SettingsStore(Arc<JsonFile<Settings>>);
 
 impl SettingsStore {
     pub fn load(dir: &Path) -> Result<Self, Error> {
-        JsonFile::load(dir.join("settings.json")).map(Self)
+        Ok(Self(Arc::new(JsonFile::load(dir.join("settings.json"))?)))
     }
 
     pub fn get(&self) -> Settings {

@@ -12,8 +12,7 @@ pub(super) async fn sessions(State(app): State<AppState>) -> ApiResult {
 
 pub(super) async fn start(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult<Session> {
     let w = q.workload_to_change(&app.settings)?;
-    debug::enable(&app.oc, &w).await?;
-    Ok(Json(app.debug.connect(&app.forwards, &app.settings, &w)?))
+    Ok(Json(debug::start(&app.oc, &app.debug, &app.forwards, &app.settings, &w).await?))
 }
 
 /// Öffnet nur den Forward, etwa wenn der Agent schon vor dem Start von ocdeck eingeschaltet war.
@@ -29,7 +28,6 @@ pub(super) async fn disconnect(State(app): State<AppState>, Json(q): Json<Scope>
 
 pub(super) async fn stop(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let w = q.workload_to_change(&app.settings)?;
-    app.debug.disconnect(&app.forwards, &w).await;
-    debug::disable(&app.oc, &w).await?;
+    debug::stop(&app.oc, &app.debug, &app.forwards, &w).await?;
     ok()
 }

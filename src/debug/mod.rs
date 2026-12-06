@@ -28,9 +28,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
+    forward::ForwardManager,
     kube::{self, list, str_at, text, valid_resource_name, WorkloadRef},
     oc::Oc,
     rework::{self, Remembered},
+    settings::SettingsStore,
     Error,
 };
 
@@ -131,29 +133,58 @@ pub fn is_active(workload: &Value) -> bool {
     Before::of(workload).is_some() || list(workload, "/spec/template/spec/containers").any(has_agent)
 }
 
-/// Schaltet den Agenten im Workload ein; seine Pods starten dabei neu, die JVM wartet auf den Debugger.
-pub async fn enable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
-    let workload = w.get(oc).await?;
-    if kube::annotation(&workload, rework::REDIRECT).is_some() {
-        return Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
+/// Beginnt das Debuggen: Agent im Workload einschalten und die Sitzung öffnen. Was an der Sitzung
+/// scheitern kann (Port der IDE, Einstellungen), kommt vorher; so bleibt der Workload unberührt,
+/// wenn sie nicht zustande käme. Scheitert das Einschalten, steht der Port der IDE wieder wie vorher
+/// in den Einstellungen (siehe `Sessions::rollback`).
+pub async fn start(oc: &Oc, sessions: &Sessions, forwards: &ForwardManager, settings: &SettingsStore, w: &WorkloadRef) -> Result<Session, Error> {
+    let prepared = sessions.prepare(settings, w)?;
+    if let Err(e) = enable(oc, w).await {
+        sessions.rollback(settings, w, prepared);
+        return Err(e);
     }
+    Ok(sessions.attach(forwards, w, prepared))
+}
+
+/// Beendet das Debuggen: Sitzung schließen, dann den Stand von vor dem Debuggen wiederherstellen.
+pub async fn stop(oc: &Oc, sessions: &Sessions, forwards: &ForwardManager, w: &WorkloadRef) -> Result<(), Error> {
+    sessions.disconnect(forwards, w).await;
+    disable(oc, w).await
+}
+
+/// Schaltet den Agenten im Workload ein; seine Pods starten dabei neu, die JVM wartet auf den Debugger.
+async fn enable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
+    let workload = w.get(oc).await?;
+    allow_debug(&workload)?;
     let container = kube::app_container(&workload)?;
     let current = tool_options(container);
-    if current == ToolOptions::Unset {
-        let pods = w.ready_pods(oc, &workload).await.unwrap_or_default();
-        if set_elsewhere(oc, w, container, pods.first()).await {
-            return Err(Error::invalid(
-                "JAVA_TOOL_OPTIONS kommt im Container aus dem Image oder über envFrom. Ein eigener Wert würde ihn verdecken, deshalb ändert ocdeck nichts.",
-            ));
-        }
+    if current != ToolOptions::Unset {
+        let options = with_agent(&current)?;
+        return rework::apply(oc, w, &start_patch(&workload, container, options.as_deref())).await;
     }
-    let options = with_agent(&current)?;
+    let pods = w.ready_pods(oc, &workload).await.unwrap_or_default();
+    if set_elsewhere(oc, w, container, pods.first()).await {
+        return Err(Error::invalid(
+            "JAVA_TOOL_OPTIONS kommt im Container aus dem Image oder über envFrom. Ein eigener Wert würde ihn verdecken, deshalb ändert ocdeck nichts.",
+        ));
+    }
+    // Das Nachsehen dauert. Der Patch baut auf dem Workload danach auf, damit sich die Annotation
+    // keinen Stand merkt, den inzwischen etwa ein Deploy oder eine Umleitung geändert hat.
+    let workload = w.get(oc).await?;
+    allow_debug(&workload)?;
+    let container = kube::app_container(&workload)?;
+    let options = with_agent(&tool_options(container))?;
     rework::apply(oc, w, &start_patch(&workload, container, options.as_deref())).await
+}
+
+/// Darf ocdeck im Workload debuggen, so wie er gerade dasteht?
+fn allow_debug(workload: &Value) -> Result<(), Error> {
+    rework::allow(&rework::Active { redirect: rework::redirect_owner(workload), ..Default::default() }, rework::Action::Debug)
 }
 
 /// Nimmt den Agenten heraus und stellt den Stand von vor dem Debuggen wieder her; die Pods starten
 /// dabei neu.
-pub async fn disable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
+async fn disable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
     rework::undo(oc, w, stop_patch).await
 }
 
@@ -250,7 +281,10 @@ async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use crate::{events::Event, oc::FakeReply};
 
     fn container(env: Value) -> Value {
         json!({"name": "app", "env": env})
@@ -363,5 +397,235 @@ mod tests {
         let other_agent = ToolOptions::Value("-agentlib:jdwp=transport=dt_socket,server=y,address=*:8000".into());
         assert!(with_agent(&other_agent).is_err());
         assert!(!has_agent(&container(json!([{"name": "JAVA_TOOL_OPTIONS", "value": "-agentlib:jdwp=transport=dt_socket,address=*:5005"}]))));
+    }
+
+    /// Ein `oc`, das den Workload beim ersten Lesen wie `first` und danach wie `then` liefert, einen
+    /// bereiten Pod ohne `JAVA_TOOL_OPTIONS` hat und jeden Aufruf in `calls` festhält.
+    fn cluster(first: Value, then: Value, calls: Arc<Mutex<Vec<Vec<String>>>>) -> Oc {
+        let reads = Mutex::new(0);
+        Oc::fake(tokio::sync::broadcast::channel(64).0, move |args| {
+            calls.lock().unwrap().push(args.to_vec());
+            let has = |a: &str| args.iter().any(|x| x == a);
+            if has("deployment/orders-api") && has("get") {
+                let mut n = reads.lock().unwrap();
+                *n += 1;
+                return FakeReply::json(if *n == 1 { &first } else { &then });
+            }
+            if has("pods") && has("get") {
+                let pod = json!({"metadata": {"name": "orders-api-1"}, "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}});
+                return FakeReply::json(&json!({"items": [pod]}));
+            }
+            if has("exec") {
+                return FakeReply::err(1, "command terminated with exit code 1");
+            }
+            if has("patch") {
+                return FakeReply::ok("deployment.apps/orders-api patched");
+            }
+            FakeReply::err(1, format!("unerwartet: {args:?}"))
+        })
+    }
+
+    fn deployed(replicas: u64, annotations: Value) -> Value {
+        json!({"metadata": {"name": "orders-api", "annotations": annotations}, "spec": {"replicas": replicas,
+            "selector": {"matchLabels": {"app": "orders-api"}},
+            "template": {"spec": {"containers": [{"name": "app", "livenessProbe": {"tcpSocket": {"port": 8080}}}]}}}})
+    }
+
+    fn patches(calls: &Mutex<Vec<Vec<String>>>) -> Vec<Value> {
+        let calls = calls.lock().unwrap();
+        calls.iter().filter(|a| a.iter().any(|x| x == "patch")).map(|a| serde_json::from_str(a.last().unwrap()).unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn enabling_builds_the_patch_from_the_workload_read_after_the_slow_checks() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let oc = cluster(deployed(2, json!({})), deployed(5, json!({})), calls.clone());
+        let w = WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap();
+        enable(&oc, &w).await.unwrap();
+        assert!(calls.lock().unwrap().iter().any(|a| a.iter().any(|x| x == "printenv")), "fragt den Pod nach JAVA_TOOL_OPTIONS");
+        let patches = patches(&calls);
+        assert_eq!(patches.len(), 1);
+        let marked = json!({"metadata": {"annotations": patches[0]["metadata"]["annotations"].clone()}});
+        assert_eq!(Before::of(&marked).unwrap().replicas, Some(5), "nicht der Stand vom ersten Lesen (2)");
+        assert_eq!(patches[0]["spec"]["replicas"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_that_starts_during_the_checks_stops_the_debugger() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let redirected = deployed(1, json!({rework::REDIRECT: r#"{"user":"ben","since":1}"#}));
+        let oc = cluster(deployed(2, json!({})), redirected, calls.clone());
+        let w = WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap();
+        let e = enable(&oc, &w).await.unwrap_err();
+        assert!(e.message.contains("läuft gerade auf einem Rechner"), "{}", e.message);
+        assert!(patches(&calls).is_empty());
+    }
+
+    /// Alles für `start` und `stop`: Sitzungen, Forwards und Einstellungen in `dir`, die
+    /// `Event`s dazu in `seen`.
+    struct Deck {
+        oc: Arc<Oc>,
+        sessions: Sessions,
+        forwards: ForwardManager,
+        settings: SettingsStore,
+        seen: tokio::sync::broadcast::Receiver<Event>,
+        _dir: crate::disk::TempDir,
+    }
+
+    impl Deck {
+        fn new(dir: crate::disk::TempDir, handler: impl Fn(&[String]) -> FakeReply + Send + Sync + 'static) -> Self {
+            let (events, seen) = tokio::sync::broadcast::channel(256);
+            let oc = Arc::new(Oc::fake(events.clone(), handler));
+            let forwards = ForwardManager::new(oc.clone(), events.clone());
+            let settings = SettingsStore::load(&dir).unwrap();
+            Self { oc, sessions: Sessions::new(events), forwards, settings, seen, _dir: dir }
+        }
+
+        async fn start(&self, w: &WorkloadRef) -> Result<Session, Error> {
+            start(&self.oc, &self.sessions, &self.forwards, &self.settings, w).await
+        }
+
+        /// Wie oft seit dem letzten Mal `Event::Debug` kam.
+        fn announced(&mut self) -> usize {
+            std::iter::from_fn(|| self.seen.try_recv().ok()).filter(|e| matches!(e, Event::Debug)).count()
+        }
+    }
+
+    fn orders() -> WorkloadRef {
+        WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap()
+    }
+
+    #[tokio::test]
+    async fn without_a_free_ide_port_the_workload_stays_untouched() {
+        let deck = Deck::new(crate::disk::TempDir::new("debug-full"), |args| FakeReply::err(1, format!("unerwartet: {args:?}")));
+        // Alle 100 Ports ab 5005 hat sich schon ein anderer Workload gemerkt.
+        deck.settings.update(|s| s.debug_ports.extend((0..100).map(|i| (format!("w{i}"), 5005 + i)))).unwrap();
+        let e = deck.start(&orders()).await.unwrap_err();
+        assert_eq!(e.message, "Zu viele Debug-Sitzungen.");
+        assert!(deck.oc.history().is_empty(), "kein Aufruf von oc");
+        assert!(deck.sessions.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn when_the_settings_cannot_be_written_the_workload_stays_untouched() {
+        let dir = crate::disk::TempDir::new("debug-readonly");
+        // Wo die Einstellungen ihre Nachbardatei schreiben wollen, liegt ein Ordner.
+        std::fs::create_dir(dir.join("settings.json.ocdeck-tmp")).unwrap();
+        let deck = Deck::new(dir, |args| FakeReply::err(1, format!("unerwartet: {args:?}")));
+        assert!(deck.start(&orders()).await.is_err());
+        assert!(deck.oc.history().is_empty(), "kein Aufruf von oc");
+        assert!(deck.sessions.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn when_enabling_fails_no_session_opens_and_no_port_is_remembered() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let redirected = deployed(1, json!({rework::REDIRECT: r#"{"user":"ben","since":1}"#}));
+        let oc_calls = calls.clone();
+        let mut deck = Deck::new(crate::disk::TempDir::new("debug-redirected"), move |args| {
+            oc_calls.lock().unwrap().push(args.to_vec());
+            if args.iter().any(|a| a == "get") {
+                return FakeReply::json(&redirected);
+            }
+            FakeReply::err(1, format!("unerwartet: {args:?}"))
+        });
+        let w = orders();
+        let e = deck.start(&w).await.unwrap_err();
+        assert!(e.message.contains("läuft gerade auf einem Rechner"), "{}", e.message);
+        assert!(patches(&calls).is_empty());
+        assert!(deck.sessions.list().is_empty());
+        assert_eq!(deck.announced(), 0);
+        assert_eq!(deck.settings.get().debug_ports.get(&w.key()), None);
+
+        // Ein Port, den sich ocdeck schon vorher gemerkt hat, bleibt.
+        deck.settings.update(|s| _ = s.debug_ports.insert(w.key(), 5010)).unwrap();
+        assert!(deck.start(&w).await.is_err());
+        assert_eq!(deck.settings.get().debug_ports.get(&w.key()), Some(&5010));
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_gives_the_previous_ide_port_back() {
+        let redirected = deployed(1, json!({rework::REDIRECT: r#"{"user":"ben","since":1}"#}));
+        let deck = Deck::new(crate::disk::TempDir::new("debug-previous-port"), move |args| {
+            if args.iter().any(|a| a == "get") {
+                return FakeReply::json(&redirected);
+            }
+            FakeReply::err(1, format!("unerwartet: {args:?}"))
+        });
+        let (w, other) = (orders(), WorkloadRef::new("dev", "shop", "deployment/billing").unwrap());
+        // Den gemerkten Port 5010 hat gerade die Sitzung eines anderen Workloads.
+        deck.settings.update(|s| s.debug_ports.extend([(w.key(), 5010), (other.key(), 5010)])).unwrap();
+        assert_eq!(deck.sessions.connect(&deck.forwards, &deck.settings, &other).unwrap().port, 5010);
+
+        assert!(deck.start(&w).await.is_err());
+        assert_eq!(deck.settings.get().debug_ports.get(&w.key()), Some(&5010));
+        assert_eq!(deck.sessions.list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rollback_leaves_the_port_of_a_session_opened_meanwhile() {
+        let deck = Deck::new(crate::disk::TempDir::new("debug-rollback"), |args| FakeReply::err(1, format!("unerwartet: {args:?}")));
+        let w = orders();
+        // Dieser Start merkt sich den Port; ein gleichzeitiger öffnet die Sitzung, bevor dieser scheitert.
+        let prepared = deck.sessions.prepare(&deck.settings, &w).unwrap();
+        assert_eq!(deck.settings.get().debug_ports.get(&w.key()), Some(&5005));
+        let session = deck.sessions.connect(&deck.forwards, &deck.settings, &w).unwrap();
+        assert_eq!(session.port, 5005);
+
+        deck.sessions.rollback(&deck.settings, &w, prepared);
+        assert_eq!(deck.settings.get().debug_ports.get(&w.key()), Some(&5005));
+        assert_eq!(deck.sessions.list(), vec![session]);
+    }
+
+    #[tokio::test]
+    async fn starting_enables_the_agent_and_opens_the_session_stopping_undoes_both() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        // Der Workload, wie der Cluster ihn gerade hat: Jeder Patch setzt ihn auf den Stand danach.
+        let current = Arc::new(Mutex::new(deployed(2, json!({}))));
+        let (oc_calls, state) = (calls.clone(), current.clone());
+        let mut deck = Deck::new(crate::disk::TempDir::new("debug-start"), move |args| {
+            oc_calls.lock().unwrap().push(args.to_vec());
+            let has = |a: &str| args.iter().any(|x| x == a);
+            if has("deployment/orders-api") && has("get") {
+                return FakeReply::json(&state.lock().unwrap());
+            }
+            if has("pods") && has("get") {
+                let pod = json!({"metadata": {"name": "orders-api-1"}, "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}});
+                return FakeReply::json(&json!({"items": [pod]}));
+            }
+            if has("exec") {
+                return FakeReply::err(1, "command terminated with exit code 1");
+            }
+            if has("patch") {
+                let patch: Value = serde_json::from_str(args.last().unwrap()).unwrap();
+                let mut w = state.lock().unwrap();
+                *w = match patch["metadata"]["annotations"][Before::KEY].as_str() {
+                    Some(before) => {
+                        let mut on = deployed(1, json!({Before::KEY: before}));
+                        on["spec"]["template"]["spec"]["containers"][0] = json!({"name": "app", "env": [{"name": VAR, "value": AGENT}]});
+                        on
+                    }
+                    None => deployed(2, json!({})),
+                };
+                return FakeReply::ok("deployment.apps/orders-api patched");
+            }
+            FakeReply::err(1, format!("unerwartet: {args:?}"))
+        });
+        let w = orders();
+
+        let session = deck.start(&w).await.unwrap();
+        assert_eq!((session.port, session.workload.key()), (5005, w.key()));
+        assert_eq!(deck.sessions.list(), vec![session]);
+        assert_eq!(deck.settings.get().debug_ports.get(&w.key()), Some(&5005));
+        assert_eq!(deck.announced(), 1);
+        assert!(is_active(&current.lock().unwrap()));
+
+        stop(&deck.oc, &deck.sessions, &deck.forwards, &w).await.unwrap();
+        assert!(deck.sessions.list().is_empty());
+        assert_eq!(deck.announced(), 1);
+        assert!(!is_active(&current.lock().unwrap()));
+        let patches = patches(&calls);
+        assert_eq!(patches.len(), 2);
+        assert_eq!((&patches[0]["spec"]["replicas"], &patches[1]["spec"]["replicas"]), (&json!(1), &json!(2)));
     }
 }

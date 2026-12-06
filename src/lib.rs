@@ -107,7 +107,7 @@ pub async fn launch(options: &Options) -> Result<Instance, Error> {
     let app = Arc::new(app::App {
         forwards: forward::ForwardManager::new(oc.clone(), events.clone()),
         debug: debug::Sessions::new(events.clone()),
-        local: localrun::Runs::default(),
+        local: localrun::Runs::new(events.clone()),
         oc,
         store,
         settings,

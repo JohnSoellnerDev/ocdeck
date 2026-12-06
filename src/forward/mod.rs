@@ -173,9 +173,10 @@ pub struct Spec {
     pub drain: bool,
 }
 
+#[derive(Clone)]
 pub struct ForwardManager {
     shared: Shared,
-    running: Mutex<HashMap<Key, Running>>,
+    running: Arc<Mutex<HashMap<Key, Running>>>,
 }
 
 /// Liest die Zustände der Forwards, auch aus einer eigenen Aufgabe heraus.
@@ -198,7 +199,7 @@ impl States {
 
 impl ForwardManager {
     pub fn new(oc: Arc<Oc>, events: broadcast::Sender<Event>) -> Self {
-        Self { shared: Shared { oc, events, states: States::default() }, running: Mutex::default() }
+        Self { shared: Shared { oc, events, states: States::default() }, running: Arc::new(Mutex::default()) }
     }
 
     pub fn statuses(&self) -> Vec<ForwardStatus> {

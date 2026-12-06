@@ -117,15 +117,18 @@
           {#if !w.debug && !debugSession(ref(w)) && !w.local}
             <ConfirmButton icon="bug" label="Debuggen" confirm="Mit Debugger neu starten?" disabled={busy.on} onconfirm={() => startDebug(w)} />
           {/if}
-          <button
-            class="icon"
-            class:active={w.loggers_exposed}
-            aria-label="Log-Level von {g.name}"
-            title={w.loggers_exposed ? 'Log-Level · /loggers von ocdeck freigegeben' : 'Log-Level'}
-            onclick={() => (ui.dialog = { kind: 'loggers', context, namespace, workload: w })}
-          >
-            <Icon name="levels" size={14} />
-          </button>
+          <!-- Ist der Dienst auf den Rechner von jemand anderem umgeleitet, ändert den Log-Level nur der. -->
+          {#if !w.local || w.local.user === ui.user || !!localRun(ref(w))?.redirect}
+            <button
+              class="icon"
+              class:active={w.loggers_exposed}
+              aria-label="Log-Level von {g.name}"
+              title={w.loggers_exposed ? 'Log-Level · /loggers von ocdeck freigegeben' : 'Log-Level'}
+              onclick={() => (ui.dialog = { kind: 'loggers', context, namespace, workload: w })}
+            >
+              <Icon name="levels" size={14} />
+            </button>
+          {/if}
         {/if}
         <button class="icon" aria-label="{g.name} lokal starten" title="Lokal starten" onclick={() => (ui.dialog = { kind: 'local', context, namespace, workload: w })}>
           <Icon name="laptop" size={14} />

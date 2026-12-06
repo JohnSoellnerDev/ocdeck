@@ -14,9 +14,7 @@ use serde_json::Value;
 
 use crate::{
     app::App,
-    debug, disk,
-    events::Event,
-    hosts, intellij,
+    debug, disk, hosts, intellij,
     kube::{self, WorkloadRef},
     local::{self, HostRoute, Link, LocalFile, Missing, Note, RunPaths, Skipped, Var},
     settings::LocalSetup,
@@ -398,23 +396,18 @@ pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, E
         let paths = intellij::write(&project, &config).map_err(|e| Error::io(format!("Die Run-Konfiguration lässt sich nicht schreiben: {e}")))?;
         written = paths.iter().map(|p| disk::slash_path(p)).collect();
     }
-    app.settings.update(|s| {
-        s.local.insert(id.clone(), setup.clone());
-    })?;
-    let _ = app.events.send(Event::Local);
+    app.local.save_setup(&app.settings, id.clone(), setup.clone())?;
     Ok(Saved { run_config: intellij::app_name(&id), id, setup, written, env_file })
 }
 
 /// Vergisst einen lokalen Start samt Run-Konfigurationen und Dateien.
 pub async fn remove(app: &Arc<App>, id: &str) -> Result<(), Error> {
     super::stop(app, id).await?;
-    let mut removed = None;
-    app.settings.update(|s| removed = s.local.remove(id))?;
+    let removed = app.local.remove_setup(&app.settings, id)?;
     if let Some(setup) = removed.filter(|s| !s.project.is_empty()) {
         intellij::remove(Path::new(&setup.project), id);
     }
     RunPaths::new(&app.config_dir, id).remove();
-    let _ = app.events.send(Event::Local);
     Ok(())
 }
 
