@@ -28,7 +28,7 @@ use tokio::{
 
 use crate::{
     kube::{self, is_true, list, port_at, str_at, text, PodContainer, WorkloadRef},
-    oc::{classify, tidy_stderr, LogEntry, Oc, Stderr},
+    oc::{explain_or, LogEntry, Oc, Stderr},
     rework::{self, Remembered},
     Error, ErrorKind,
 };
@@ -441,13 +441,8 @@ async fn open_tunnel(oc: &Oc, pod: &PodContainer, remote: u16) -> Result<Tunnel,
         return Ok(Tunnel { child, local, _entry: entry });
     }
     let _ = child.kill().await;
-    let stderr = stderr.text().await;
-    let error = match tidy_stderr(&stderr) {
-        m if !m.is_empty() => Error::new(classify(&stderr), m),
-        _ if ready.is_err() => Error::new(ErrorKind::Unreachable, "Der Forward kam nicht zustande."),
-        _ => Error::other("Der Forward endete sofort."),
-    };
-    Err(entry.fail(None, error))
+    let silent = if ready.is_err() { Error::new(ErrorKind::Unreachable, "Der Forward kam nicht zustande.") } else { Error::other("Der Forward endete sofort.") };
+    Err(entry.fail(None, explain_or(&stderr.text().await, silent)))
 }
 
 impl Tunnel {

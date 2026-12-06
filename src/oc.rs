@@ -385,12 +385,25 @@ pub fn with_stdin(cmd: &mut Command) {
 
 /// Die übliche Deutung einer Fehlerausgabe von `oc`.
 pub fn explain(stderr: &str, status: ExitStatus) -> Error {
-    let message = match tidy_stderr(stderr) {
-        m if m.is_empty() => format!("oc endete mit {status}"),
-        m => m,
-    };
-    // Die Ursache steht manchmal nur in den Protokollzeilen, deshalb die ganze Ausgabe einordnen.
-    Error::new(classify(stderr), message)
+    explain_or(stderr, Error::other(format!("oc endete mit {status}")))
+}
+
+/// Wie `explain`; ist die Fehlerausgabe leer, gilt `silent`.
+pub fn explain_or(stderr: &str, silent: Error) -> Error {
+    match tidy_stderr(stderr) {
+        m if m.is_empty() => silent,
+        // Die Ursache steht manchmal nur in den Protokollzeilen, deshalb die ganze Ausgabe einordnen.
+        m => Error::new(classify(stderr), m),
+    }
+}
+
+/// Fand `oc exec` das Programm im Container nicht? ocdeck startet dort immer `sh`; dann hat der
+/// Container keine brauchbare Shell. runc meldet „executable file not found“, crun „executable file
+/// `sh` not found“; findet runc die Shell, kann sie aber nicht starten, „exec failed: … no such file
+/// or directory“. containerd hängt „: unknown“ an, CRI-O nicht.
+pub fn missing_shell(stderr: &str) -> bool {
+    let s = stderr.to_lowercase();
+    (s.contains("executable file") && s.contains("not found")) || (s.contains("exec failed") && s.contains("no such file or directory"))
 }
 
 /// Windows: startet ein Konsolenprogramm ohne eigenes Fenster.
@@ -425,6 +438,17 @@ mod tests {
         );
         assert_eq!(classify("Error from server (NotFound): services \"x\" not found"), ErrorKind::NotFound);
         assert_eq!(classify("something else"), ErrorKind::Other);
+    }
+
+    #[test]
+    fn a_container_without_a_shell_is_recognized() {
+        let containerd = r#"error: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec "7a": OCI runtime exec failed: exec failed: unable to start container process: exec: "sh": executable file not found in $PATH: unknown"#;
+        let cri_o = "time=\"2026-11-20T09:14:02Z\" level=error msg=\"exec failed: unable to start container process: exec: \\\"/bin/sh\\\": stat /bin/sh: no such file or directory\"\ncommand terminated with exit code 255";
+        let crun = "executable file `sh` not found in $PATH: No such file or directory\ncommand terminated with exit code 255";
+        assert!(missing_shell(containerd) && missing_shell(cri_o) && missing_shell(crun));
+        // Ein Skript, das selbst etwas nicht findet, hat sehr wohl eine Shell.
+        assert!(!missing_shell("mkdir: can't create directory '/opt/executor/neu': No such file or directory\ncommand terminated with exit code 1"));
+        assert!(!missing_shell("sh: 1: exec: tar: not found"));
     }
 
     #[test]
