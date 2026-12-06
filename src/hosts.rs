@@ -42,9 +42,8 @@ const SERVICE: (&str, &str) = ("META-INF/services/java.net.spi.InetAddressResolv
 
 /// So lange wartet ocdeck auf den Anfang des TLS-Handshakes, um das Ziel zu erkennen.
 const HELLO_WAIT: Duration = Duration::from_secs(3);
-/// Ein ClientHello passt in einen TLS-Record: 5 Bytes Kopf und höchstens 16 KB Inhalt. Dazu als
-/// Spielraum die 2048 Bytes, um die ein verschlüsselter Record nach RFC 5246 länger sein darf.
-const HELLO_MAX: usize = 5 + (1 << 14) + 2048;
+/// `sni` liest den ersten TLS-Record: 5 Bytes Kopf und höchstens 16 KB Inhalt (RFC 8446, 5.1).
+const HELLO_MAX: usize = 5 + (1 << 14);
 
 /// Das Jar des Agenten.
 pub fn agent_jar() -> Vec<u8> {
@@ -169,7 +168,7 @@ pub fn listeners(routes: &[HostRoute], distinct: bool) -> Vec<(SocketAddrV4, Tar
 
 /// Der Name aus dem TLS-ClientHello (SNI), sobald er vollständig da ist. `Err(())`: Das ist kein
 /// TLS-Handshake oder er enthält keinen Namen; `Ok(None)`: Es fehlen noch Bytes.
-pub fn sni(buf: &[u8]) -> Result<Option<String>, ()> {
+fn sni(buf: &[u8]) -> Result<Option<String>, ()> {
     // TLS-Record: Typ 22 (Handshake), Version, Länge.
     if buf.is_empty() {
         return Ok(None);
@@ -256,7 +255,7 @@ pub struct Target {
 
 /// Welcher Forward eine Verbindung bekommt: der zum Namen aus dem Handshake, sonst ein Service,
 /// sonst der erste.
-pub fn pick(targets: &[Target], host: Option<&str>) -> Option<u16> {
+fn pick(targets: &[Target], host: Option<&str>) -> Option<u16> {
     let host = host.map(|h| h.trim_end_matches('.').to_ascii_lowercase());
     host.and_then(|h| targets.iter().find(|t| t.host == h))
         .or_else(|| targets.iter().find(|t| !t.pod))
@@ -350,13 +349,14 @@ async fn pass_on(mut socket: TcpStream, targets: &RwLock<Vec<Target>>) -> std::i
     let mut host = None;
     let deadline = tokio::time::Instant::now() + HELLO_WAIT;
     // Kafka spricht zuerst; bleibt der Client still, geht es ohne Namen weiter.
-    while buf.len() < HELLO_MAX {
+    loop {
         match sni(&buf) {
             Ok(Some(h)) => {
                 host = Some(h);
                 break;
             }
             Err(()) => break,
+            Ok(None) if buf.len() >= HELLO_MAX => break,
             Ok(None) => {}
         }
         let mut chunk = [0u8; 4096];
@@ -386,6 +386,11 @@ mod tests {
 
     /// Ein ClientHello, wie ihn eine JVM schickt, gekürzt auf das Nötige.
     fn client_hello(host: Option<&str>) -> Vec<u8> {
+        hello_with(host, &[])
+    }
+
+    /// Wie `client_hello`, mit den Erweiterungen `more` hinter dem Namen.
+    fn hello_with(host: Option<&str>, more: &[u8]) -> Vec<u8> {
         let mut ext = Vec::new();
         // Eine andere Erweiterung vorweg (supported_versions).
         ext.extend_from_slice(&[0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]);
@@ -399,6 +404,7 @@ mod tests {
             ext.extend_from_slice(&(name.len() as u16).to_be_bytes());
             ext.extend_from_slice(name);
         }
+        ext.extend_from_slice(more);
         let mut body = vec![0x03, 0x03];
         body.extend_from_slice(&[7u8; 32]);
         body.push(0); // keine Session
@@ -426,6 +432,37 @@ mod tests {
         assert_eq!(sni(&client_hello(None)), Err(()));
         assert_eq!(sni(&[0, 0, 0, 20, 0, 18]), Err(()));
         assert_eq!(sni(&[]), Ok(None));
+    }
+
+    /// Ein ClientHello, der einen ganzen Record füllt (etwa mit großen Schlüsseln) und in Stücken ankommt.
+    #[tokio::test]
+    async fn the_name_is_found_in_a_hello_as_large_as_a_record() {
+        let name = "kafka-0.kafka-brokers.ns.svc";
+        // Eine Erweiterung „padding“ (21), die den Record bis zum Rand füllt.
+        let fill = HELLO_MAX - client_hello(Some(name)).len() - 4;
+        let mut padding = vec![0x00, 0x15];
+        padding.extend_from_slice(&(fill as u16).to_be_bytes());
+        padding.resize(4 + fill, 0);
+        let hello = hello_with(Some(name), &padding);
+        assert_eq!(hello.len(), HELLO_MAX);
+
+        let named = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let targets = RwLock::new(vec![
+            Target { pod: true, host: name.into(), forward_port: named.local_addr().unwrap().port() },
+            Target { pod: false, host: "kafka.ns.svc".into(), forward_port: other.local_addr().unwrap().port() },
+        ]);
+        let incoming = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let mut client = TcpStream::connect(incoming.local_addr().unwrap()).await.unwrap();
+        let (socket, _) = incoming.accept().await.unwrap();
+        let passing = tokio::spawn(async move { pass_on(socket, &targets).await });
+        for part in hello.chunks(1000) {
+            client.write_all(part).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let reached = tokio::time::timeout(Duration::from_secs(5), named.accept()).await;
+        assert!(reached.is_ok(), "die Verbindung ging nicht an den Forward ihres Namens");
+        passing.abort();
     }
 
     #[test]
