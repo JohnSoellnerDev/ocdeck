@@ -18,8 +18,6 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-use crate::oc::now_ms;
-
 /// So viele Verbindungen hält ocdeck zum Weiterleiter offen.
 const POOL: usize = 4;
 /// Schließt sich eine Tunnel-Verbindung schneller, lauscht im Pod noch niemand.
@@ -47,8 +45,9 @@ pub struct Pool {
     alive: AtomicUsize,
     /// Wie viele Verbindungen aus dem Cluster schon zur App gingen.
     pub served: AtomicU64,
-    /// Zuletzt hat die lokale App eine Verbindung angenommen, für eine Anfrage oder eine Probe.
-    pub app_ms: AtomicU64,
+    /// Zuletzt hat die lokale App eine Verbindung angenommen, für eine Anfrage oder eine Probe: für
+    /// die Fristen und mit der Uhrzeit für die Oberfläche (`now_ms`).
+    app_seen: std::sync::Mutex<Option<(tokio::time::Instant, u64)>>,
     wake: Notify,
 }
 
@@ -56,6 +55,16 @@ impl Pool {
     /// Steht mindestens eine Verbindung zum Weiterleiter, wartend oder in Gebrauch?
     pub fn connected(&self) -> bool {
         self.alive.load(Ordering::SeqCst) > 0
+    }
+
+    /// Die lokale App hat gerade eine Verbindung angenommen.
+    pub(crate) fn mark_app_seen(&self) {
+        *self.app_seen.lock().unwrap() = Some((tokio::time::Instant::now(), crate::oc::now_ms()));
+    }
+
+    /// Wann die lokale App zuletzt eine Verbindung angenommen hat, für die Fristen und als Uhrzeit.
+    pub(crate) fn app_seen(&self) -> Option<(tokio::time::Instant, u64)> {
+        *self.app_seen.lock().unwrap()
     }
 }
 
@@ -156,7 +165,7 @@ async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, mut cou
         let local = ports.get(&port).copied().unwrap_or(port);
         let app = tokio::time::timeout(CONNECT_LOCAL, TcpStream::connect(("127.0.0.1", local))).await.ok().and_then(Result::ok);
         if app.is_some() {
-            counted.pool.app_ms.store(now_ms(), Ordering::SeqCst);
+            counted.pool.mark_app_seen();
         }
         match (kind, app) {
             (PROBE, app) => {

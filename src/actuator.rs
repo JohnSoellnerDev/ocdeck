@@ -283,6 +283,7 @@ pub async fn view(oc: &Oc, endpoints: &Endpoints, w: &WorkloadRef) -> Result<Vie
 /// Gibt `/loggers` am Workload frei; seine Pods starten dabei neu.
 pub async fn expose(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
     let workload = w.get(oc).await?;
+    ensure_loggers_allowed(oc, w, &workload).await?;
     if exposed(&workload) {
         return Ok(());
     }
@@ -296,6 +297,7 @@ pub async fn expose(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
     // Die Suche dauert. Der Patch baut auf dem Workload danach auf, damit sich die Annotation keinen
     // Wert merkt, den inzwischen etwa ein Deploy geändert hat.
     let workload = w.get(oc).await?;
+    ensure_loggers_allowed(oc, w, &workload).await?;
     if exposed(&workload) {
         return Ok(());
     }
@@ -304,7 +306,24 @@ pub async fn expose(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
 
 /// Nimmt die Freigabe von `/loggers` zurück; die Pods starten dabei neu.
 pub async fn conceal(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
-    rework::undo(oc, w, conceal_patch).await
+    let workload = w.get(oc).await?;
+    ensure_loggers_allowed(oc, w, &workload).await?;
+    match conceal_patch(&workload) {
+        Some(patch) => rework::apply(oc, w, &patch).await,
+        None => Ok(()),
+    }
+}
+
+/// Darf der angemeldete Nutzer die Logger des Workloads gerade ändern? Ist er umgeleitet, nur wer
+/// umgeleitet hat: Die Pods im Cluster sind dann nur der Weiterleiter, die App läuft bei ihm.
+/// Nach dem Nutzer fragt ocdeck nur, wenn es darauf ankommt.
+async fn ensure_loggers_allowed(oc: &Oc, w: &WorkloadRef, workload: &Value) -> Result<(), Error> {
+    let Some(owner) = rework::redirect_owner(workload) else { return Ok(()) };
+    let user = match owner {
+        rework::RedirectOwner::User(_) => Some(crate::cluster::whoami(oc, w.context()).await?),
+        rework::RedirectOwner::Unknown => None,
+    };
+    rework::allow(&rework::Active { redirect: Some(owner), ..Default::default() }, rework::Action::Loggers { user: user.as_deref() })
 }
 
 /// Der Patch zum Freigeben: `EXPOSURE_VAR` am Container mit den schon freigegebenen Endpunkten
@@ -351,6 +370,7 @@ struct Failure {
 /// zurück. Scheitert es überall, ist das der Fehler.
 pub async fn set_level(oc: &Oc, endpoints: &Endpoints, w: &WorkloadRef, logger: &str, level: Option<&str>) -> Result<Applied, Error> {
     let workload = w.get(oc).await?;
+    ensure_loggers_allowed(oc, w, &workload).await?;
     let pods = logger_pods(oc, w, &workload).await?;
     let first = pods.first().ok_or_else(no_ready_pod)?;
     let endpoint = endpoints.get_or_find(oc, w, first).await?;
@@ -565,6 +585,7 @@ async fn set_level_in(oc: &Oc, pod: &PodContainer, endpoint: &Endpoint, logger: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oc::FakeReply;
 
     #[test]
     fn the_logger_list_puts_root_first_and_groups_last() {
@@ -710,5 +731,119 @@ mod tests {
         assert!(valid_level("DEBUG") && valid_level("FATAL") && !valid_level("debug") && !valid_level("VERBOSE"));
         assert_eq!(forwarded_port("Forwarding from 127.0.0.1:41234 -> 8080"), Some(41234));
         assert_eq!(forwarded_port("Forwarding from [::1]:41234 -> 8080"), None);
+    }
+
+    /// Ein Workload mit freigegebenen Loggern; `redirect` steht, falls gegeben, als Umleitung daneben.
+    fn exposed_workload(redirect: Option<&str>) -> Value {
+        let mut annotations = json!({Before::KEY: "health"});
+        if let Some(r) = redirect {
+            annotations[rework::REDIRECT] = json!(r);
+        }
+        json!({"metadata": {"name": "orders-api", "annotations": annotations}, "spec": {"replicas": 1,
+            "selector": {"matchLabels": {"app": "orders-api"}},
+            "template": {"spec": {"containers": [{"name": "app", "ports": [{"containerPort": 8080}],
+                "env": [{"name": EXPOSURE_VAR, "value": "health,loggers"}]}]}}}})
+    }
+
+    /// Ein `oc` mit `workload`, einem bereiten Pod und `me` als angemeldetem Nutzer; daneben, was es
+    /// ausführte.
+    fn cluster(workload: Value, me: &'static str) -> (Oc, std::sync::Arc<Mutex<Vec<Vec<String>>>>) {
+        let calls = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let oc = Oc::fake(tokio::sync::broadcast::channel(64).0, move |args| {
+            seen.lock().unwrap().push(args.to_vec());
+            let has = |a: &str| args.iter().any(|x| x == a);
+            if has("whoami") {
+                FakeReply::ok(format!("{me}\n"))
+            } else if has("get") && has("deployment/orders-api") {
+                FakeReply::json(&workload)
+            } else if has("get") && has("pods") {
+                let pod = json!({"metadata": {"name": "orders-api-1"}, "spec": {"containers": [{"name": "app", "ports": [{"containerPort": 8080}]}]},
+                    "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}});
+                FakeReply::json(&json!({"items": [pod]}))
+            } else {
+                FakeReply::ok("")
+            }
+        });
+        (oc, calls)
+    }
+
+    fn orders() -> WorkloadRef {
+        WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap()
+    }
+
+    /// Die Befehle im Protokoll, auch die, die `oc.start` gar nicht erst startete (`port-forward`).
+    fn commands(oc: &Oc) -> Vec<String> {
+        oc.history().into_iter().map(|r| r.command).collect()
+    }
+
+    fn ran(oc: &Oc, word: &str) -> bool {
+        commands(oc).iter().any(|c| c.split(' ').any(|w| w == word))
+    }
+
+    #[tokio::test]
+    async fn the_loggers_of_someone_elses_redirect_stay_as_they_are() {
+        let bens = r#"{"container":"app","user":"ben","since":1}"#;
+        for redirect in [bens, "{kaputt"] {
+            let (oc, _) = cluster(exposed_workload(Some(redirect)), "anna");
+            let e = expose(&oc, &orders()).await.unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Invalid, "{}", e.message);
+            let e = conceal(&oc, &orders()).await.unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Invalid, "{}", e.message);
+            let e = set_level(&oc, &Endpoints::default(), &orders(), "ROOT", Some("DEBUG")).await.err().expect("abgelehnt");
+            assert_eq!(e.kind, ErrorKind::Invalid, "{}", e.message);
+            if redirect == bens {
+                assert!(e.message.contains("Nur ben darf"), "{}", e.message);
+            } else {
+                assert!(e.message.contains("lassen sich dort gerade nicht ändern"), "{}", e.message);
+                assert!(!ran(&oc, "whoami"), "ohne lesbaren Nutzer gibt es niemanden zu vergleichen");
+            }
+            assert!(!ran(&oc, "patch") && !ran(&oc, "port-forward") && !ran(&oc, "pods"), "{:?}", commands(&oc));
+        }
+    }
+
+    #[tokio::test]
+    async fn whoever_redirected_may_conceal_the_loggers() {
+        let annas = r#"{"container":"app","user":"anna","since":1}"#;
+        let (oc, calls) = cluster(exposed_workload(Some(annas)), "anna");
+        conceal(&oc, &orders()).await.unwrap();
+        assert!(ran(&oc, "whoami"));
+        let calls = calls.lock().unwrap();
+        let patches: Vec<&Vec<String>> = calls.iter().filter(|a| a.iter().any(|x| x == "patch")).collect();
+        assert_eq!(patches.len(), 1);
+        let patch: Value = serde_json::from_str(patches[0].last().unwrap()).unwrap();
+        assert_eq!(Some(patch.clone()), conceal_patch(&exposed_workload(Some(annas))));
+        assert!(patch["metadata"]["annotations"].get(rework::REDIRECT).is_none(), "die Umleitung bleibt: {patch}");
+    }
+
+    #[tokio::test]
+    async fn concealing_without_a_redirect_does_not_ask_who_is_logged_in() {
+        let (oc, _) = cluster(exposed_workload(None), "anna");
+        conceal(&oc, &orders()).await.unwrap();
+        assert!(!ran(&oc, "whoami"), "{:?}", commands(&oc));
+        assert!(ran(&oc, "patch"));
+    }
+
+    /// Freigabe und Umleitung merken sich ihren Stand in getrennten Annotationen und Feldern: Die
+    /// Patches der Logger berühren nichts von der Umleitung.
+    #[test]
+    fn the_patches_of_the_loggers_leave_the_redirect_alone() {
+        let annas = r#"{"container":"app","user":"anna","since":1,"ports":[8080],"ready":8080,"tunnel":47990,"health":47991}"#;
+        let w = exposed_workload(Some(annas));
+        let container = &w["spec"]["template"]["spec"]["containers"][0];
+        let expose = expose_patch(container, &["health".into()]).unwrap();
+        let back = conceal_patch(&w).unwrap();
+        for patch in [&expose, &back] {
+            assert_eq!(patch["metadata"]["annotations"].as_object().unwrap().keys().collect::<Vec<_>>(), [Before::KEY]);
+            let spec = &patch["spec"];
+            assert_eq!(spec.as_object().unwrap().keys().collect::<Vec<_>>(), ["template"], "keine Anzahl der Pods: {patch}");
+            assert_eq!(spec["template"]["spec"].as_object().unwrap().keys().collect::<Vec<_>>(), ["containers"], "kein Volume: {patch}");
+            let c = &spec["template"]["spec"]["containers"][0];
+            let mut keys: Vec<&String> = c.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(keys, ["env", "name"], "kein Befehl, keine Probe: {patch}");
+            let names: Vec<&str> = list(c, "/env").filter_map(|e| str_at(e, "/name")).collect();
+            assert_eq!(names, [EXPOSURE_VAR]);
+        }
     }
 }
