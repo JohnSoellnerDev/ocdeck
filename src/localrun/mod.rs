@@ -20,24 +20,22 @@ use std::{
 };
 
 use serde::Serialize;
-use serde_json::Value;
 use tokio::{net::TcpStream, task::JoinHandle};
 
 use crate::{
     app::{duration_from_env, App},
-    cluster,
+    cluster, disk,
     events::Event,
     forward::{free_port, Extra},
     hosts::{self, Target},
     kube::{self, WorkloadRef},
-    disk,
-    local::{HostRoute, Link, RunPaths},
+    local::{HostRoute, Link},
     oc::now_ms,
     rework,
     takeover::{self, Pool},
     Error, ErrorKind,
 };
-use setup::{compute, write};
+use setup::{compute, write, Computed};
 
 pub use setup::{preview, remove, save, valid_id, Choice, Preview, Saved};
 
@@ -62,6 +60,12 @@ const RETURN_WAIT: Duration = Duration::from_secs(300);
 
 /// So lange darf die lokale App beim Umleiten fehlen, bevor ocdeck zurückholt.
 const GONE_AFTER: Duration = Duration::from_secs(600);
+
+/// Beim Beenden darf ein Vorbereiten, das gerade läuft, so lange noch fertig werden.
+const SHUTDOWN_PREPARE: Duration = Duration::from_secs(30);
+/// Beim Beenden darf das Zurückholen eines Dienstes so lange dauern; danach beendet sich ocdeck
+/// trotzdem, auch wenn der Dienst dann umgeleitet bleibt.
+const SHUTDOWN_BACK: Duration = Duration::from_secs(15);
 
 /// Die Tests kürzen die Frist über `OCDECK_LOCAL_GONE_SECS`.
 fn gone_after() -> Duration {
@@ -278,7 +282,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         return Err(Error::io(format!("Kafka aus dem Cluster ist so nicht erreichbar: {}", problems.join(" "))));
     }
     let run = match (setup.intercept, run.redirect.is_some()) {
-        (true, false) => start_redirect(app, id, &w, &setup.ports, &computed.workload).await?,
+        (true, false) => start_redirect(app, id, &w, &setup.ports, &computed).await?,
         // Umleiten ist inzwischen abgewählt.
         (false, true) => {
             back(app, id).await?;
@@ -291,22 +295,23 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
 }
 
 /// Leitet den Verkehr aus dem Cluster zur lokalen App um.
-async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: &BTreeMap<u16, u16>, workload: &Value) -> Result<Run, Error> {
+async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: &BTreeMap<u16, u16>, computed: &Computed) -> Result<Run, Error> {
     app.settings.ensure_writable(&w.context)?;
     let user = cluster::whoami(&app.oc, &w.context).await?;
-    let (patch, old) = takeover::start_patch(workload, &user, now_ms())?;
+    let (patch, old) = takeover::start_patch(&computed.workload, &user, now_ms())?;
+    let stopped_only = old.ports.is_empty();
     // Vor dem Patch: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
     let tunnel = free_port()?;
     if let Some(patch) = patch {
-        if !old.ports.is_empty() {
-            takeover::put_configmap(&app.oc, w, workload, &RunPaths::new(&app.config_dir, id).dir).await?;
+        if !stopped_only {
+            takeover::put_configmap(&app.oc, w, &computed.workload, &computed.paths.dir).await?;
         }
         rework::apply(&app.oc, w, &patch).await?;
     }
     let ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
     let forward_id = format!("{}|tunnel", w.key());
     let mut pool = None;
-    if !old.ports.is_empty() {
+    if !stopped_only {
         let key = (FORWARD_PROFILE.to_string(), forward_id.clone());
         let extra = Extra { context: &w.context, namespace: &w.namespace, target: &w.target(), remote_port: old.tunnel, local_port: tunnel, choose: takeover::is_relay_pod, drain: true };
         app.forwards.start_extra(key, extra);
@@ -317,7 +322,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
     let ready_local = ports.iter().find(|(p, _)| *p == old.ready).map(|(_, l)| *l);
     let redirect = Redirect {
         phase: Phase::Starting,
-        stopped_only: old.ports.is_empty(),
+        stopped_only,
         ports,
         forward_id,
         user: old.user.clone(),
@@ -576,8 +581,8 @@ async fn stop_unused_links(app: &Arc<App>) {
 /// Ein Vorbereiten, das gerade läuft, darf noch fertig werden; ein neues gibt es nicht mehr.
 pub async fn shutdown(app: &Arc<App>) {
     app.local.closing.store(true, Ordering::SeqCst);
-    let _busy = tokio::time::timeout(Duration::from_secs(30), app.local.busy.lock()).await;
+    let _busy = tokio::time::timeout(SHUTDOWN_PREPARE, app.local.busy.lock()).await;
     let ids: Vec<String> = app.local.list().into_iter().filter(|r| r.redirect.is_some()).map(|r| r.id).collect();
-    let backs = ids.iter().map(|id| tokio::time::timeout(Duration::from_secs(15), back(app, id)));
+    let backs = ids.iter().map(|id| tokio::time::timeout(SHUTDOWN_BACK, back(app, id)));
     futures_util::future::join_all(backs).await;
 }
