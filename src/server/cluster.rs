@@ -7,10 +7,7 @@ use axum::{
 use serde_json::json;
 
 use super::{ok, ApiResult, AppState, Scope};
-use crate::{
-    cluster::{self, Network, PodReport, SecretValue},
-    Error,
-};
+use crate::cluster::{self, Network, PodReport, SecretValue};
 
 pub(super) async fn contexts(State(app): State<AppState>) -> ApiResult {
     Ok(Json(json!({"contexts": cluster::contexts(&app.oc).await?})))
@@ -38,9 +35,7 @@ pub(super) async fn pod(State(app): State<AppState>, Query(q): Query<Scope>) -> 
 }
 
 pub(super) async fn delete_pod(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let pod = q.pod()?;
-    app.settings.ensure_writable(pod.context())?;
-    cluster::delete_pod(&app.oc, &pod).await?;
+    cluster::delete_pod(&app.oc, &q.pod_to_change(&app.settings)?).await?;
     ok()
 }
 
@@ -53,17 +48,13 @@ pub(super) async fn workloads(State(app): State<AppState>, Query(q): Query<Scope
 }
 
 pub(super) async fn restart_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let w = q.workload()?;
-    app.settings.ensure_writable(w.context())?;
-    cluster::restart(&app.oc, &w).await?;
+    cluster::restart(&app.oc, &q.workload_to_change(&app.settings)?).await?;
     ok()
 }
 
 pub(super) async fn scale_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let w = q.workload()?;
-    let replicas = q.replicas.filter(|r| *r <= 50).ok_or_else(|| Error::invalid("Anzahl zwischen 0 und 50 angeben."))?;
-    app.settings.ensure_writable(w.context())?;
-    cluster::scale(&app.oc, &w, replicas).await?;
+    let replicas = q.replicas()?;
+    cluster::scale(&app.oc, &q.workload_to_change(&app.settings)?, replicas).await?;
     ok()
 }
 
@@ -76,6 +67,5 @@ pub(super) async fn secrets(State(app): State<AppState>, Query(q): Query<Scope>)
 }
 
 pub(super) async fn secret(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult<SecretValue> {
-    let key = q.key.as_deref().filter(|k| !k.is_empty()).ok_or_else(|| Error::invalid("Schlüssel fehlt."))?;
-    Ok(Json(cluster::secret(&app.oc, q.context()?, q.namespace()?, q.name()?, key).await?))
+    Ok(Json(cluster::secret(&app.oc, q.context()?, q.namespace()?, q.name()?, q.secret_key()?).await?))
 }

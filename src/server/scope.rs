@@ -5,50 +5,71 @@ use serde::Deserialize;
 use crate::{
     actuator, files,
     kube::{self, PodContainer, WorkloadRef},
+    logs::Window,
+    settings::SettingsStore,
     Error,
 };
 
-/// Dient als Abfrage-Parameter und als JSON-Körper.
+/// Mehr Pods startet ocdeck nicht auf einen Klick; die Oberfläche hat dieselbe Grenze (`MAX_REPLICAS`).
+const MAX_REPLICAS: u32 = 50;
+/// Damit eine Anfrage nicht beliebig viel Log auf einmal holt.
+const MAX_TAIL: u32 = 5000;
+/// `since` dient zum Anknüpfen nach einer kurzen Unterbrechung; weiter zurück liest ein Log-Strom nicht.
+const MAX_SINCE_SECS: u32 = 3600;
+/// So viele Ordner listet eine Anfrage höchstens; alle gehen in eine Befehlszeile von `oc exec`.
+const MAX_PATHS: usize = 64;
+
+/// Dient als Abfrage-Parameter und als JSON-Körper. Fehlt ein Name oder Pfad, ist er leer, und die
+/// Methoden unten lehnen ihn ab.
 #[derive(Deserialize)]
 pub(super) struct Scope {
     context: String,
-    // Fehlt einer der Namen, ist er leer, und die Methoden unten lehnen ihn ab.
     #[serde(default)]
     namespace: String,
     #[serde(default)]
     name: String,
-    pub(super) key: Option<String>,
+    /// Ein Schlüssel im Secret `name`.
+    #[serde(default)]
+    key: String,
     /// Mehrere Pod-Namen, durch Komma getrennt.
-    pods: Option<String>,
+    #[serde(default)]
+    pods: String,
     /// Leer: der Standard-Container des Pods.
     #[serde(default)]
     container: String,
     /// Ein Workload, wie `oc` ihn nennt, etwa `deployment/orders-api`.
     #[serde(default)]
     target: String,
-    pub(super) replicas: Option<u32>,
+    replicas: Option<u32>,
     tail: Option<u32>,
-    /// Logs des Laufs vor dem letzten Neustart.
-    pub(super) previous: Option<bool>,
     /// Logs erst ab so vielen Sekunden in der Vergangenheit (statt `tail`).
-    pub(super) since: Option<u32>,
-    pub(super) token: Option<String>,
+    since: Option<u32>,
     /// Pfad im Container.
-    path: Option<String>,
+    #[serde(default)]
+    path: String,
     /// Mehrere Pfade, je Zeile einer.
-    pub(super) paths: Option<String>,
+    #[serde(default)]
+    paths: String,
+    /// Name eines Loggers, z. B. `com.example` oder `ROOT`.
+    #[serde(default)]
+    logger: String,
+    /// Log-Level; fehlt er, wird der Logger zurückgesetzt.
+    level: Option<String>,
+    /// Logs des Laufs vor dem letzten Neustart.
+    #[serde(default)]
+    pub(super) previous: bool,
+    pub(super) token: Option<String>,
     /// Änderungszeit, die eine Datei beim Speichern noch haben muss.
     pub(super) expect: Option<u64>,
     /// Beim Schreiben: Es darf noch nichts unter dem Namen geben.
-    pub(super) new: Option<bool>,
+    #[serde(default)]
+    pub(super) new: bool,
     /// Ein Ordner statt einer Datei.
-    pub(super) dir: Option<bool>,
+    #[serde(default)]
+    pub(super) dir: bool,
     /// Beim Löschen eines Ordners auch seinen Inhalt.
-    pub(super) recursive: Option<bool>,
-    /// Name eines Loggers, z. B. `com.example` oder `ROOT`.
-    logger: Option<String>,
-    /// Log-Level; fehlt er, wird der Logger zurückgesetzt.
-    level: Option<String>,
+    #[serde(default)]
+    pub(super) recursive: bool,
 }
 
 impl Scope {
@@ -64,17 +85,47 @@ impl Scope {
         kube::check_name(&self.name)
     }
 
+    pub(super) fn secret_key(&self) -> Result<&str, Error> {
+        Some(self.key.as_str()).filter(|k| !k.is_empty()).ok_or_else(|| Error::invalid("Schlüssel fehlt."))
+    }
+
+    pub(super) fn replicas(&self) -> Result<u32, Error> {
+        self.replicas.filter(|r| *r <= MAX_REPLICAS).ok_or_else(|| Error::invalid(format!("Anzahl zwischen 0 und {MAX_REPLICAS} angeben.")))
+    }
+
     pub(super) fn tail(&self, default: u32) -> u32 {
-        self.tail.unwrap_or(default).min(5000)
+        self.tail.unwrap_or(default).min(MAX_TAIL)
+    }
+
+    /// Wie weit ein Log-Strom zurückreicht: `since`, sonst `tail` Zeilen.
+    pub(super) fn log_window(&self, default_tail: u32) -> Window {
+        match self.since {
+            Some(secs) => Window::Since(secs.clamp(1, MAX_SINCE_SECS)),
+            None => Window::Tail(self.tail(default_tail)),
+        }
     }
 
     pub(super) fn workload(&self) -> Result<WorkloadRef, Error> {
         WorkloadRef::new(&self.context, &self.namespace, &self.target)
     }
 
+    /// Der Workload für eine Anfrage, die ihn ändert: Im schreibgeschützten Cluster ist das ein Fehler.
+    pub(super) fn workload_to_change(&self, settings: &SettingsStore) -> Result<WorkloadRef, Error> {
+        let w = self.workload()?;
+        settings.ensure_writable(w.context())?;
+        Ok(w)
+    }
+
     /// Der Pod `name`, als Ganzes.
     pub(super) fn pod(&self) -> Result<PodContainer, Error> {
         PodContainer::new(&self.context, &self.namespace, &self.name, None)
+    }
+
+    /// Wie `pod`, für eine Anfrage, die ihn ändert.
+    pub(super) fn pod_to_change(&self, settings: &SettingsStore) -> Result<PodContainer, Error> {
+        let pod = self.pod()?;
+        settings.ensure_writable(pod.context())?;
+        Ok(pod)
     }
 
     /// Der Container `container` im Pod `name`; ohne Angabe sein Standard-Container.
@@ -83,9 +134,16 @@ impl Scope {
         PodContainer::new(&self.context, &self.namespace, &self.name, container)
     }
 
+    /// Wie `pod_container`, für eine Anfrage, die im Container etwas ändert.
+    pub(super) fn pod_container_to_change(&self, settings: &SettingsStore) -> Result<PodContainer, Error> {
+        let target = self.pod_container()?;
+        settings.ensure_writable(target.context())?;
+        Ok(target)
+    }
+
     /// Die Pods aus `pods`.
     pub(super) fn pods(&self) -> Result<Vec<PodContainer>, Error> {
-        let names = self.pods.as_deref().unwrap_or_default().split(',').filter(|p| !p.is_empty());
+        let names = self.pods.split(',').filter(|p| !p.is_empty());
         let pods = names.map(|pod| PodContainer::new(&self.context, &self.namespace, pod, None)).collect::<Result<Vec<_>, _>>()?;
         if pods.is_empty() {
             return Err(Error::invalid("Ungültige Pod-Namen."));
@@ -94,16 +152,25 @@ impl Scope {
     }
 
     pub(super) fn path(&self) -> Result<&str, Error> {
-        self.path.as_deref().filter(|p| files::valid_path(p)).ok_or_else(|| Error::invalid("Ungültiger Pfad."))
+        checked_path(&self.path, files::valid_path)
     }
 
     /// Ein Pfad, an dem etwas geändert werden darf (nicht die Wurzel, ohne `..`).
     pub(super) fn changeable_path(&self) -> Result<&str, Error> {
-        self.path.as_deref().filter(|p| files::changeable_path(p)).ok_or_else(|| Error::invalid("Ungültiger Pfad."))
+        checked_path(&self.path, files::changeable_path)
+    }
+
+    /// Die Ordner aus `paths`; `.` steht für das Arbeitsverzeichnis des Containers.
+    pub(super) fn paths(&self) -> Result<Vec<&str>, Error> {
+        let paths: Vec<&str> = self.paths.split('\n').filter(|p| !p.is_empty()).collect();
+        if paths.len() > MAX_PATHS || !paths.iter().all(|p| *p == "." || files::valid_path(p)) {
+            return Err(Error::invalid("Ungültiger Pfad."));
+        }
+        Ok(paths)
     }
 
     pub(super) fn logger(&self) -> Result<&str, Error> {
-        self.logger.as_deref().filter(|l| actuator::valid_logger(l)).ok_or_else(|| Error::invalid("Ungültiger Logger."))
+        Some(self.logger.as_str()).filter(|l| actuator::valid_logger(l)).ok_or_else(|| Error::invalid("Ungültiger Logger."))
     }
 
     pub(super) fn level(&self) -> Result<Option<&str>, Error> {
@@ -111,5 +178,13 @@ impl Scope {
             Some(l) if !actuator::valid_level(l) => Err(Error::invalid("Ungültiger Log-Level.")),
             level => Ok(level),
         }
+    }
+}
+
+fn checked_path(path: &str, valid: fn(&str) -> bool) -> Result<&str, Error> {
+    if valid(path) {
+        Ok(path)
+    } else {
+        Err(Error::invalid("Ungültiger Pfad."))
     }
 }
