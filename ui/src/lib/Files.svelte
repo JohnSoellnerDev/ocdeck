@@ -154,9 +154,13 @@
     if (path === '/') return guard(() => openDir('/'));
     const dir = parent(path);
     await load([dir]);
-    const entry = dirs[dir]?.entries.find((x) => x.name === baseName(path));
+    const listing = dirs[dir];
+    // Ohne Ergebnis hat `read` den Fehler schon gemeldet, oder die Ansicht hat neu begonnen. Eine Meldung
+    // hier verdrängte die richtige.
+    if (!listing) return;
+    const entry = listing.entries.find((x) => x.name === baseName(path));
     if (!entry) {
-      notify(dirs[dir]?.error ?? `${path} gibt es nicht`, 'err');
+      notify(listing.error ?? `${path} gibt es nicht`, 'err');
       return;
     }
     jump = '';
