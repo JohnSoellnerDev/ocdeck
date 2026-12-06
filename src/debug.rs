@@ -372,6 +372,8 @@ impl Sessions {
         forwards.launch(to_agent(tunnel));
         let bridge = self.spawn_bridge(key, &session, forwards.states());
         open.insert(id, Entry { session: session.clone(), bridge });
+        drop(open);
+        let _ = self.events.send(Event::Debug);
         Ok(session)
     }
 
@@ -387,6 +389,7 @@ impl Sessions {
             // Mit dem Eintrag endet auch die Brücke.
             drop(entry);
             forwards.stop(&Key::new(Owner::Debug, id)).await;
+            let _ = self.events.send(Event::Debug);
         }
     }
 }
@@ -709,6 +712,29 @@ mod tests {
         assert!(matches!(attach(&link(ide_port, agent_port)).await, Attach::AgentSilent));
         assert!(ide_side.await.unwrap().is_empty());
         drop(held);
+    }
+
+    /// Auch andere Fenster erfahren, wenn eine Sitzung beginnt oder endet.
+    #[tokio::test]
+    async fn starting_and_ending_a_session_is_announced() {
+        let (events, mut seen) = broadcast::channel(256);
+        // Ein `oc`, das es nicht gibt: Der Forward scheitert, die Sitzung besteht trotzdem.
+        let oc = Arc::new(Oc::new("/gibt/es/nicht/oc".into(), events.clone()));
+        let forwards = ForwardManager::new(oc, events.clone());
+        let dir = crate::disk::TempDir::new("debug");
+        let settings = SettingsStore::load(&dir).unwrap();
+        let sessions = Sessions::new(events);
+        let w = WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap();
+        let mut announced = || std::iter::from_fn(|| seen.try_recv().ok()).filter(|e| matches!(e, Event::Debug)).count();
+
+        sessions.connect(&forwards, &settings, &w).unwrap();
+        assert_eq!(announced(), 1);
+        // Schon verbunden: Es ändert sich nichts.
+        sessions.connect(&forwards, &settings, &w).unwrap();
+        assert_eq!(announced(), 0);
+        sessions.disconnect(&forwards, &w).await;
+        assert_eq!(announced(), 1);
+        assert!(sessions.list().is_empty());
     }
 
     #[tokio::test]
