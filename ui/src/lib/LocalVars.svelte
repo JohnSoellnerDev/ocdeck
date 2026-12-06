@@ -99,7 +99,7 @@
           <div class="name">
             <code>{v.name}</code>
             {#if v.secret}<span class="secret" title="Aus einem Secret, hier verdeckt"><Icon name="lock" size={12} /></span>{/if}
-            {#if v.changed}<span class="lsbadge acc">{v.pod_value === undefined ? 'neu' : 'angepasst'}</span>{/if}
+            {#if v.changed}<span class="badge acc">{v.pod_value === undefined ? 'neu' : 'angepasst'}</span>{/if}
           </div>
           <div class="val">
             {#if v.secret}

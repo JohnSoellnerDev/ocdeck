@@ -310,12 +310,12 @@
     {/if}
 
     {#if problem}
-      <div class="fempty">
+      <div class="empty fempty">
         <span class="err">{problem}</span>
         <button class="btn sm" onclick={begin}>Erneut versuchen</button>
       </div>
     {:else if starting}
-      <div class="fempty faint">lädt …</div>
+      <div class="empty fempty faint">lädt …</div>
     {:else}
       <div class="body">
         <div class="treepane">

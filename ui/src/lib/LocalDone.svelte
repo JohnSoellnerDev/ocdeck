@@ -17,7 +17,7 @@
     <Info label="Was ocdeck eingerichtet hat">
       {#if ide}
         <p>Im Projekt liegen jetzt:</p>
-        <ul class="lslist">
+        <ul class="written">
           {#each result.written as file (file)}<li><code>{file}</code></li>{/each}
         </ul>
         <p>Git sieht sie nicht (über <code>.git/info/exclude</code>). Braucht IntelliJ 2023.3 oder neuer; taucht die Konfiguration nicht auf: File › Reload All from Disk.</p>
@@ -65,6 +65,10 @@
   .tick {
     display: inline-flex;
     color: var(--ok);
+  }
+  .written {
+    margin: 0;
+    padding-left: 18px;
   }
   .steps {
     display: flex;
