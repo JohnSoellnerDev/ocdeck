@@ -295,6 +295,20 @@ impl ForwardManager {
     pub fn forget_profile(&self, profile_id: &str) {
         self.shared.status.lock().unwrap().retain(|k, _| k.0 != profile_id);
     }
+
+    /// Übernimmt ein geändertes Profil: Liefen seine Forwards, baut ocdeck sie mit den neuen
+    /// Einstellungen neu auf. Die alten Zustände fallen auch sonst weg, damit Forwards, die aus dem
+    /// Profil gelöscht wurden, nicht als „gestoppt“ stehen bleiben.
+    pub async fn reload_profile(&self, profile: &Profile) {
+        let was_running = self.is_profile_running(&profile.id);
+        if was_running {
+            self.stop_profile(&profile.id).await;
+        }
+        self.forget_profile(&profile.id);
+        if was_running {
+            self.start_profile(profile);
+        }
+    }
 }
 
 /// Kehrt zurück, sobald gestoppt wurde.

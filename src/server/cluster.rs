@@ -9,8 +9,6 @@ use serde_json::json;
 use super::{ok, ApiResult, AppState, Scope};
 use crate::{
     cluster::{self, PodReport, SecretValue},
-    kube::WorkloadKind,
-    oc::Oc,
     Error,
 };
 
@@ -44,7 +42,7 @@ pub(super) async fn pod(State(app): State<AppState>, Query(q): Query<Scope>) -> 
 pub(super) async fn delete_pod(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
     app.settings.ensure_writable(context)?;
-    app.oc.run(&Oc::in_namespace(context, namespace, &["delete", "pod", name], &["--wait=false"])).await?;
+    cluster::delete_pod(&app.oc, context, namespace, name).await?;
     ok()
 }
 
@@ -66,9 +64,7 @@ pub(super) async fn workloads(State(app): State<AppState>, Query(q): Query<Scope
 pub(super) async fn restart_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let w = q.workload()?;
     app.settings.ensure_writable(&w.context)?;
-    // DeploymentConfigs kennen kein "restart"; dort löst ein neuer Rollout dasselbe aus.
-    let action = if w.kind == WorkloadKind::DeploymentConfig { "latest" } else { "restart" };
-    app.oc.run(&w.args(&["rollout", action], &[])).await?;
+    cluster::restart(&app.oc, &w).await?;
     ok()
 }
 
@@ -76,7 +72,7 @@ pub(super) async fn scale_workload(State(app): State<AppState>, Json(q): Json<Sc
     let w = q.workload()?;
     let replicas = q.replicas.filter(|r| *r <= 50).ok_or_else(|| Error::invalid("Anzahl zwischen 0 und 50 angeben."))?;
     app.settings.ensure_writable(&w.context)?;
-    app.oc.run(&w.args(&["scale"], &[&format!("--replicas={replicas}")])).await?;
+    cluster::scale(&app.oc, &w, replicas).await?;
     ok()
 }
 

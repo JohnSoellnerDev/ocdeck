@@ -301,7 +301,7 @@ pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, E
                 setup.module = found.module;
             }
         }
-        let prepare = prepare_command(app, &id)?;
+        let prepare = intellij::prepare_command(&app.config_dir, app.oc.bin(), &id)?;
         let config = intellij::RunConfig { id: &id, main_class: &setup.main_class, module: &setup.module, env_file: &env_file, prepare: &prepare };
         let paths = intellij::write(&project, &config).map_err(|e| Error::io(format!("Die Run-Konfiguration lässt sich nicht schreiben: {e}")))?;
         written = paths.iter().map(|p| local::slash_path(p)).collect();
@@ -327,48 +327,6 @@ pub async fn remove(app: &Arc<App>, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Der Befehl, den IntelliJ vor dem Start ausführt.
-fn prepare_command(app: &App, id: &str) -> Result<String, Error> {
-    let exe = cli_path().ok_or_else(|| Error::invalid("Für IntelliJ braucht es den Befehl ocdeck (cargo install …); er ist nicht zu finden."))?;
-    let mut parts = vec![intellij::shell_word(&exe.display().to_string())];
-    parts.push("--config-dir".into());
-    parts.push(intellij::shell_word(&app.config_dir.display().to_string()));
-    if let Some(oc) = resolve_program(app.oc.bin()) {
-        parts.push("--oc".into());
-        parts.push(intellij::shell_word(&oc.display().to_string()));
-    }
-    parts.push("local".into());
-    parts.push(intellij::shell_word(id));
-    Ok(parts.join(" "))
-}
-
-/// Das Kommandozeilenprogramm `ocdeck`: dieses Programm, außer es ist die Fenster-Hülle.
-fn cli_path() -> Option<PathBuf> {
-    let me = std::env::current_exe().ok();
-    let is_cli = me.as_ref().is_some_and(|p| {
-        let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        stem == "ocdeck" && !p.to_string_lossy().contains(".app/Contents/")
-    });
-    if is_cli {
-        return me;
-    }
-    resolve_program("ocdeck").or_else(|| dirs::home_dir().map(|h| h.join(".cargo/bin/ocdeck")).filter(|p| p.is_file()))
-}
-
-/// Ein Programm als absoluter Pfad: wie angegeben, falls es einer ist, sonst über PATH. Links bleiben
-/// stehen: Ihr Ziel kann mit einem Update wechseln (etwa bei Homebrew), und der Pfad landet in der
-/// Run-Konfiguration.
-fn resolve_program(name: &str) -> Option<PathBuf> {
-    let given = Path::new(name);
-    if given.components().count() > 1 {
-        return std::path::absolute(given).ok().filter(|p| p.is_file());
-    }
-    let exts: &[&str] = if cfg!(windows) { &["", ".exe"] } else { &[""] };
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|dir| exts.iter().map(move |e| dir.join(format!("{name}{e}"))))
-        .find(|p| p.is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,20 +346,5 @@ mod tests {
         setups.insert("orders-api-orders".to_string(), setup("test", "orders", "deployment/orders-api"));
         assert_eq!(new_id(&setups, &orders_api("prod")), "orders-api-2");
         assert!(valid_id("orders-api-2") && !valid_id("../x") && !valid_id(""));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_given_program_keeps_its_links() {
-        let dir = std::env::temp_dir().join(format!("ocdeck-program-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(dir.join("Cellar/1.0")).unwrap();
-        std::fs::write(dir.join("Cellar/1.0/oc"), "").unwrap();
-        std::os::unix::fs::symlink(dir.join("Cellar/1.0/oc"), dir.join("oc")).unwrap();
-        let linked = dir.join("oc");
-        let found = resolve_program(&linked.display().to_string());
-        let missing = resolve_program(&dir.join("kein-oc").display().to_string());
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(found, Some(linked));
-        assert_eq!(missing, None);
     }
 }
