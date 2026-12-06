@@ -23,7 +23,7 @@ use tokio::{
 
 use crate::{
     kube::PodContainer,
-    oc::{wait_output, waiting_failed, with_stdin, LogEntry, Oc, Stderr, RUN_TIMEOUT},
+    oc::{missing_shell, wait_output, waiting_failed, with_stdin, LogEntry, Oc, Stderr, RUN_TIMEOUT},
     Error, ErrorKind,
 };
 
@@ -287,7 +287,7 @@ pub fn explain(stderr: &str, status: ExitStatus) -> Error {
         Some("notar") => (ErrorKind::Other, "Im Container fehlt tar, deshalb lassen sich Ordner nicht als Ganzes herunterladen."),
         _ => {
             let s = stderr.to_lowercase();
-            if s.contains("executable file not found") || s.contains("no such file or directory: unknown") {
+            if missing_shell(stderr) {
                 (
                     ErrorKind::Other,
                     "Dieser Container hat keine Shell (sh), zum Beispiel weil sein Image distroless ist. Ohne Shell kann ocdeck seine Dateien nicht anzeigen.",

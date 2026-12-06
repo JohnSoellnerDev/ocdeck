@@ -12,7 +12,7 @@
 use std::{sync::Arc, time::Duration};
 
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     net::{TcpListener, TcpStream},
     process::{Child, ChildStderr, ChildStdin, ChildStdout},
     sync::mpsc,
@@ -22,7 +22,7 @@ use tokio::{
 use super::{is_hopeless, Ended, Supervisor};
 use crate::{
     kube::PodContainer,
-    oc::{classify, tidy_stderr, with_stdin, LogEntry, Oc},
+    oc::{classify, explain_or, missing_shell, with_stdin, LogEntry, Oc, Stderr},
     profiles::valid_host,
     Error, ErrorKind,
 };
@@ -73,7 +73,7 @@ impl Supervisor {
         let args = pod.exec(&[], &["sh", "-c", &probe_script(host, self.spec.remote_port)]);
         let output = match self.halt.interruptible(self.shared.oc.run_within(PROBE_TIMEOUT, &args)).await? {
             Ok(output) => output,
-            Err(e) if !is_hopeless(e.kind) && is_missing_shell(&e.message) => {
+            Err(e) if !is_hopeless(e.kind) && missing_shell(&e.message) => {
                 return Err(Ended::Hopeless(format!("In {name} gibt es keine Shell; über diesen Pod ist {address} nicht erreichbar")));
             }
             Err(e) => return Err(e.into()),
@@ -156,11 +156,6 @@ pub(super) async fn listener_problem(listener: &mut Option<&mut PodListener>) ->
     }
 }
 
-fn is_missing_shell(message: &str) -> bool {
-    let m = message.to_lowercase();
-    m.contains("executable file not found") || (m.contains("exec") && m.contains("no such file or directory"))
-}
-
 /// Startet `socat` im Pod, das an `host:port` weiterreicht, und wartet, bis es lauscht. Ist der
 /// gewürfelte Port dort belegt, kommt der nächste dran.
 async fn start_listener(oc: &Oc, pod: &PodContainer, host: &str, port: u16) -> Result<PodListener, Error> {
@@ -170,7 +165,7 @@ async fn start_listener(oc: &Oc, pod: &PodContainer, host: &str, port: u16) -> R
         let (mut child, mut entry) = oc.start(&pod.exec(&["-i"], &["sh", "-c", &script]), with_stdin)?;
         let stdin = child.stdin.take();
         let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
-        let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
+        let stderr = child.stderr.take().expect("stderr ist umgeleitet");
         let ready = tokio::time::timeout(LISTENER_START, async {
             while let Ok(Some(line)) = out.next_line().await {
                 if line.trim() == READY {
@@ -182,25 +177,18 @@ async fn start_listener(oc: &Oc, pod: &PodContainer, host: &str, port: u16) -> R
         .await
         .unwrap_or(false);
         if ready {
-            let address = format!("{host}:{port}");
+            let (err, address) = (BufReader::new(stderr).lines(), format!("{host}:{port}"));
             return Ok(PodListener { child, stdin, _out: out, err, port: listen, address, _entry: entry });
         }
         // Nicht gestartet: Der Grund steht in der Fehlerausgabe.
         drop(stdin);
         let _ = child.kill().await;
-        let mut text = String::new();
-        while let Ok(Ok(Some(line))) = tokio::time::timeout(Duration::from_millis(300), err.next_line()).await {
-            text.push_str(&line);
-            text.push('\n');
-        }
-        let cause = match tidy_stderr(&text) {
-            c if c.is_empty() => "keine Rückmeldung".to_string(),
-            c => c,
-        };
+        let text = Stderr::drain(stderr).text().await;
+        let cause = explain_or(&text, Error::other("keine Rückmeldung"));
         let message = format!("socat ließ sich im Pod nicht starten: {cause}");
         entry.finish(None, Some(message.clone()));
         if !text.contains("Address already in use") {
-            return Err(Error::other(message));
+            return Err(Error::new(cause.kind, message));
         }
     }
     Err(Error::other("Im Pod war kein Port für socat frei"))
@@ -368,7 +356,7 @@ async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc:
     let _ = socket.set_nodelay(true);
     let mut to_pod = child.stdin.take().expect("stdin ist umgeleitet");
     let mut from_pod = child.stdout.take().expect("stdout ist umgeleitet");
-    let mut stderr = child.stderr.take().expect("stderr ist umgeleitet");
+    let mut stderr = Stderr::drain(child.stderr.take().expect("stderr ist umgeleitet"));
     let (mut from_client, mut to_client) = socket.into_split();
 
     let up = async move {
@@ -390,8 +378,7 @@ async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc:
         let _ = child.start_kill();
     }
     let code = child.wait().await.ok().and_then(|s| s.code());
-    let mut text = String::new();
-    let _ = tokio::time::timeout(Duration::from_millis(500), (&mut stderr).take(4096).read_to_string(&mut text)).await;
+    let text = stderr.text().await;
     // `oc` hängt bei jedem Fehler im Pod eine eigene Zeile an; die eigentliche Ursache steht davor.
     let cause: Vec<&str> =
         text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("command terminated with exit code")).collect();
@@ -406,6 +393,7 @@ async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
 
     #[test]
     fn the_probe_tells_tool_and_reachability() {
