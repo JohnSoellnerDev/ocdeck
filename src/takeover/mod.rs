@@ -581,8 +581,7 @@ mod tests {
         redirected["metadata"]["annotations"] = patch.unwrap()["metadata"]["annotations"].clone();
         let relay_pod = |name: &str| json!({"metadata": {"name": name}, "spec": {"containers": [{"name": "app", "command": ["java", "-cp", MOUNT, CLASS_NAME]}]}});
         let pods = json!({"items": [relay_pod("orders-api-0"), relay_pod("orders-api-1")]});
-        let dir = std::env::temp_dir().join(format!("ocdeck-restore-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::disk::TempDir::new("restore");
         std::fs::write(dir.join("workload.json"), redirected.to_string()).unwrap();
         std::fs::write(dir.join("pods.json"), pods.to_string()).unwrap();
         let script = format!(
@@ -600,7 +599,6 @@ mod tests {
         let orders = WorkloadRef { context: "dev".into(), namespace: "shop".into(), kind: WorkloadKind::StatefulSet, name: "orders-api".into() };
         let returned = restore(&oc, &orders, None).await;
         let deleted = std::fs::read_to_string(dir.join("deleted")).unwrap_or_default();
-        std::fs::remove_dir_all(&dir).unwrap();
         assert!(deleted.contains("orders-api-0") && deleted.contains("orders-api-1"), "{deleted}");
         let hint = returned.unwrap().expect("ein Hinweis auf die Pods");
         assert!(hint.contains("Weiterleiter") && hint.contains("Forbidden"), "{hint}");

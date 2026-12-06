@@ -273,7 +273,10 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::local::tests::{b64, fixture, plan_of, run, skipped, value, FILES};
+    use crate::{
+        disk::TempDir,
+        local::tests::{b64, fixture, plan_of, run, skipped, value, FILES},
+    };
 
     /// Kopien unter `dir` von den Dateien `copied`, eingebunden in den Ordnern `mounts`.
     fn copies(dir: &str, mounts: &[&str], copied: &[&str]) -> Copies {
@@ -387,7 +390,7 @@ mod tests {
         for bad in ["/config/../x", "/config/..\\..\\x.bat", "C:\\x", "/a//b", "relative", "/", "/a/./b", "/c:/x"] {
             assert!(!safe_path(bad), "{bad}");
         }
-        let dir = std::env::temp_dir().join(format!("ocdeck-files-{}", uuid::Uuid::new_v4().simple()));
+        let dir = TempDir::new("files");
         let files = vec![
             LocalFile { pod_path: "/ok/a.txt".into(), secret: false, content: b"a".to_vec() },
             LocalFile { pod_path: "/ok/..\\..\\b.txt".into(), secret: false, content: b"b".to_vec() },
@@ -396,6 +399,5 @@ mod tests {
         paths.write_files(&files).unwrap();
         assert!(paths.files().join("ok/a.txt").is_file());
         assert_eq!(fs::read_dir(paths.files().join("ok")).unwrap().count(), 1);
-        fs::remove_dir_all(dir).unwrap();
     }
 }

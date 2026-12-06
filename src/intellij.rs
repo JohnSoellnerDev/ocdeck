@@ -452,13 +452,8 @@ fn parse_recent(text: &str, home: &str) -> Vec<(u64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk::TempDir;
     use std::collections::BTreeMap;
-
-    fn temp() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ocdeck-ij-{}", uuid::Uuid::new_v4().simple()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     fn put(root: &Path, path: &str, text: &str) {
         let p = root.join(path);
@@ -468,7 +463,7 @@ mod tests {
 
     #[test]
     fn finds_the_spring_boot_class_and_its_maven_module() {
-        let root = temp();
+        let root = TempDir::new("ij");
         put(&root, "pom.xml", "<project><artifactId>shop-parent</artifactId><modules><module>orders-api</module></modules></project>");
         put(
             &root,
@@ -488,22 +483,20 @@ mod tests {
         assert_eq!(scan(&root, "gibt-es-nicht").unwrap().main_class, "com.example.billing.BillingKt");
         // Gibt es Klassen mit Spring, zählt eine mit bloßem `main` nicht.
         assert_eq!(scan(&root, "tool").unwrap().main_class, "com.example.billing.BillingKt");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn modules_xml_names_the_module() {
-        let root = temp();
+        let root = TempDir::new("ij");
         put(&root, ".idea/modules.xml", r#"<modules><module fileurl="file://$PROJECT_DIR$/svc/svc-renamed.iml" filepath="$PROJECT_DIR$/svc/svc-renamed.iml" /></modules>"#);
         put(&root, "svc/pom.xml", "<project><artifactId>svc</artifactId></project>");
         put(&root, "svc/src/main/java/a/App.java", "package a;\n@SpringBootApplication class App {}");
         assert_eq!(scan(&root, "").unwrap().module, "svc-renamed");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn writes_configurations_and_keeps_them_out_of_git() {
-        let root = temp();
+        let root = TempDir::new("ij");
         fs::create_dir_all(root.join(".git/info")).unwrap();
         fs::write(root.join(".git/info/exclude"), "*.log").unwrap();
         let config = RunConfig {
@@ -527,7 +520,6 @@ mod tests {
         assert!(exclude.starts_with("*.log\n"));
         remove(&root, "orders-api");
         assert!(!paths[0].exists() && !paths[1].exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Liest eine Env-Datei so, wie IntelliJ es tut.
@@ -577,14 +569,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_given_program_keeps_its_links() {
-        let dir = std::env::temp_dir().join(format!("ocdeck-program-{}", uuid::Uuid::new_v4().simple()));
+        let dir = TempDir::new("program");
         std::fs::create_dir_all(dir.join("Cellar/1.0")).unwrap();
         std::fs::write(dir.join("Cellar/1.0/oc"), "").unwrap();
         std::os::unix::fs::symlink(dir.join("Cellar/1.0/oc"), dir.join("oc")).unwrap();
         let linked = dir.join("oc");
         let found = resolve_program(&linked.display().to_string());
         let missing = resolve_program(&dir.join("kein-oc").display().to_string());
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, Some(linked));
         assert_eq!(missing, None);
     }

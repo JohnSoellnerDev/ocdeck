@@ -270,7 +270,7 @@ fn missing() -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ErrorKind;
+    use crate::{disk::TempDir, ErrorKind};
     use std::fs;
 
     fn input(forwards: Vec<ForwardInput>) -> ProfileInput {
@@ -296,12 +296,6 @@ mod tests {
 
     fn ext(host: &str, via: &str, remote: u16, local: u16) -> ForwardInput {
         ForwardInput { host: host.into(), ..fw(via, remote, local, "db.url=jdbc:oracle:thin:@localhost:{port}/X") }
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ocdeck-test-{name}-{}", new_id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
     }
 
     #[test]
@@ -376,7 +370,7 @@ mod tests {
 
     #[test]
     fn profiles_survive_a_restart_and_keep_forward_ids() {
-        let dir = temp_dir("roundtrip");
+        let dir = TempDir::new("profiles-roundtrip");
         let store = Store::load(&dir).unwrap();
         assert!(store.list().is_empty());
         let created = store.create(input(vec![fw("svc/postgres", 5432, 5432, "")])).unwrap();
@@ -394,25 +388,22 @@ mod tests {
         reloaded.delete(&created.id).unwrap();
         assert_eq!(reloaded.delete(&created.id).unwrap_err().kind, ErrorKind::Missing);
         assert!(Store::load(&dir).unwrap().list().is_empty());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_rejected_change_leaves_the_stored_profile_untouched() {
-        let dir = temp_dir("reject");
+        let dir = TempDir::new("profiles-reject");
         let store = Store::load(&dir).unwrap();
         let created = store.create(input(vec![fw("svc/postgres", 5432, 5432, "")])).unwrap();
         assert!(store.update(&created.id, input(vec![fw("kaputt", 1, 1, "")])).is_err());
         assert_eq!(Store::load(&dir).unwrap().list(), vec![created]);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_damaged_file_is_reported_instead_of_overwritten() {
-        let dir = temp_dir("damaged");
+        let dir = TempDir::new("profiles-damaged");
         fs::write(dir.join("profiles.json"), "{ kaputt").unwrap();
         assert!(Store::load(&dir).err().unwrap().message.contains("beschädigt"));
         assert_eq!(fs::read_to_string(dir.join("profiles.json")).unwrap(), "{ kaputt");
-        fs::remove_dir_all(dir).unwrap();
     }
 }

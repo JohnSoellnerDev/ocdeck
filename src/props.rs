@@ -155,6 +155,7 @@ pub fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk::TempDir;
     use serde_json::json;
 
     #[test]
@@ -182,8 +183,7 @@ mod tests {
 
     #[test]
     fn only_files_written_by_ocdeck_are_replaced() {
-        let dir = std::env::temp_dir().join(format!("ocdeck-props-{}", uuid::Uuid::new_v4().simple()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("props");
         let own = dir.join("application-local.properties");
         let own_path = own.to_str().unwrap();
         write_file(own_path, "SIT", "a=1", false).unwrap();
@@ -199,6 +199,5 @@ mod tests {
 
         assert!(write_file("relativ/pfad.properties", "SIT", "a=1", false).is_err());
         assert!(write_file(dir.join("gibt/es/nicht.properties").to_str().unwrap(), "SIT", "a=1", false).is_err());
-        fs::remove_dir_all(dir).unwrap();
     }
 }

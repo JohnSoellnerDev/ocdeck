@@ -489,13 +489,11 @@ mod tests {
         if std::process::Command::new("jar").arg("--version").output().is_err() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("ocdeck-jar-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::disk::TempDir::new("jar");
         let path = dir.join("a.jar");
         std::fs::write(&path, agent_jar()).unwrap();
         let out = std::process::Command::new("jar").arg("tf").arg(&path).output().unwrap();
         let list = String::from_utf8_lossy(&out.stdout).to_string();
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(out.status.success(), "{list}");
         assert!(list.contains("OcdeckHosts.class") && list.contains("OcdeckResolver$1.class"), "{list}");
     }

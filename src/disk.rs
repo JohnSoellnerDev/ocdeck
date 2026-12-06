@@ -75,20 +75,48 @@ pub fn short_path(p: &Path, home: Option<&Path>) -> String {
     }
 }
 
+/// Für Tests: ein frischer Ordner, der mit dem Test verschwindet, auch wenn ein assert scheitert.
+#[cfg(test)]
+pub struct TempDir(PathBuf);
+
+#[cfg(test)]
+impl TempDir {
+    pub fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("ocdeck-{name}-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn files_with_the_same_stem_do_not_get_in_each_others_way() {
-        let dir = std::env::temp_dir().join(format!("ocdeck-disk-{}", uuid::Uuid::new_v4().simple()));
+        let dir = TempDir::new("disk");
         write_private(&dir.join("application.tmp"), b"tmp").unwrap();
         write_private(&dir.join("application.yml"), b"yml").unwrap();
         write_private(&dir.join("application.properties"), b"properties").unwrap();
         let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
         assert_eq!((read("application.tmp"), read("application.yml"), read("application.properties")), ("tmp".into(), "yml".into(), "properties".into()));
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
-        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(dir.read_dir().unwrap().count(), 3);
     }
 
     #[test]
