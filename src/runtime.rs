@@ -31,9 +31,8 @@ pub struct Runtime {
     pub port: u16,
     pub token: String,
     pub pid: u32,
-    /// Leer, wenn ein älteres ocdeck die Datei schrieb.
-    #[serde(default)]
-    pub version: String,
+    /// Ältere Versionen schreiben sie nicht hinein.
+    pub version: Option<String>,
 }
 
 /// Die Version dieses Programms, wie sie ein ocdeck beim Start in `runtime.json` schreibt.
@@ -92,6 +91,7 @@ impl Runtime {
         Ok(self.call::<Body>("GET", "/api/forwards").await?.forwards)
     }
 
+    /// Die Antwort kommt erst, wenn das Profil schon läuft: Wer sie braucht, prüft vorher `same_version`.
     pub async fn start_profile(&self, id: &str) -> Result<Started, Error> {
         self.call("POST", &format!("/api/profiles/{id}/start")).await
     }
@@ -100,6 +100,7 @@ impl Runtime {
         self.post(&format!("/api/profiles/{id}/stop")).await
     }
 
+    /// Die Antwort kommt erst, wenn Forwards und Umleitung schon stehen: vorher `same_version` prüfen.
     pub async fn prepare_local(&self, id: &str) -> Result<Run, Error> {
         self.call("POST", &format!("/api/local/{id}/prepare")).await
     }
@@ -113,13 +114,14 @@ impl Runtime {
         self.post("/api/quit").await
     }
 
-    /// Fehler, wenn ocdeck in einer anderen Version läuft. Deren Antwort passt vielleicht nicht in die
-    /// Typen dieses Programms; vor einer Aktion zeigte sich das sonst erst, wenn sie schon ausgeführt ist.
+    /// Fehler, wenn ocdeck in einer anderen Version läuft: Deren Antworten passen vielleicht nicht in
+    /// die Typen dieses Programms, und bei einer Aktion zeigte sich das erst, wenn sie ausgeführt ist.
     pub fn same_version(&self) -> Result<(), Error> {
-        if self.version == VERSION {
-            return Ok(());
-        }
-        let running = if self.version.is_empty() { "eine ältere Version von ocdeck".to_string() } else { format!("ocdeck {}", self.version) };
+        let running = match self.version.as_deref() {
+            Some(VERSION) => return Ok(()),
+            Some(other) => format!("ocdeck {other}"),
+            None => "eine ältere Version von ocdeck".to_string(),
+        };
         Err(Error::invalid(format!(
             "Im Hintergrund läuft {running}, dieses Programm ist {VERSION}. `ocdeck quit` beendet es samt seinen Forwards; danach startet der nächste Befehl diese Version."
         )))
@@ -142,8 +144,11 @@ impl Runtime {
         }
         let (status, body) = self.request(method, path).await?;
         if status == 200 {
-            serde_json::from_str(&body)
-                .map_err(|e| Error::other(format!("Unerwartete Antwort von ocdeck ({e}). Läuft noch eine andere Version? Dann hilft `ocdeck quit`.")))
+            serde_json::from_str(&body).map_err(|e| match self.same_version() {
+                Err(other) => other,
+                // Auch ein Build derselben Version kann eine andere Schnittstelle haben.
+                Ok(()) => Error::other(format!("Unerwartete Antwort von ocdeck ({e}). Läuft noch eine andere Version? Dann hilft `ocdeck quit`.")),
+            })
         } else {
             Err(serde_json::from_str::<Failed>(&body).map_or_else(|_| unexpected(), |f| Error::other(f.error.message)))
         }
@@ -220,11 +225,11 @@ mod tests {
 
     #[test]
     fn another_version_is_named_with_the_way_out() {
-        let rt = |version: &str| Runtime { port: 1, token: "t".into(), pid: 1, version: version.into() };
-        assert!(rt(VERSION).same_version().is_ok());
-        let older = rt("").same_version().unwrap_err().to_string();
+        let rt = |version: Option<&str>| Runtime { port: 1, token: "t".into(), pid: 1, version: version.map(str::to_string) };
+        assert!(rt(Some(VERSION)).same_version().is_ok());
+        let older = rt(None).same_version().unwrap_err().to_string();
         assert!(older.starts_with("Im Hintergrund läuft eine ältere Version von ocdeck, dieses Programm ist") && older.contains("`ocdeck quit`"), "{older}");
-        let other = rt("0.1.0").same_version().unwrap_err().to_string();
+        let other = rt(Some("0.1.0")).same_version().unwrap_err().to_string();
         assert!(other.starts_with("Im Hintergrund läuft ocdeck 0.1.0,"), "{other}");
     }
 }
