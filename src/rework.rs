@@ -59,7 +59,7 @@ pub fn container<'a>(workload: &'a Value, name: Option<&str>, shows: fn(&Value) 
 }
 
 /// Die Felder `keys` des Containers, wie sie vor dem Umbau stehen; was fehlt, fehlt auch hier.
-pub fn save(container: &Value, keys: &[&str]) -> BTreeMap<String, Value> {
+pub fn save_fields(container: &Value, keys: &[&str]) -> BTreeMap<String, Value> {
     keys.iter().filter_map(|key| Some((key.to_string(), container.get(*key)?.clone()))).collect()
 }
 
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn saved_fields_come_back_and_new_ones_go() {
         let keys = ["command", "livenessProbe", "startupProbe"];
-        let saved = save(&json!({"name": "app", "command": ["java"], "livenessProbe": {"tcpSocket": {"port": 8080}}}), &keys);
+        let saved = save_fields(&json!({"name": "app", "command": ["java"], "livenessProbe": {"tcpSocket": {"port": 8080}}}), &keys);
         assert_eq!(saved.keys().collect::<Vec<_>>(), ["command", "livenessProbe"]);
         let mut c = json!({"name": "app"});
         restore_fields(&mut c, &keys, &saved, &json!({"name": "app", "command": ["sh"], "startupProbe": {"exec": {}}}));

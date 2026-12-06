@@ -178,7 +178,7 @@ impl Relay {
             health: free.next().unwrap_or(FIRST_PORT + 1),
             ready: ready_port(container, ports[0]),
             env: list(container, "/env").filter(|e| is_jvm_var(e)).cloned().collect(),
-            replaced: rework::save(container, &REPLACED),
+            replaced: rework::save_fields(container, &REPLACED),
             ports,
         }
     }

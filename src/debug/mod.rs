@@ -175,7 +175,7 @@ fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Va
         patch["spec"]["replicas"] = json!(1);
     }
     if Before::of(workload).is_none() {
-        let old = Before { container: name, replicas: replicas.filter(|r| *r != 1), probes: rework::save(container, &PROBES) };
+        let old = Before { container: name, replicas: replicas.filter(|r| *r != 1), probes: rework::save_fields(container, &PROBES) };
         old.remember(&mut patch);
     }
     patch

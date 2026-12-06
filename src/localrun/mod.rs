@@ -309,26 +309,29 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
     // Vor dem Umleiten: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
     let tunnel_port = ports::free()?;
     let old = takeover::redirect(&app.oc, w, &computed.workload, &user, &computed.paths.dir).await?;
-    let app_ports: Vec<(u16, u16)> = old.relay.iter().flat_map(|r| &r.ports).map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
     let forward_id = format!("{}|tunnel", w.key());
-    let mut pool = None;
-    if let Some(relay) = &old.relay {
-        app.forwards.launch(Spec {
-            key: Key::new(Owner::Local, &forward_id),
-            context: w.context().to_string(),
-            namespace: w.namespace().to_string(),
-            target: w.target(),
-            remote_port: relay.tunnel,
-            local_port: tunnel_port,
-            host: None,
-            choose: takeover::is_relay_pod,
-            drain: true,
-        });
-        let state = Arc::new(Pool::default());
-        let task = takeover::tunnel::spawn_pool(tunnel_port, app_ports.iter().copied().collect(), state.clone());
-        pool = Some((state, task));
-    }
-    let ready_local = old.relay.as_ref().and_then(|r| app_ports.iter().find(|(p, _)| *p == r.ready)).map(|(_, l)| *l);
+    // Nur gestoppt, ohne Weiterleiter: kein Port, kein Tunnel, nichts für die Readiness.
+    let (app_ports, mut pool, ready_local) = match &old.relay {
+        None => (Vec::new(), None, None),
+        Some(relay) => {
+            let app_ports: Vec<(u16, u16)> = relay.ports.iter().map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
+            app.forwards.launch(Spec {
+                key: Key::new(Owner::Local, &forward_id),
+                context: w.context().to_string(),
+                namespace: w.namespace().to_string(),
+                target: w.target(),
+                remote_port: relay.tunnel,
+                local_port: tunnel_port,
+                host: None,
+                choose: takeover::is_relay_pod,
+                drain: true,
+            });
+            let state = Arc::new(Pool::default());
+            let task = takeover::tunnel::spawn_pool(tunnel_port, app_ports.iter().copied().collect(), state.clone());
+            let ready_local = app_ports.iter().find(|(p, _)| *p == relay.ready).map(|(_, l)| *l);
+            (app_ports, Some((state, task)), ready_local)
+        }
+    };
     let redirect = Redirect {
         phase: Phase::Starting,
         stopped_only: old.relay.is_none(),

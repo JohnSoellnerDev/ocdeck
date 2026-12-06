@@ -412,7 +412,10 @@ fn candidates(pod: &Value) -> Vec<Candidate> {
 
     let mut out: Vec<Candidate> = Vec::new();
     for (_, port) in ports {
-        if out.len() == MAX_CANDIDATES || out.iter().any(|c| c.port == port) {
+        if out.len() == MAX_CANDIDATES {
+            break;
+        }
+        if out.iter().any(|c| c.port == port) {
             continue;
         }
         // Ein eigener Management-Port kennt den Kontextpfad der App nicht.
