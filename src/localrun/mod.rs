@@ -15,7 +15,7 @@ mod setup;
 use std::{
     collections::{BTreeMap, HashMap},
     net::SocketAddrV4,
-    sync::{Arc, Mutex},
+    sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
 
@@ -45,8 +45,17 @@ pub use setup::{preview, remove, save, valid_id, Choice, Preview, Saved};
 pub const FORWARD_PROFILE: &str = "local";
 /// So oft sieht ocdeck nach, ob die lokale App antwortet.
 const WATCH: Duration = Duration::from_secs(3);
+/// So lange darf die App auf dem Rechner brauchen, eine Verbindung anzunehmen. Auf dem eigenen
+/// Rechner geht das sofort oder gar nicht; ein Blick soll daran nicht hängen bleiben.
+const APP_ANSWER: Duration = Duration::from_millis(800);
 /// Jeder so vielte Blick prüft auch den Workload im Cluster.
 const CLUSTER_EVERY: u32 = 5;
+/// Solange der Weiterleiter startet, sieht jeder so vielte Blick nach, ob seine Pods scheitern. Öfter
+/// als `CLUSTER_EVERY`, denn bis dahin erreicht niemand den Dienst.
+const RELAY_EVERY: u32 = 2;
+/// Scheitert das Zurückholen, versucht es die Beobachtung frühestens nach dieser Zeit wieder; jeder
+/// Versuch geht an den Cluster.
+const RESTORE_RETRY: Duration = Duration::from_secs(30);
 
 /// So lange hält ocdeck den Tunnel beim Zurückwechseln höchstens offen.
 const RETURN_WAIT: Duration = Duration::from_secs(300);
@@ -54,6 +63,7 @@ const RETURN_WAIT: Duration = Duration::from_secs(300);
 /// So lange darf die lokale App beim Umleiten fehlen, bevor ocdeck zurückholt.
 const GONE_AFTER: Duration = Duration::from_secs(600);
 
+/// Die Tests kürzen die Frist über `OCDECK_LOCAL_GONE_SECS`.
 fn gone_after() -> Duration {
     duration_from_env("OCDECK_LOCAL_GONE_SECS", GONE_AFTER)
 }
@@ -96,6 +106,41 @@ pub struct Redirect {
     pub returning_ms: Option<u64>,
 }
 
+impl Redirect {
+    /// Trägt einen Blick ein: was der Tunnel gesehen hat und ob die App auf dem Rechner antwortet.
+    /// Gibt zurück, ob sich etwas geändert hat, das die Oberfläche zeigt; der Zeitpunkt allein ändert
+    /// sich bei jedem Blick.
+    fn observe(&mut self, pool: Option<&Pool>, app_up: bool) -> bool {
+        let shown = |r: &Redirect| (r.phase, r.served, r.app_seen_ms.is_some());
+        let before = shown(self);
+        if app_up {
+            self.app_seen_ms = Some(now_ms());
+        }
+        // Auch Verbindungen über den Tunnel zählen: Sie sehen eine App, die nur kurz lief.
+        let tunnel_seen = pool.map_or(0, |p| p.app_ms.load(Ordering::SeqCst));
+        if tunnel_seen > self.app_seen_ms.unwrap_or(0) {
+            self.app_seen_ms = Some(tunnel_seen);
+        }
+        self.served = pool.map_or(0, |p| p.served.load(Ordering::SeqCst));
+        let connected = pool.is_some_and(Pool::connected);
+        self.phase = if self.stopped_only || (connected && app_up) {
+            Phase::Active
+        } else if connected {
+            Phase::Waiting
+        } else {
+            Phase::Starting
+        };
+        shown(self) != before
+    }
+
+    /// Fehlt die App so lange, dass ocdeck zurückholt? Die Frist läuft, seit sie zuletzt antwortete,
+    /// frühestens seit Beginn der Beobachtung.
+    fn app_gone(&self) -> bool {
+        let since = self.app_seen_ms.unwrap_or(0).max(self.watched_from_ms);
+        now_ms().saturating_sub(since) >= self.gone_after_secs * 1000
+    }
+}
+
 /// Ein Dienst, den die App über einen Forward erreicht.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LinkState {
@@ -124,20 +169,24 @@ struct Entry {
 }
 
 impl Entry {
-    fn end_redirect(&mut self) {
+    /// Löst die Umleitung: Tunnel und Beobachtung aus. `from_watch`: Aufruf aus der Beobachtung
+    /// selbst, die sich dabei nicht abbrechen darf. Der Forward zum Weiterleiter der zurückgegebenen
+    /// Umleitung ist noch offen.
+    fn end_redirect(&mut self, from_watch: bool) -> Option<Redirect> {
         if let Some((_, task)) = self.pool.take() {
             task.abort();
         }
-        if let Some(task) = self.watch.take() {
-            task.abort();
+        match self.watch.take() {
+            Some(task) if !from_watch => task.abort(),
+            _ => {}
         }
-        self.run.redirect = None;
+        self.run.redirect.take()
     }
 }
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        self.end_redirect();
+        self.end_redirect(false);
     }
 }
 
@@ -185,7 +234,7 @@ fn sync_routers(app: &App) -> Vec<String> {
 /// Vorbereiten vor dem Start: Werte frisch holen, Forwards öffnen, auf Wunsch umleiten.
 pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
     let _busy = app.local.busy.lock().await;
-    if app.local.closing.load(std::sync::atomic::Ordering::SeqCst) {
+    if app.local.closing.load(Ordering::SeqCst) {
         return Err(Error::invalid("ocdeck wird gerade beendet."));
     }
     let setup = app.settings.get().local.get(id).cloned().ok_or_else(|| Error::missing(format!("Einen lokalen Start „{id}“ gibt es nicht.")))?;
@@ -282,7 +331,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
     let attached = {
         let mut open = app.local.open.lock().unwrap();
         open.get_mut(id).map(|entry| {
-            entry.end_redirect();
+            entry.end_redirect(false);
             entry.run.redirect = Some(redirect.clone());
             entry.pool = pool.take();
             entry.watch = Some(tokio::spawn(watch(app.clone(), id.to_string(), ready_local)));
@@ -308,7 +357,6 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
 
 /// Beobachtet eine Umleitung: Phase, App da oder weg, Workload noch umgeleitet.
 async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
-    let gone = gone_after();
     let mut round: u32 = 0;
     // Scheitert das Zurückholen, versucht es die Beobachtung später wieder und meldet es einmal.
     let mut retry_at: u64 = 0;
@@ -317,106 +365,99 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
         tokio::time::sleep(WATCH).await;
         round = round.wrapping_add(1);
         let app_up = match ready_local {
-            Some(port) => tokio::time::timeout(Duration::from_millis(800), TcpStream::connect(("127.0.0.1", port))).await.is_ok_and(|r| r.is_ok()),
+            Some(port) => tokio::time::timeout(APP_ANSWER, TcpStream::connect(("127.0.0.1", port))).await.is_ok_and(|r| r.is_ok()),
             None => false,
         };
-        let (changed, reference, starting, run, redirect) = {
-            let mut open = app.local.open.lock().unwrap();
-            let Some(entry) = open.get_mut(&id) else { return };
-            let connected = entry.pool.as_ref().is_some_and(|(p, _)| p.connected());
-            let served = entry.pool.as_ref().map_or(0, |(p, _)| p.served.load(std::sync::atomic::Ordering::SeqCst));
-            // Auch Verbindungen über den Tunnel zählen: Sie sehen eine App, die nur kurz lief.
-            let tunnel_seen = entry.pool.as_ref().map_or(0, |(p, _)| p.app_ms.load(std::sync::atomic::Ordering::SeqCst));
-            let Some(r) = entry.run.redirect.as_mut() else { return };
-            let before = r.clone();
-            if app_up {
-                r.app_seen_ms = Some(now_ms());
-            }
-            if tunnel_seen > r.app_seen_ms.unwrap_or(0) {
-                r.app_seen_ms = Some(tunnel_seen);
-            }
-            r.served = served;
-            r.phase = if r.stopped_only || (connected && app_up) {
-                Phase::Active
-            } else if connected {
-                Phase::Waiting
-            } else {
-                Phase::Starting
-            };
-            // Nur Phase und Zähler melden; der Zeitpunkt allein ändert sich bei jedem Blick.
-            let changed = r.phase != before.phase || r.served != before.served || r.app_seen_ms.is_some() != before.app_seen_ms.is_some();
-            let reference = r.app_seen_ms.unwrap_or(0).max(r.watched_from_ms);
-            let starting = r.phase == Phase::Starting;
-            let redirect = r.clone();
-            (changed, reference, starting, entry.run.clone(), redirect)
-        };
-        if changed {
-            let _ = app.events.send(Event::Local);
-        }
-        let (w, name) = (&run.workload, &run.workload.name);
+        let Some((w, r)) = look(&app, &id, app_up) else { return };
 
         // Auf dem Weg zurück: Tunnel zu, sobald kein Pod mit Weiterleiter mehr läuft.
-        if let Some(since) = redirect.returning_ms {
-            // Lässt sich das nicht nachsehen, bleibt der Tunnel offen, längstens `RETURN_WAIT`.
-            let relays_left = match w.get(&app.oc).await {
-                Ok(workload) => {
-                    kube::pods_of(&app.oc, &w.context, &w.namespace, &workload).await.map_or(true, |pods| takeover::has_relay_pods(&pods))
-                }
-                Err(e) => e.kind != ErrorKind::NotFound,
-            };
-            if !relays_left || now_ms().saturating_sub(since) >= RETURN_WAIT.as_millis() as u64 {
+        if let Some(since) = r.returning_ms {
+            if !relays_left(&app, &w).await || now_ms().saturating_sub(since) >= RETURN_WAIT.as_millis() as u64 {
                 detach(&app, &id, true).await;
                 return;
             }
             continue;
         }
 
-        // Zurückholen, weil die App zu lange fehlt oder der Weiterleiter nicht startet.
-        let mut reason: Option<String> = None;
-        if !redirect.stopped_only && !app_up && now_ms().saturating_sub(reference) >= gone.as_millis() as u64 {
-            let minutes = (gone.as_secs() + 30) / 60;
-            let why = if minutes >= 1 { format!("{minutes} Minuten") } else { format!("{} Sekunden", gone.as_secs()) };
-            reason = Some(format!("{name} läuft wieder im Cluster: Deine lokale App hat {why} lang nicht geantwortet."));
-        } else if starting && round % 2 == 0 {
-            if let Ok(workload) = w.get(&app.oc).await {
-                let pods = kube::pods_of(&app.oc, &w.context, &w.namespace, &workload).await.unwrap_or_default();
-                if let Some(problem) = takeover::relay_problem(&pods) {
-                    reason = Some(format!("{name} läuft wieder im Cluster. {problem}"));
-                }
-            }
-        }
-        if let Some(text) = reason {
+        if let Some(text) = restore_reason(&app, &w, &r, app_up, round).await {
             if now_ms() < retry_at {
                 continue;
             }
             match finish(&app, &id, true, text).await {
                 Ok(()) => return,
                 Err(e) => {
-                    retry_at = now_ms() + 30_000;
+                    retry_at = now_ms() + RESTORE_RETRY.as_millis() as u64;
                     if !std::mem::replace(&mut warned, true) {
-                        app.alert(format!("{name} ließ sich nicht zurück in den Cluster holen ({e}). ocdeck versucht es weiter."));
+                        app.alert(format!("{} ließ sich nicht zurück in den Cluster holen ({e}). ocdeck versucht es weiter.", w.name));
                     }
                     continue;
                 }
             }
         }
-        // Noch die eigene Umleitung? Jemand kann zurückgeholt und selbst umgeleitet haben.
         if round % CLUSTER_EVERY == 0 {
-            let ours = |m: &takeover::Mark| m.user == redirect.user && m.since == redirect.since_ms;
-            let message = match w.get(&app.oc).await {
-                Ok(workload) => match takeover::mark(&workload) {
-                    Some(m) if ours(&m) => None,
-                    Some(m) => Some(format!("{name} wurde zurückgeholt und läuft jetzt lokal bei {}.", m.user)),
-                    None => Some(format!("{name} wurde zurück in den Cluster geholt.")),
-                },
-                Err(e) if e.kind == ErrorKind::NotFound => Some(format!("{name} gibt es im Cluster nicht mehr.")),
-                Err(_) => None,
-            };
-            if let Some(text) = message {
+            if let Some(text) = no_longer_ours(&app, &w, &r).await {
                 let _ = finish(&app, &id, false, text).await;
                 return;
             }
         }
+    }
+}
+
+/// Trägt einen Blick in die Umleitung von `id` ein (siehe `Redirect::observe`) und meldet der
+/// Oberfläche, was sich sichtbar geändert hat. `None`: Die Umleitung ist vorbei.
+fn look(app: &App, id: &str, app_up: bool) -> Option<(WorkloadRef, Redirect)> {
+    let mut open = app.local.open.lock().unwrap();
+    let entry = open.get_mut(id)?;
+    let pool = entry.pool.as_ref().map(|(p, _)| p.as_ref());
+    let r = entry.run.redirect.as_mut()?;
+    let changed = r.observe(pool, app_up);
+    let seen = (entry.run.workload.clone(), r.clone());
+    drop(open);
+    if changed {
+        let _ = app.events.send(Event::Local);
+    }
+    Some(seen)
+}
+
+/// Läuft noch ein Pod mit Weiterleiter? Lässt sich das nicht nachsehen, gilt ja: Dann bleibt der
+/// Tunnel offen, längstens `RETURN_WAIT`.
+async fn relays_left(app: &App, w: &WorkloadRef) -> bool {
+    match w.get(&app.oc).await {
+        Ok(workload) => kube::pods_of(&app.oc, &w.context, &w.namespace, &workload).await.map_or(true, |pods| takeover::has_relay_pods(&pods)),
+        Err(e) => e.kind != ErrorKind::NotFound,
+    }
+}
+
+/// Warum ocdeck den Dienst von selbst zurückholt: Die App fehlt zu lange, oder der Weiterleiter
+/// startet nicht.
+async fn restore_reason(app: &App, w: &WorkloadRef, r: &Redirect, app_up: bool, round: u32) -> Option<String> {
+    let name = &w.name;
+    if !r.stopped_only && !app_up && r.app_gone() {
+        let secs = r.gone_after_secs;
+        let minutes = (secs + 30) / 60;
+        let how_long = if minutes >= 1 { format!("{minutes} Minuten") } else { format!("{secs} Sekunden") };
+        return Some(format!("{name} läuft wieder im Cluster: Deine lokale App hat {how_long} lang nicht geantwortet."));
+    }
+    if r.phase == Phase::Starting && round % RELAY_EVERY == 0 {
+        let workload = w.get(&app.oc).await.ok()?;
+        let pods = kube::pods_of(&app.oc, &w.context, &w.namespace, &workload).await.unwrap_or_default();
+        return takeover::relay_problem(&pods).map(|problem| format!("{name} läuft wieder im Cluster. {problem}"));
+    }
+    None
+}
+
+/// Was ocdeck meldet, wenn die Umleitung im Cluster nicht mehr die eigene ist: Jemand kann
+/// zurückgeholt und selbst umgeleitet haben.
+async fn no_longer_ours(app: &App, w: &WorkloadRef, r: &Redirect) -> Option<String> {
+    let name = &w.name;
+    match w.get(&app.oc).await {
+        Ok(workload) => match takeover::mark(&workload) {
+            Some(m) if m.user == r.user && m.since == r.since_ms => None,
+            Some(m) => Some(format!("{name} wurde zurückgeholt und läuft jetzt lokal bei {}.", m.user)),
+            None => Some(format!("{name} wurde zurück in den Cluster geholt.")),
+        },
+        Err(e) if e.kind == ErrorKind::NotFound => Some(format!("{name} gibt es im Cluster nicht mehr.")),
+        Err(_) => None,
     }
 }
 
@@ -463,23 +504,10 @@ async fn finish(app: &Arc<App>, id: &str, restore: bool, notice: String) -> Resu
     Ok(())
 }
 
-/// Löst die Umleitung in diesem ocdeck: Tunnel zu, Beobachtung aus. `from_watch`: Aufruf aus der
-/// Beobachtung selbst, die sich dabei nicht abbrechen darf.
+/// Löst die Umleitung in diesem ocdeck (siehe `Entry::end_redirect`) und schließt den Forward zum
+/// Weiterleiter.
 async fn detach(app: &Arc<App>, id: &str, from_watch: bool) {
-    let redirect = {
-        let mut open = app.local.open.lock().unwrap();
-        open.get_mut(id).and_then(|entry| {
-            let r = entry.run.redirect.take();
-            if let Some((_, task)) = entry.pool.take() {
-                task.abort();
-            }
-            match entry.watch.take() {
-                Some(task) if !from_watch => task.abort(),
-                _ => {}
-            }
-            r
-        })
-    };
+    let redirect = app.local.open.lock().unwrap().get_mut(id).and_then(|entry| entry.end_redirect(from_watch));
     if let Some(r) = redirect {
         app.forwards.stop_forward(FORWARD_PROFILE, &r.forward_id).await;
         app.forwards.forget_forward(FORWARD_PROFILE, &r.forward_id);
@@ -547,7 +575,7 @@ async fn stop_unused_links(app: &Arc<App>) {
 /// Beim Beenden von ocdeck: alle Umleitungen zurückholen, sonst wären die Dienste unerreichbar.
 /// Ein Vorbereiten, das gerade läuft, darf noch fertig werden; ein neues gibt es nicht mehr.
 pub async fn shutdown(app: &Arc<App>) {
-    app.local.closing.store(true, std::sync::atomic::Ordering::SeqCst);
+    app.local.closing.store(true, Ordering::SeqCst);
     let _busy = tokio::time::timeout(Duration::from_secs(30), app.local.busy.lock()).await;
     let ids: Vec<String> = app.local.list().into_iter().filter(|r| r.redirect.is_some()).map(|r| r.id).collect();
     let backs = ids.iter().map(|id| tokio::time::timeout(Duration::from_secs(15), back(app, id)));

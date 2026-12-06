@@ -24,6 +24,10 @@ use crate::{
 
 /// Erster lokaler Port für Forwards zu Diensten.
 const FIRST_LINK_PORT: u16 = 15000;
+/// So oft rechnet `compute` den Plan höchstens: Was er noch braucht, holt ocdeck nach und rechnet neu.
+/// Erst mit den Services aus anderen Namespaces erkennt der Plan Kafka dort, erst mit dessen Pods
+/// stehen die Wege zu den einzelnen Brokern.
+const PLAN_ROUNDS: u32 = 3;
 /// So stehen Werte aus Secrets in der Vorschau.
 const HIDDEN: &str = "••••••";
 
@@ -78,27 +82,7 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
     }
 
     let paths = RunPaths::new(&app.config_dir, id);
-    let mut known = app.settings.get().local_ports;
-    let mut taken: Vec<u16> = known.values().copied().collect();
-    taken.extend(ports.values().copied());
-    taken.extend(app.store.list().iter().flat_map(|p| p.forwards.iter().map(|f| f.local_port)));
-    let mut added: BTreeMap<String, u16> = BTreeMap::new();
-    let mut alloc = |ns: &str, svc: &str, port: u16| -> u16 {
-        let key = format!("{context}|{ns}|{svc}:{port}");
-        if let Some(p) = known.get(&key) {
-            return *p;
-        }
-        let p = (FIRST_LINK_PORT..u16::MAX)
-            .find(|p| !taken.contains(p) && TcpListener::bind(("127.0.0.1", *p)).is_ok())
-            .unwrap_or(FIRST_LINK_PORT);
-        taken.push(p);
-        known.insert(key.clone(), p);
-        added.insert(key, p);
-        p
-    };
-    // Bis zu drei Durchgänge: Was der Plan noch braucht, holt ocdeck nach und rechnet neu. Erst mit
-    // den Services aus anderen Namespaces erkennt der Plan Kafka dort, erst mit dessen Pods stehen
-    // die Wege zu den einzelnen Brokern.
+    let mut book = PortBook::new(app, context, ports);
     let mut pods: HashMap<(String, String), Vec<Value>> = HashMap::new();
     let mut tried: HashSet<(String, String)> = HashSet::new();
     let mut plan;
@@ -113,11 +97,11 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
             services: &services,
             pods: &pods,
         };
-        plan = local::plan(&inputs, &paths, ports, &mut alloc);
+        plan = local::plan(&inputs, &paths, ports, &mut |ns: &str, service: &str, port: u16| book.port(ns, service, port));
         round += 1;
         let missing: Vec<(String, String)> = plan.missing.services.iter().filter(|k| !tried.contains(*k)).cloned().collect();
         let want_pods: Vec<(String, String)> = plan.missing.pods.iter().filter(|k| !pods.contains_key(*k)).cloned().collect();
-        if round >= 3 || (missing.is_empty() && want_pods.is_empty()) {
+        if round >= PLAN_ROUNDS || (missing.is_empty() && want_pods.is_empty()) {
             break;
         }
         for (svc_ns, name) in missing {
@@ -135,10 +119,51 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
             pods.insert(key, found);
         }
     }
-    if !added.is_empty() {
-        let _ = app.settings.update(|s| s.local_ports.extend(added));
-    }
+    book.save(app);
     Ok(Computed { plan, workload, container, paths })
+}
+
+/// Die lokalen Ports der Forwards. Ein Dienst behält seinen Port über die Starts hinweg (gemerkt in
+/// den Einstellungen), damit die Adressen in der Env-Datei gleich bleiben.
+struct PortBook<'a> {
+    context: &'a str,
+    /// Nach Kontext, Namespace, Service oder `pod/<Name>` und Port.
+    known: BTreeMap<String, u16>,
+    /// Gemerkte Ports, die der App und die laufender Forwards.
+    taken: Vec<u16>,
+    /// Was noch in die Einstellungen kommt.
+    added: BTreeMap<String, u16>,
+}
+
+impl<'a> PortBook<'a> {
+    fn new(app: &App, context: &'a str, app_ports: &BTreeMap<u16, u16>) -> Self {
+        let known = app.settings.get().local_ports;
+        let mut taken: Vec<u16> = known.values().copied().collect();
+        taken.extend(app_ports.values().copied());
+        taken.extend(app.store.list().iter().flat_map(|p| p.forwards.iter().map(|f| f.local_port)));
+        PortBook { context, known, taken, added: BTreeMap::new() }
+    }
+
+    /// Der lokale Port für `port` von `service` (oder `pod/<Name>`) in `namespace`.
+    fn port(&mut self, namespace: &str, service: &str, port: u16) -> u16 {
+        let key = format!("{}|{namespace}|{service}:{port}", self.context);
+        if let Some(p) = self.known.get(&key) {
+            return *p;
+        }
+        let p = (FIRST_LINK_PORT..u16::MAX)
+            .find(|p| !self.taken.contains(p) && TcpListener::bind(("127.0.0.1", *p)).is_ok())
+            .unwrap_or(FIRST_LINK_PORT);
+        self.taken.push(p);
+        self.known.insert(key.clone(), p);
+        self.added.insert(key, p);
+        p
+    }
+
+    fn save(self, app: &App) {
+        if !self.added.is_empty() {
+            let _ = app.settings.update(|s| s.local_ports.extend(self.added));
+        }
+    }
 }
 
 /// Schreibt Env-Datei und Dateien aus dem Pod.
