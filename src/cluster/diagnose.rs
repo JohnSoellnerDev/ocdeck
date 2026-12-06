@@ -273,8 +273,7 @@ fn crash(c: &Container, status: &Value, events: &[EventInfo]) -> Diagnosis {
         None => format!("{subject} stürzt ab."),
     };
     let d = Diagnosis::new(cause).logs(c.name, previous);
-    // Ohne Probe kommt SIGKILL meist vom OOM-Killer am Limit, auch wenn der Cluster das Ende nicht immer
-    // als OOMKilled meldet.
+    // Hat keine Probe den Container beendet, kommt SIGKILL meist vom OOM-Killer am Limit.
     match (code, limit(c, "memory")) {
         (Some(137), Some(l)) => d.hint(format!("Vermutlich zu wenig Speicher: Am Limit von {l} beendet der Cluster den Container, meldet das aber nicht immer als OOMKilled.")),
         _ => d,

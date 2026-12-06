@@ -14,15 +14,13 @@ const HOST_SUFFIXES: &[&str] = &["_HOST", "_HOSTNAME", "_SERVER", "_ADDR", "_ADD
 /// solchen Port bekommt deshalb einen Forward wie jede andere statt einer Route.
 const FIRST_UNPRIVILEGED_PORT: u16 = 1024;
 
-/// Eine Adresse von Kafka in der Konfiguration: Service, Port, der Name, wie er dasteht, und die
-/// Variable, in der sie steht.
+/// Eine Adresse von Kafka in der Konfiguration: Service, Port und der Name, wie er dasteht.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct KafkaUse {
     namespace: String,
     service: String,
     port: u16,
     host: String,
-    var: Option<String>,
 }
 
 /// Ein Service, auf den ein Hostname zeigt.
@@ -41,8 +39,9 @@ pub(super) struct Forwards<'a> {
     local_port: &'a mut dyn FnMut(&str, &str, u16) -> u16,
     /// Je Forward die Variablen, deren Adressen über ihn gehen.
     pub(super) links: BTreeMap<Link, BTreeSet<String>>,
-    /// Adressen von Kafka; sie bleiben stehen und bekommen Routen (siehe `route_kafka`).
-    kafka: BTreeSet<KafkaUse>,
+    /// Adressen von Kafka mit den Variablen, in denen sie stehen; sie bleiben stehen und bekommen
+    /// Routen (siehe `route_kafka`).
+    kafka: BTreeMap<KafkaUse, BTreeSet<String>>,
     /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel; `route_kafka` legt sie an.
     pub(super) hosts: Vec<HostRoute>,
     pub(super) missing: Missing,
@@ -55,7 +54,7 @@ impl<'a> Forwards<'a> {
             services: inputs.services,
             local_port,
             links: BTreeMap::new(),
-            kafka: BTreeSet::new(),
+            kafka: BTreeMap::new(),
             hosts: Vec::new(),
             missing: Missing::default(),
         }
@@ -81,14 +80,14 @@ impl<'a> Forwards<'a> {
 
     /// Der Forward zu `service` oder, mit `pod`, zu einem einzelnen Pod dahinter, für die Variablen
     /// `vars`. Er kommt in den Plan.
-    fn forward(&mut self, namespace: &str, service: &str, port: u16, pod: Option<&str>, vars: &[&str]) -> Link {
+    fn forward<'v>(&mut self, namespace: &str, service: &str, port: u16, pod: Option<&str>, vars: impl IntoIterator<Item = &'v str>) -> Link {
         let key = match pod {
             Some(pod) => format!("pod/{pod}"),
             None => service.to_string(),
         };
         let local_port = (self.local_port)(namespace, &key, port);
         let link = Link { namespace: namespace.to_string(), service: service.to_string(), port, local_port, pod: pod.map(str::to_string) };
-        self.links.entry(link.clone()).or_default().extend(vars.iter().map(|v| v.to_string()));
+        self.links.entry(link.clone()).or_default().extend(vars.into_iter().map(str::to_string));
         link
     }
 
@@ -148,10 +147,10 @@ impl<'a> Forwards<'a> {
         let wanted = port.or(default).filter(|p| ports.contains(p))?;
         if port.is_some_and(|p| p >= FIRST_UNPRIVILEGED_PORT) && is_kafka(var.unwrap_or_default(), before, &service.name) {
             let host = host.to_ascii_lowercase();
-            self.kafka.insert(KafkaUse { namespace: service.namespace, service: service.name, port: wanted, host, var: var.map(str::to_string) });
+            self.kafka.entry(KafkaUse { namespace: service.namespace, service: service.name, port: wanted, host }).or_default().extend(var.map(str::to_string));
             return None;
         }
-        Some(self.forward(&service.namespace, &service.name, wanted, None, var.as_slice()).local_port)
+        Some(self.forward(&service.namespace, &service.name, wanted, None, var).local_port)
     }
 
     /// Die Namen von Kafka mit ihrem Ziel: der Service, wie er in der Konfiguration steht, und die
@@ -161,8 +160,8 @@ impl<'a> Forwards<'a> {
     fn route_kafka(&mut self, pods: &HashMap<(String, String), Vec<Value>>) {
         let services = self.services;
         let mut routes: BTreeSet<HostRoute> = BTreeSet::new();
-        for u in std::mem::take(&mut self.kafka) {
-            let link = self.forward(&u.namespace, &u.service, u.port, None, u.var.as_deref().as_slice());
+        for (u, vars) in std::mem::take(&mut self.kafka) {
+            let link = self.forward(&u.namespace, &u.service, u.port, None, vars.iter().map(String::as_str));
             routes.insert(HostRoute { host: u.host.clone(), port: u.port, link });
             let key = (u.namespace.clone(), u.service.clone());
             let Some(pods) = pods.get(&key) else {
@@ -175,7 +174,7 @@ impl<'a> Forwards<'a> {
                     continue;
                 };
                 let port = broker_port(service, u.port, pod);
-                let link = self.forward(&u.namespace, &sub, port, Some(&name), &[]);
+                let link = self.forward(&u.namespace, &sub, port, Some(&name), []);
                 let ns = &u.namespace;
                 for host in [format!("{hostname}.{sub}"), format!("{hostname}.{sub}.{ns}"), format!("{hostname}.{sub}.{ns}.svc"), format!("{hostname}.{sub}.{ns}.svc.cluster.local")] {
                     routes.insert(HostRoute { host: host.to_ascii_lowercase(), port, link: link.clone() });
@@ -223,8 +222,7 @@ impl Draft<'_> {
                     continue;
                 };
                 let sets_port = !done.contains_key(&port_var);
-                let both = [name.as_str(), port_var.as_str()];
-                let users = if sets_port { &both[..] } else { &both[..1] };
+                let users = [name.as_str()].into_iter().chain(sets_port.then_some(port_var.as_str()));
                 let local = self.forwards.forward(&service.namespace, &service.name, port, None, users).local_port;
                 done.insert(name.clone(), "localhost".into());
                 if sets_port {
