@@ -6,7 +6,7 @@
 
 use std::{
     collections::VecDeque,
-    process::{ExitStatus, Stdio},
+    process::{ExitStatus, Output, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -16,14 +16,22 @@ use std::{
 
 use serde::Serialize;
 use tokio::{
-    process::{Child, Command},
+    io::AsyncReadExt,
+    process::{Child, ChildStderr, Command},
     sync::broadcast,
+    task::JoinHandle,
 };
 
-use crate::events::Event;
+use crate::{events::Event, Error, ErrorKind};
 
 const LOG_CAPACITY: usize = 200;
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(25);
+/// So viel Fehlerausgabe behält `Stderr`: genug für jede Meldung von `oc`. Den Rest liest es und
+/// verwirft ihn, damit ein gesprächiger Befehl den Speicher nicht füllt.
+const STDERR_CAP: usize = 16 * 1024;
+/// So lange wartet `Stderr::text` nach dem Ende von `oc` auf den Rest der Fehlerausgabe. Hält ein
+/// Kindprozess die Pipe offen, zählt, was bis dahin kam.
+const STDERR_REST: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CommandRecord {
@@ -31,7 +39,8 @@ pub struct CommandRecord {
     /// Startzeit in Millisekunden seit 1970.
     pub started_ms: u64,
     pub command: String,
-    /// `None`, solange der Befehl läuft (Port-Forwards) oder wenn er nicht starten konnte.
+    /// `None`, solange der Befehl läuft (Port-Forwards), und wenn er keinen hinterließ: Er konnte nicht
+    /// starten, überschritt die Zeit, wurde abgebrochen oder von einem Signal beendet.
     pub exit_code: Option<i32>,
     pub duration_ms: Option<u64>,
     pub error: Option<String>,
@@ -39,48 +48,15 @@ pub struct CommandRecord {
     pub runs: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OcErrorKind {
-    /// `oc` wurde nicht gefunden oder ließ sich nicht starten.
-    NotInstalled,
-    /// Anmeldung fehlt oder ist abgelaufen.
-    Unauthorized,
-    /// Angemeldet, aber ohne Recht für diese Abfrage.
-    Forbidden,
-    /// Cluster nicht erreichbar (VPN, DNS, Zeitüberschreitung).
-    Unreachable,
-    /// Der Cluster kennt diesen Ressourcentyp nicht (z. B. Projekte außerhalb von OpenShift).
-    UnknownResource,
-    NotFound,
-    /// Es gibt gerade keinen bereiten Pod hinter dem Ziel.
-    NoPod,
-    /// Im Container gibt es schon etwas unter dem Namen, oder es wurde inzwischen geändert.
-    Conflict,
-    Other,
-}
-
-#[derive(Clone, Debug)]
-pub struct OcError {
-    pub kind: OcErrorKind,
-    pub message: String,
-}
-
-impl OcError {
-    pub fn other(message: impl Into<String>) -> Self {
-        Self { kind: OcErrorKind::Other, message: message.into() }
-    }
-}
-
 /// Ordnet die Fehlerausgabe von `oc` einer Ursache zu, damit die Oberfläche passend reagieren kann.
-pub fn classify(stderr: &str) -> OcErrorKind {
+pub fn classify(stderr: &str) -> ErrorKind {
     let s = stderr.to_lowercase();
     if s.contains("unauthorized") || s.contains("you must be logged in") || s.contains("token has expired") {
-        OcErrorKind::Unauthorized
+        ErrorKind::Unauthorized
     } else if s.contains("forbidden") {
-        OcErrorKind::Forbidden
+        ErrorKind::Forbidden
     } else if s.contains("doesn't have a resource type") || s.contains("no matches for kind") {
-        OcErrorKind::UnknownResource
+        ErrorKind::UnknownResource
     } else if s.contains("unable to connect to the server")
         || s.contains("dial tcp")
         || s.contains("no such host")
@@ -89,11 +65,11 @@ pub fn classify(stderr: &str) -> OcErrorKind {
         || s.contains("context deadline exceeded")
         || s.contains("was refused")
     {
-        OcErrorKind::Unreachable
+        ErrorKind::Unreachable
     } else if s.contains("notfound") || s.contains("not found") {
-        OcErrorKind::NotFound
+        ErrorKind::NotFound
     } else {
-        OcErrorKind::Other
+        ErrorKind::Other
     }
 }
 
@@ -192,6 +168,12 @@ impl LogEntry {
             self.log.finish(self.id, exit_code, self.started.elapsed(), error);
         }
     }
+
+    /// Trägt das Ende mit `error` ein und gibt den Fehler weiter.
+    pub fn fail(&mut self, exit_code: Option<i32>, error: Error) -> Error {
+        self.finish(exit_code, Some(error.message.clone()));
+        error
+    }
 }
 
 impl Drop for LogEntry {
@@ -215,8 +197,8 @@ impl Oc {
         &self.bin
     }
 
-    /// Vollständige Argumentliste inklusive Kontext.
-    pub fn full_args(context: Option<&str>, args: &[&str]) -> Vec<String> {
+    /// Die Argumente eines Aufrufs im Kontext `context`, so wie `run` und `start` sie nehmen.
+    pub fn args(context: Option<&str>, args: &[&str]) -> Vec<String> {
         let mut out = Vec::with_capacity(args.len() + 1);
         if let Some(c) = context.filter(|c| !c.is_empty()) {
             out.push(format!("--context={c}"));
@@ -225,18 +207,25 @@ impl Oc {
         out
     }
 
-    pub fn display(&self, full_args: &[String]) -> String {
+    /// Wie `args`, für einen Befehl in `namespace`. Der steht zwischen `head`, dem, was getan wird,
+    /// und `tail`: `get pods --namespace=shop -o json`; bei `exec` muss er vor `--` stehen.
+    pub fn in_namespace(context: &str, namespace: &str, head: &[&str], tail: &[&str]) -> Vec<String> {
+        let namespace = format!("--namespace={namespace}");
+        Self::args(Some(context), &[head, &[namespace.as_str()], tail].concat())
+    }
+
+    pub fn display(&self, args: &[String]) -> String {
         let mut s = String::from("oc");
-        for a in full_args {
+        for a in args {
             s.push(' ');
             s.push_str(&shell_quote(a));
         }
         s
     }
 
-    fn command(&self, full_args: &[String]) -> Command {
+    fn command(&self, args: &[String]) -> Command {
         let mut cmd = Command::new(&self.bin);
-        cmd.args(full_args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // Mit Konsole teilen die `oc`-Prozesse sie und enden mit ihr, wenn das Fenster geschlossen wird.
         // Ohne (Fenster-Hülle, Start im Hintergrund) bekäme sonst jeder ein eigenes Fenster.
         #[cfg(windows)]
@@ -249,8 +238,8 @@ impl Oc {
     /// Trägt einen Befehl als laufend ins Protokoll ein.
     /// Ein Befehl, der so schon einmal gelaufen und fertig ist, bekommt keinen zweiten Eintrag:
     /// Sein Eintrag wandert nach vorn und zählt mit.
-    pub fn log_start(&self, full_args: &[String]) -> LogEntry {
-        let command = self.display(full_args);
+    pub fn log_start(&self, args: &[String]) -> LogEntry {
+        let command = self.display(args);
         let mut log = self.log.records.lock().unwrap();
         let rec = match log.iter().rposition(|r| r.command == command && r.duration_ms.is_some()) {
             Some(pos) => {
@@ -284,16 +273,15 @@ impl Oc {
 
     /// Startet `oc` und trägt den Befehl ins Protokoll ein. `prepare` passt den Aufruf vorher an,
     /// etwa um die Eingabe zu öffnen.
-    pub fn start(&self, full_args: &[String], prepare: impl FnOnce(&mut Command)) -> Result<(Child, LogEntry), OcError> {
-        let mut entry = self.log_start(full_args);
-        let mut cmd = self.command(full_args);
+    pub fn start(&self, args: &[String], prepare: impl FnOnce(&mut Command)) -> Result<(Child, LogEntry), Error> {
+        let mut entry = self.log_start(args);
+        let mut cmd = self.command(args);
         prepare(&mut cmd);
         match cmd.spawn() {
             Ok(child) => Ok((child, entry)),
             Err(e) => {
                 let message = format!("`{}` ließ sich nicht starten: {e}", self.bin);
-                entry.finish(None, Some(message.clone()));
-                Err(OcError { kind: OcErrorKind::NotInstalled, message })
+                Err(entry.fail(None, Error::new(ErrorKind::NotInstalled, message)))
             }
         }
     }
@@ -304,13 +292,13 @@ impl Oc {
     }
 
     /// Führt einen kurzen Befehl aus und liefert seine Standardausgabe.
-    pub async fn run(&self, context: Option<&str>, args: &[&str]) -> Result<String, OcError> {
-        self.run_within(RUN_TIMEOUT, context, args).await
+    pub async fn run(&self, args: &[String]) -> Result<String, Error> {
+        self.run_within(RUN_TIMEOUT, args).await
     }
 
     /// Wie `run`, aber mit eigener Wartezeit (z. B. für die Anmeldung im Browser).
-    pub async fn run_within(&self, limit: Duration, context: Option<&str>, args: &[&str]) -> Result<String, OcError> {
-        let stdout = self.run_raw(limit, context, args, explain).await?;
+    pub async fn run_within(&self, limit: Duration, args: &[String]) -> Result<String, Error> {
+        let stdout = self.run_raw(limit, args, explain).await?;
         Ok(String::from_utf8_lossy(&stdout).into_owned())
     }
 
@@ -319,32 +307,75 @@ impl Oc {
     pub async fn run_raw(
         &self,
         limit: Duration,
-        context: Option<&str>,
-        args: &[&str],
-        explain: impl FnOnce(&str, ExitStatus) -> OcError,
-    ) -> Result<Vec<u8>, OcError> {
-        let (child, mut entry) = self.start(&Self::full_args(context, args), |_| {})?;
-        let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => {
-                let message = format!("Fehler beim Warten auf oc: {e}");
-                entry.finish(None, Some(message.clone()));
-                return Err(OcError::other(message));
+        args: &[String],
+        explain: impl FnOnce(&str, ExitStatus) -> Error,
+    ) -> Result<Vec<u8>, Error> {
+        let (child, mut entry) = self.start(args, |_| {})?;
+        let too_slow = format!("Keine Antwort nach {} Sekunden", limit.as_secs());
+        let output = wait_output(child, &mut entry, limit, too_slow, explain).await?;
+        entry.finish(output.status.code(), None);
+        Ok(output.stdout)
+    }
+}
+
+/// Wartet höchstens `limit` auf das Ende von `child` und sammelt seine Ausgaben. `too_slow` ist die
+/// Meldung, wenn die Zeit abläuft; scheitert der Befehl, deutet `explain` seine Fehlerausgabe. Jedes
+/// Scheitern steht im Protokoll, das Ende eines gelungenen Befehls trägt der Aufrufer ein.
+pub async fn wait_output(
+    child: Child,
+    entry: &mut LogEntry,
+    limit: Duration,
+    too_slow: String,
+    explain: impl FnOnce(&str, ExitStatus) -> Error,
+) -> Result<Output, Error> {
+    let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(e)) => return Err(entry.fail(None, waiting_failed(e))),
+        Err(_) => return Err(entry.fail(None, Error::new(ErrorKind::Unreachable, too_slow))),
+    };
+    if output.status.success() {
+        Ok(output)
+    } else {
+        Err(entry.fail(output.status.code(), explain(&String::from_utf8_lossy(&output.stderr), output.status)))
+    }
+}
+
+/// Der Fehler, wenn schon das Warten auf `oc` scheitert.
+pub fn waiting_failed(e: std::io::Error) -> Error {
+    Error::other(format!("Fehler beim Warten auf oc: {e}"))
+}
+
+/// Die Fehlerausgabe eines laufenden `oc`, davon höchstens `STDERR_CAP` Bytes. Gelesen wird sie bis
+/// zum Ende, sonst hinge der Prozess an einer vollen Pipe.
+pub struct Stderr {
+    kept: Arc<Mutex<Vec<u8>>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl Stderr {
+    pub fn drain(mut stderr: ChildStderr) -> Self {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let filled = kept.clone();
+        let reader = tokio::spawn(async move {
+            let mut buffer = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buffer).await {
+                if n == 0 {
+                    break;
+                }
+                let mut kept = filled.lock().unwrap();
+                let room = STDERR_CAP.saturating_sub(kept.len());
+                kept.extend_from_slice(&buffer[..n.min(room)]);
             }
-            Err(_) => {
-                let message = format!("Keine Antwort nach {} Sekunden", limit.as_secs());
-                entry.finish(None, Some(message.clone()));
-                return Err(OcError { kind: OcErrorKind::Unreachable, message });
-            }
-        };
-        if output.status.success() {
-            entry.finish(output.status.code(), None);
-            Ok(output.stdout)
-        } else {
-            let error = explain(&String::from_utf8_lossy(&output.stderr), output.status);
-            entry.finish(output.status.code(), Some(error.message.clone()));
-            Err(error)
+        });
+        Self { kept, reader: Some(reader) }
+    }
+
+    /// Die Fehlerausgabe, nachdem `oc` beendet ist.
+    pub async fn text(&mut self) -> String {
+        if let Some(reader) = self.reader.take() {
+            let _ = tokio::time::timeout(STDERR_REST, reader).await;
         }
+        String::from_utf8_lossy(&self.kept.lock().unwrap()).into_owned()
     }
 }
 
@@ -354,20 +385,33 @@ pub fn with_stdin(cmd: &mut Command) {
 }
 
 /// Die übliche Deutung einer Fehlerausgabe von `oc`.
-pub fn explain(stderr: &str, status: ExitStatus) -> OcError {
-    let message = match tidy_stderr(stderr) {
-        m if m.is_empty() => format!("oc endete mit {status}"),
-        m => m,
-    };
-    // Die Ursache steht manchmal nur in den Protokollzeilen, deshalb die ganze Ausgabe einordnen.
-    OcError { kind: classify(stderr), message }
+pub fn explain(stderr: &str, status: ExitStatus) -> Error {
+    explain_or(stderr, Error::other(format!("oc endete mit {status}")))
+}
+
+/// Wie `explain`; ist die Fehlerausgabe leer, gilt `silent`.
+pub fn explain_or(stderr: &str, silent: Error) -> Error {
+    match tidy_stderr(stderr) {
+        m if m.is_empty() => silent,
+        // Die Ursache steht manchmal nur in den Protokollzeilen, deshalb die ganze Ausgabe einordnen.
+        m => Error::new(classify(stderr), m),
+    }
+}
+
+/// Fand `oc exec` das Programm im Container nicht? ocdeck startet dort immer `sh`; dann hat der
+/// Container keine brauchbare Shell. runc meldet „executable file not found“, crun „executable file
+/// `sh` not found“; findet runc die Shell, kann sie aber nicht starten, „exec failed: … no such file
+/// or directory“. containerd hängt „: unknown“ an, CRI-O nicht. Braucht die ganze Fehlerausgabe, nicht
+/// die Meldung von `explain`: Bei CRI-O steht der Grund nicht in der letzten Zeile.
+pub fn missing_shell(stderr: &str) -> bool {
+    let s = stderr.to_lowercase();
+    (s.contains("executable file") && s.contains("not found")) || (s.contains("exec failed") && s.contains("no such file or directory"))
 }
 
 /// Windows: startet ein Konsolenprogramm ohne eigenes Fenster.
 #[cfg(windows)]
 pub(crate) fn hide_window(cmd: &mut Command) {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
 }
 
 /// Windows: Hat ocdeck ein Konsolenfenster?
@@ -383,18 +427,29 @@ mod tests {
 
     #[test]
     fn classifies_common_failures() {
-        assert_eq!(classify("error: You must be logged in to the server (Unauthorized)"), OcErrorKind::Unauthorized);
+        assert_eq!(classify("error: You must be logged in to the server (Unauthorized)"), ErrorKind::Unauthorized);
         assert_eq!(
             classify("Error from server (Forbidden): pods is forbidden: User \"x\" cannot list resource"),
-            OcErrorKind::Forbidden
+            ErrorKind::Forbidden
         );
-        assert_eq!(classify("error: the server doesn't have a resource type \"projects\""), OcErrorKind::UnknownResource);
+        assert_eq!(classify("error: the server doesn't have a resource type \"projects\""), ErrorKind::UnknownResource);
         assert_eq!(
             classify("Unable to connect to the server: dial tcp: lookup api.dev.example: no such host"),
-            OcErrorKind::Unreachable
+            ErrorKind::Unreachable
         );
-        assert_eq!(classify("Error from server (NotFound): services \"x\" not found"), OcErrorKind::NotFound);
-        assert_eq!(classify("something else"), OcErrorKind::Other);
+        assert_eq!(classify("Error from server (NotFound): services \"x\" not found"), ErrorKind::NotFound);
+        assert_eq!(classify("something else"), ErrorKind::Other);
+    }
+
+    #[test]
+    fn a_container_without_a_shell_is_recognized() {
+        let containerd = r#"error: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec "7a": OCI runtime exec failed: exec failed: unable to start container process: exec: "sh": executable file not found in $PATH: unknown"#;
+        let cri_o = "time=\"2026-11-20T09:14:02Z\" level=error msg=\"exec failed: unable to start container process: exec /bin/sh: no such file or directory\"\ncommand terminated with exit code 255";
+        let crun = "executable file `sh` not found in $PATH: No such file or directory\ncommand terminated with exit code 255";
+        assert!(missing_shell(containerd) && missing_shell(cri_o) && missing_shell(crun));
+        // Ein Skript, das selbst etwas nicht findet, hat sehr wohl eine Shell.
+        assert!(!missing_shell("mkdir: can't create directory '/opt/executor/neu': No such file or directory\ncommand terminated with exit code 1"));
+        assert!(!missing_shell("sh: 1: exec: tar: not found"));
     }
 
     #[test]
@@ -414,13 +469,13 @@ mod tests {
     fn a_repeated_command_reuses_its_log_entry() {
         let (tx, _) = broadcast::channel(16);
         let oc = Oc::new("oc".into(), tx);
-        let pods = Oc::full_args(None, &["get", "pods"]);
+        let pods = Oc::args(None, &["get", "pods"]);
         let mut first = oc.log_start(&pods);
         // Solange der Befehl läuft, ist ein zweiter Start ein eigener Eintrag.
         let second = oc.log_start(&pods);
         assert_ne!(second.id, first.id);
         first.finish(Some(0), None);
-        oc.log_start(&Oc::full_args(None, &["get", "services"])).finish(Some(0), None);
+        oc.log_start(&Oc::args(None, &["get", "services"])).finish(Some(0), None);
         let again = oc.log_start(&pods);
         assert_eq!(again.id, first.id);
         let history = oc.history();
@@ -432,11 +487,11 @@ mod tests {
     fn a_command_whose_task_was_dropped_counts_as_ended() {
         let (tx, _) = broadcast::channel(16);
         let oc = Oc::new("oc".into(), tx);
-        drop(oc.log_start(&Oc::full_args(None, &["get", "pod", "x", "--watch"])));
+        drop(oc.log_start(&Oc::args(None, &["get", "pod", "x", "--watch"])));
         let history = oc.history();
         assert!(history[0].duration_ms.is_some() && history[0].exit_code.is_none() && history[0].error.is_none());
         // Ein eingetragenes Ende bleibt stehen, wenn der Eintrag danach wegfällt.
-        let mut failed = oc.log_start(&Oc::full_args(None, &["get", "services"]));
+        let mut failed = oc.log_start(&Oc::args(None, &["get", "services"]));
         failed.finish(Some(1), Some("verboten".into()));
         drop(failed);
         let history = oc.history();
@@ -447,7 +502,7 @@ mod tests {
     fn commands_that_ran_side_by_side_end_up_in_one_entry() {
         let (tx, _) = broadcast::channel(16);
         let oc = Oc::new("oc".into(), tx);
-        let pods = Oc::full_args(None, &["get", "pods"]);
+        let pods = Oc::args(None, &["get", "pods"]);
         let (mut a, mut b) = (oc.log_start(&pods), oc.log_start(&pods));
         a.finish(Some(0), None);
         b.finish(Some(0), None);
@@ -465,9 +520,9 @@ mod tests {
     fn displays_commands_like_a_shell_line() {
         let (tx, _) = broadcast::channel(4);
         let oc = Oc::new("oc".into(), tx);
-        let args = Oc::full_args(Some("dev/api:6443/me"), &["get", "pods", "-n", "payments-dev", "-o", "json"]);
-        assert_eq!(oc.display(&args), "oc --context=dev/api:6443/me get pods -n payments-dev -o json");
-        let odd = Oc::full_args(None, &["patch", "x", "-p", r#"{"a":"b c"}"#]);
+        let args = Oc::in_namespace("dev/api:6443/me", "payments-dev", &["get", "pods"], &["-o", "json"]);
+        assert_eq!(oc.display(&args), "oc --context=dev/api:6443/me get pods --namespace=payments-dev -o json");
+        let odd = Oc::args(None, &["patch", "x", "-p", r#"{"a":"b c"}"#]);
         assert_eq!(oc.display(&odd), r#"oc patch x -p '{"a":"b c"}'"#);
     }
 }

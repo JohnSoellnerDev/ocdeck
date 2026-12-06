@@ -23,7 +23,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 
 use crate::local::HostRoute;
@@ -42,8 +42,8 @@ const SERVICE: (&str, &str) = ("META-INF/services/java.net.spi.InetAddressResolv
 
 /// So lange wartet ocdeck auf den Anfang des TLS-Handshakes, um das Ziel zu erkennen.
 const HELLO_WAIT: Duration = Duration::from_secs(3);
-/// Ein ClientHello passt in einen TLS-Record (höchstens 16 KB).
-const HELLO_MAX: usize = 5 + (1 << 14) + 2048;
+/// `sni` liest den ersten TLS-Record: 5 Bytes Kopf und höchstens 16 KB Inhalt (RFC 8446, 5.1).
+const HELLO_MAX: usize = 5 + (1 << 14);
 
 /// Das Jar des Agenten.
 pub fn agent_jar() -> Vec<u8> {
@@ -168,7 +168,7 @@ pub fn listeners(routes: &[HostRoute], distinct: bool) -> Vec<(SocketAddrV4, Tar
 
 /// Der Name aus dem TLS-ClientHello (SNI), sobald er vollständig da ist. `Err(())`: Das ist kein
 /// TLS-Handshake oder er enthält keinen Namen; `Ok(None)`: Es fehlen noch Bytes.
-pub fn sni(buf: &[u8]) -> Result<Option<String>, ()> {
+fn sni(buf: &[u8]) -> Result<Option<String>, ()> {
     // TLS-Record: Typ 22 (Handshake), Version, Länge.
     if buf.is_empty() {
         return Ok(None);
@@ -253,11 +253,14 @@ pub struct Target {
     pub forward_port: u16,
 }
 
-/// Welcher Forward eine Verbindung bekommt: der zum Namen aus dem Handshake, sonst der erste
-/// (Services stehen vor Pods).
-pub fn pick(targets: &[Target], host: Option<&str>) -> Option<u16> {
+/// Welcher Forward eine Verbindung bekommt: der zum Namen aus dem Handshake, sonst ein Service,
+/// sonst der erste.
+fn pick(targets: &[Target], host: Option<&str>) -> Option<u16> {
     let host = host.map(|h| h.trim_end_matches('.').to_ascii_lowercase());
-    host.and_then(|h| targets.iter().find(|t| t.host == h)).or_else(|| targets.first()).map(|t| t.forward_port)
+    host.and_then(|h| targets.iter().find(|t| t.host == h))
+        .or_else(|| targets.iter().find(|t| !t.pod))
+        .or_else(|| targets.first())
+        .map(|t| t.forward_port)
 }
 
 /// Die Adressen, an denen ocdeck für die lokalen Starts annimmt.
@@ -316,30 +319,44 @@ impl Drop for Routers {
     }
 }
 
+/// Nimmt an einer Adresse an. Wer die Aufgabe abbricht (`sync`), beendet auch ihre Verbindungen.
 async fn serve(listener: TcpListener, targets: Arc<RwLock<Vec<Target>>>) {
+    let mut connections = JoinSet::new();
     loop {
-        let Ok((socket, _)) = listener.accept().await else { return };
-        let targets = targets.clone();
-        tokio::spawn(async move {
-            let _ = relay(socket, &targets).await;
-        });
+        tokio::select! {
+            accepted = listener.accept() => {
+                // Nimmt die Adresse nichts mehr an, endet die Aufgabe, und `sync` kann sie neu öffnen;
+                // die offenen Verbindungen sollen das nicht mitreißen.
+                let Ok((socket, _)) = accepted else {
+                    connections.detach_all();
+                    return;
+                };
+                let targets = targets.clone();
+                connections.spawn(async move {
+                    let _ = pass_on(socket, &targets).await;
+                });
+            }
+            // Fertige Verbindungen abräumen, damit die Liste nicht wächst.
+            Some(_) = connections.join_next() => {}
+        }
     }
 }
 
 /// Eine Verbindung: den Anfang lesen (bei TLS bis zum Namen), dann zum passenden Forward durchreichen.
-async fn relay(mut socket: TcpStream, targets: &RwLock<Vec<Target>>) -> std::io::Result<()> {
+async fn pass_on(mut socket: TcpStream, targets: &RwLock<Vec<Target>>) -> std::io::Result<()> {
     let _ = socket.set_nodelay(true);
     let mut buf = Vec::with_capacity(2048);
     let mut host = None;
     let deadline = tokio::time::Instant::now() + HELLO_WAIT;
     // Kafka spricht zuerst; bleibt der Client still, geht es ohne Namen weiter.
-    while buf.len() < HELLO_MAX {
+    loop {
         match sni(&buf) {
             Ok(Some(h)) => {
                 host = Some(h);
                 break;
             }
             Err(()) => break,
+            Ok(None) if buf.len() >= HELLO_MAX => break,
             Ok(None) => {}
         }
         let mut chunk = [0u8; 4096];
@@ -369,6 +386,11 @@ mod tests {
 
     /// Ein ClientHello, wie ihn eine JVM schickt, gekürzt auf das Nötige.
     fn client_hello(host: Option<&str>) -> Vec<u8> {
+        hello_with(host, &[])
+    }
+
+    /// Wie `client_hello`, mit den Erweiterungen `more` hinter dem Namen.
+    fn hello_with(host: Option<&str>, more: &[u8]) -> Vec<u8> {
         let mut ext = Vec::new();
         // Eine andere Erweiterung vorweg (supported_versions).
         ext.extend_from_slice(&[0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]);
@@ -382,6 +404,7 @@ mod tests {
             ext.extend_from_slice(&(name.len() as u16).to_be_bytes());
             ext.extend_from_slice(name);
         }
+        ext.extend_from_slice(more);
         let mut body = vec![0x03, 0x03];
         body.extend_from_slice(&[7u8; 32]);
         body.push(0); // keine Session
@@ -411,15 +434,45 @@ mod tests {
         assert_eq!(sni(&[]), Ok(None));
     }
 
+    /// Ein ClientHello, der einen ganzen Record füllt (etwa mit großen Schlüsseln) und in Stücken ankommt.
+    #[tokio::test]
+    async fn the_name_is_found_in_a_hello_as_large_as_a_record() {
+        let name = "kafka-0.kafka-brokers.ns.svc";
+        // Eine Erweiterung „padding“ (21), die den Record bis zum Rand füllt.
+        let fill = HELLO_MAX - client_hello(Some(name)).len() - 4;
+        let mut padding = vec![0x00, 0x15];
+        padding.extend_from_slice(&(fill as u16).to_be_bytes());
+        padding.resize(4 + fill, 0);
+        let hello = hello_with(Some(name), &padding);
+        assert_eq!(hello.len(), HELLO_MAX);
+
+        let named = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let targets = RwLock::new(vec![
+            Target { pod: true, host: name.into(), forward_port: named.local_addr().unwrap().port() },
+            Target { pod: false, host: "kafka.ns.svc".into(), forward_port: other.local_addr().unwrap().port() },
+        ]);
+        let incoming = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let mut client = TcpStream::connect(incoming.local_addr().unwrap()).await.unwrap();
+        let (socket, _) = incoming.accept().await.unwrap();
+        let passing = tokio::spawn(async move { pass_on(socket, &targets).await });
+        for part in hello.chunks(1000) {
+            client.write_all(part).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let reached = tokio::time::timeout(Duration::from_secs(5), named.accept()).await;
+        assert!(reached.is_ok(), "die Verbindung ging nicht an den Forward ihres Namens");
+        passing.abort();
+    }
+
     #[test]
-    fn a_connection_goes_to_its_name_or_the_first_target() {
-        let targets = vec![
-            Target { pod: false, host: "kafka-bootstrap.orders-dev.svc".into(), forward_port: 15001 },
-            Target { pod: true, host: "kafka-0.kafka-brokers.orders-dev.svc".into(), forward_port: 15002 },
-        ];
+    fn a_connection_goes_to_its_name_or_a_service() {
+        let broker = Target { pod: true, host: "kafka-0.kafka-brokers.orders-dev.svc".into(), forward_port: 15002 };
+        let targets = vec![broker.clone(), Target { pod: false, host: "kafka-bootstrap.orders-dev.svc".into(), forward_port: 15001 }];
         assert_eq!(pick(&targets, Some("KAFKA-0.kafka-brokers.orders-dev.svc.")), Some(15002));
         assert_eq!(pick(&targets, Some("other")), Some(15001));
         assert_eq!(pick(&targets, None), Some(15001));
+        assert_eq!(pick(&[broker], None), Some(15002));
         assert_eq!(pick(&[], None), None);
     }
 
@@ -473,13 +526,11 @@ mod tests {
         if std::process::Command::new("jar").arg("--version").output().is_err() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("ocdeck-jar-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::disk::TempDir::new("jar");
         let path = dir.join("a.jar");
         std::fs::write(&path, agent_jar()).unwrap();
         let out = std::process::Command::new("jar").arg("tf").arg(&path).output().unwrap();
         let list = String::from_utf8_lossy(&out.stdout).to_string();
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(out.status.success(), "{list}");
         assert!(list.contains("OcdeckHosts.class") && list.contains("OcdeckResolver$1.class"), "{list}");
     }
@@ -509,6 +560,10 @@ mod tests {
         }
         let bootstrap = echo_server("bootstrap").await;
         let broker = echo_server("broker").await;
+        // Ein dritter, der seine Verbindung offen hält.
+        let hold = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let holding = hold.local_addr().unwrap().port();
+        let held = tokio::spawn(async move { hold.accept().await.unwrap().0 });
         // Wo es geht, an einer eigenen Adresse: So kommt der Test anderen nicht in die Quere. Einen
         // eben freigegebenen Port kann ein anderer Test trotzdem erwischen; dann ein neuer Versuch.
         let ip = if distinct_loopback() { Ipv4Addr::new(127, 0, 0, 3) } else { Ipv4Addr::LOCALHOST };
@@ -525,6 +580,7 @@ mod tests {
                 addr,
                 vec![
                     Target { pod: true, host: "kafka-0.kafka-brokers.ns.svc".into(), forward_port: broker },
+                    Target { pod: true, host: "kafka-1.kafka-brokers.ns.svc".into(), forward_port: holding },
                     Target { pod: false, host: "kafka-bootstrap.ns.svc".into(), forward_port: bootstrap },
                 ],
             )]));
@@ -549,6 +605,12 @@ mod tests {
         let other = Routers::default();
         let again = other.sync(HashMap::from([(addr, vec![Target { pod: false, host: "x".into(), forward_port: broker }])]));
         assert_eq!(again.len(), 1, "{again:?}");
+        // Wird die Adresse geschlossen, enden auch ihre offenen Verbindungen.
+        let mut open = TcpStream::connect(addr).await.unwrap();
+        open.write_all(&client_hello(Some("kafka-1.kafka-brokers.ns.svc"))).await.unwrap();
+        let _upstream = held.await.unwrap();
         routers.sync(HashMap::new());
+        let end = tokio::time::timeout(Duration::from_secs(5), open.read(&mut [0u8; 1])).await;
+        assert!(matches!(end, Ok(Ok(0) | Err(_))), "{end:?}");
     }
 }

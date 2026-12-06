@@ -13,7 +13,7 @@ use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 
-use crate::oc::Oc;
+use crate::{kube::PodContainer, oc::Oc};
 
 #[cfg(unix)]
 use unix_pty as pty;
@@ -32,19 +32,8 @@ enum Input {
     Resize { c: u16, r: u16 },
 }
 
-pub fn exec_args(context: &str, namespace: &str, pod: &str, container: Option<&str>) -> Vec<String> {
-    let ns = format!("--namespace={namespace}");
-    let target = format!("pod/{pod}");
-    let container = container.map(|c| format!("--container={c}"));
-    let mut args = vec!["exec", "--stdin", "--tty", &ns, &target];
-    if let Some(c) = &container {
-        args.push(c);
-    }
-    args.extend_from_slice(&["--", "sh", "-c", LOGIN]);
-    Oc::full_args(Some(context), &args)
-}
-
-pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, args: Vec<String>) {
+pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, target: PodContainer) {
+    let args = target.exec(&["--stdin", "--tty"], &["sh", "-c", LOGIN]);
     let mut entry = oc.log_start(&args);
     let (mut reader, mut writer, mut child) = match pty::open(oc.bin(), &args) {
         Ok(v) => v,
@@ -73,6 +62,7 @@ pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, args: Vec<String>) {
                             break;
                         }
                     }
+                    // Die Größe kommt vom Browser; mehr Zeilen oder Spalten hat kein echtes Fenster.
                     Ok(Input::Resize { c, r }) => writer.resize(r.clamp(2, 500), c.clamp(2, 1000)),
                     Err(_) => {}
                 },
@@ -87,7 +77,6 @@ pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, args: Vec<String>) {
     let _ = to_browser.send(Message::Close(None)).await;
 }
 
-/// Unix: `pty-process`, direkt mit tokio.
 #[cfg(unix)]
 mod unix_pty {
     use std::io;
@@ -168,7 +157,8 @@ mod threaded_pty {
 
     pub struct Writer {
         input: mpsc::UnboundedSender<Vec<u8>>,
-        /// Hält die Pseudo-Konsole offen; nur für die Größe gebraucht.
+        /// Die Pseudo-Konsole, für die Größe; `Option`, damit `Drop` sie in einem eigenen Thread
+        /// schließen kann.
         master: Option<Box<dyn MasterPty + Send>>,
     }
 
@@ -303,15 +293,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-
-    #[test]
-    fn the_exec_command_targets_one_container() {
-        let args = exec_args("dev", "payments-dev", "payment-api-1", Some("app"));
-        assert_eq!(&args[..7], ["--context=dev", "exec", "--stdin", "--tty", "--namespace=payments-dev", "pod/payment-api-1", "--container=app"]);
-        assert_eq!(&args[7..10], ["--", "sh", "-c"]);
-        let plain = exec_args("dev", "payments-dev", "payment-api-1", None);
-        assert_eq!(plain[6], "--");
-    }
 
     #[test]
     fn browser_messages_are_understood() {

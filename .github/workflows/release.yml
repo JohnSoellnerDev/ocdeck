@@ -1,6 +1,7 @@
 name: Release
 
-# Ein Tag wie v0.5.0 baut ocdeck für alle Ziele und legt dazu ein GitHub-Release an.
+# Ein Tag wie v0.5.0 baut ocdeck für alle Ziele und legt dazu ein GitHub-Release an, wenn die Prüfungen
+# aus ci.yml für genau diesen Stand bestehen.
 on:
   push:
     tags: ['v*']
@@ -10,8 +11,6 @@ permissions:
 
 jobs:
   version:
-    # Nur auf GitHub: Das selbst betriebene Gitea liest .github/workflows/ auch, hat aber nur einen Linux-Runner.
-    if: github.server_url == 'https://github.com'
     name: Version prüfen
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -31,34 +30,15 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  ui:
-    # Nur auf GitHub (siehe oben).
-    if: github.server_url == 'https://github.com'
-    name: Oberfläche bauen
-    needs: version
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26
-      - name: Bauen
-        working-directory: ui
-        run: npm ci && npm run build
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ui-dist
-          path: ui/dist
-          if-no-files-found: error
+  # Zu den Prüfungen aus ci.yml gehört, dass ui/dist zum Quellcode passt: Darum bettet das Release die
+  # eingecheckte Oberfläche ein, statt sie neu zu bauen.
+  ci:
+    name: Prüfungen
+    uses: ./.github/workflows/ci.yml
 
   build:
-    # Nur auf GitHub (siehe oben).
-    if: github.server_url == 'https://github.com'
     name: Bauen (${{ matrix.target }})
-    needs: [version, ui]
+    needs: [version, ci]
     strategy:
       matrix:
         include:
@@ -82,14 +62,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Eingebettet wird die eben aus dem Quellcode gebaute Oberfläche, nicht die eingecheckte.
-      - name: Eingecheckte Oberfläche entfernen
-        shell: bash
-        run: rm -rf ui/dist
-      - uses: actions/download-artifact@v8
-        with:
-          name: ui-dist
-          path: ui/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -121,8 +93,6 @@ jobs:
           if-no-files-found: error
 
   release:
-    # Nur auf GitHub (siehe oben).
-    if: github.server_url == 'https://github.com'
     name: Release anlegen
     needs: [version, build]
     runs-on: ubuntu-latest

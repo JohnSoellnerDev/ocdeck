@@ -2,8 +2,11 @@
   // Vergleich zweier Namespaces: welche Version läuft wo, und worin unterscheiden sich die ConfigMaps.
   import { untrack } from 'svelte';
   import { api } from './api';
+  import { errorText } from './feedback.svelte';
+  import { imageTag } from './format';
   import Icon from './Icon.svelte';
-  import { describe, imageTag, ui } from './state.svelte';
+  import { latest } from './latest';
+  import { ui } from './state.svelte';
   import type { ConfigMapInfo, WorkloadInfo } from './types';
 
   let { context, namespace }: { context: string; namespace: string } = $props();
@@ -33,16 +36,19 @@
 
   $effect(() => {
     const [c, base] = [otherContext, namespace];
-    let current = true;
-    api.namespaces(c).then(
+    return latest(
+      () => api.namespaces(c),
       (r) => {
-        if (!current) return;
-        choices = r.namespaces.map((n) => n.name).filter((n) => c !== context || n !== base);
-        if (!choices.includes(untrack(() => otherNamespace))) otherNamespace = sibling(base, choices);
+        choices = r.namespaces.filter((n) => c !== context || n !== base);
+        if (!choices.includes(otherNamespace)) otherNamespace = sibling(base, choices);
       },
-      (e) => current && ((choices = []), (problem = describe(e).title)),
+      {
+        fail: (e) => {
+          choices = [];
+          problem = errorText(e);
+        },
+      },
     );
-    return () => (current = false);
   });
 
   const load = async (c: string, n: string): Promise<Side> => {
@@ -52,17 +58,17 @@
 
   $effect(() => {
     const [c, n, oc, on] = [context, namespace, otherContext, otherNamespace];
-    untrack(() => {
-      left = right = null;
-      problem = null;
-    });
+    left = right = null;
+    problem = null;
     if (!on) return;
-    let current = true;
-    Promise.all([load(c, n), load(oc, on)]).then(
-      ([a, b]) => current && ((left = a), (right = b)),
-      (e) => current && (problem = describe(e).title),
+    return latest(
+      () => Promise.all([load(c, n), load(oc, on)]),
+      ([a, b]) => {
+        left = a;
+        right = b;
+      },
+      { fail: (e) => (problem = errorText(e)) },
     );
-    return () => (current = false);
   });
 
   const version = (side: Side, name: string) => {
@@ -98,11 +104,11 @@
 <div class="row pick">
   <span class="mut">Vergleichen mit</span>
   {#if ui.contexts.length > 1}
-    <select class="in" aria-label="Cluster zum Vergleich" bind:value={otherContext}>
+    <select class="in fit" aria-label="Cluster zum Vergleich" bind:value={otherContext}>
       {#each ui.contexts as c (c.name)}<option value={c.name}>{c.name}</option>{/each}
     </select>
   {/if}
-  <select class="in" aria-label="Namespace zum Vergleich" bind:value={otherNamespace}>
+  <select class="in fit" aria-label="Namespace zum Vergleich" bind:value={otherNamespace}>
     {#each choices as n (n)}<option value={n}>{n}</option>{/each}
   </select>
 </div>
@@ -149,3 +155,28 @@
     <p class="faint">Keine ConfigMaps</p>
   {/each}
 {/if}
+
+<style>
+  .name {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+  .kv.three {
+    grid-template-columns: minmax(120px, 220px) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .pick {
+    margin: 12px 0 4px;
+  }
+  .pick .in {
+    min-width: 180px;
+    max-width: 320px;
+  }
+  .cmp td:first-child {
+    width: 40%;
+  }
+  .dot.still {
+    animation: none;
+  }
+</style>

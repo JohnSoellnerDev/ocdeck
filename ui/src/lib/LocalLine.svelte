@@ -1,19 +1,12 @@
 <script lang="ts">
   // Die Zeile zu einem lokalen Start: Forwards zu den Diensten, und ob die Anfragen aus dem Cluster
   // gerade an die App auf dem Rechner gehen. Zeigt auch, wenn ein anderer den Dienst umgeleitet hat.
-  import { api, type WorkloadRef } from './api';
+  import { api, workloadRef } from './api';
+  import { Busy } from './feedback.svelte';
+  import type { Tone } from './format';
   import Info from './Info.svelte';
-  import {
-    attempt,
-    forwardState,
-    isProtected,
-    loadLocalRuns,
-    localRun,
-    localSetupId,
-    notify,
-    ui,
-  } from './state.svelte';
-  import type { WorkloadInfo } from './types';
+  import { isProtected, loadLocalRuns, localForward, localRun, localSetupId, ui } from './state.svelte';
+  import type { LocalRun, WorkloadInfo } from './types';
 
   let {
     w,
@@ -22,17 +15,18 @@
     reload = () => {},
   }: { w: WorkloadInfo; context: string; namespace: string; reload?: () => void } = $props();
 
-  let busy = $state(false);
-  const ref = $derived<WorkloadRef>({ context, namespace, kind: w.kind, name: w.name });
+  const busy = new Busy();
+  const ref = $derived(workloadRef(context, namespace, w));
   const locked = $derived(isProtected(context));
   const run = $derived(localRun(ref));
   const setupId = $derived(localSetupId(ref));
   const clock = (ms: number) => new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
   /** `label`: der Zustand in wenigen Worten, `detail`: Ports oder Zeit, `hint`: die Erklärung hinter ⓘ. */
-  type Line = { tone: 'ok' | 'warn' | 'err'; label: string; detail: string | null; hint: string | null };
+  type Line = { tone: Exclude<Tone, 'off'>; label: string; detail: string | null; hint: string | null };
 
-  const linksUp = $derived(run ? run.links.filter((l) => forwardState('local', l.forward_id)?.state === 'active').length : 0);
+  const isUp = (l: LocalRun['links'][number]) => localForward(l)?.state === 'active';
+  const linksUp = $derived(run ? run.links.filter(isUp).length : 0);
 
   const line = $derived.by((): Line => {
     const r = run?.redirect;
@@ -81,51 +75,68 @@
     return { tone: 'warn', label: '', detail: null, hint: null };
   });
 
-  async function act(action: 'back' | 'stop' | 'connect' | 'restore') {
-    busy = true;
-    const done = { back: `${w.name} läuft wieder im Cluster`, stop: 'Lokaler Start beendet', connect: 'Wieder verbunden', restore: `${w.name} läuft wieder im Cluster` }[action];
-    const ok = await attempt(async () => {
-      if (action === 'back' && run) await api.localBack(run.id);
-      else if (action === 'stop' && run) await api.localStop(run.id);
-      else if (action === 'connect' && setupId) await api.localPrepare(setupId);
-      else if (action === 'restore') await api.localRestore(ref);
+  async function act(call: () => Promise<unknown>, done: string) {
+    await busy.run(async () => {
+      await call();
       await loadLocalRuns();
-    });
-    if (ok) notify(done);
-    busy = false;
+    }, done);
     reload();
   }
 </script>
 
-<div class="gnote dbg lsstate" data-local={w.name}>
+<div class="gnote" data-local={w.name}>
   <div class="row">
     <span class="dot {line.tone}"></span>
-    <b class="lslabel">{line.label}</b>
-    {#if line.detail}<code class="lsdetail ell" title={line.detail}>{line.detail}</code>{/if}
+    <b class="headline">{line.label}</b>
+    {#if line.detail}<code class="more ell" title={line.detail}>{line.detail}</code>{/if}
     {#if line.hint}<Info label="Was das heißt">{line.hint}</Info>{/if}
     {#if run && !run.redirect && run.links.length > 0}
       <Info label="Forwards zu den Diensten">
-        <ul class="lslist plain">
+        <ul class="forwards">
           {#each run.links as l (l.forward_id)}
-            {@const up = forwardState('local', l.forward_id)?.state === 'active'}
+            {@const up = isUp(l)}
             <li><span class="dot {up ? 'ok' : 'warn'}"></span><code>{l.service}:{l.port} → localhost:{l.local_port}</code></li>
           {/each}
         </ul>
       </Info>
     {/if}
-    <span class="grow"></span>
+    <span class="sp"></span>
     {#if run?.redirect}
       {#if !locked && !run.redirect.returning_ms}
-        <button class="btn sm" disabled={busy} onclick={() => act('back')}>Zurück in den Cluster</button>
+        <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.localBack(run.id), `${w.name} läuft wieder im Cluster`)}>Zurück in den Cluster</button>
       {/if}
     {:else if w.local && !locked}
       {#if w.local.user === ui.user && setupId}
-        <button class="btn sm" disabled={busy} onclick={() => act('connect')}>Verbinden</button>
+        <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.localPrepare(setupId), 'Wieder verbunden')}>Verbinden</button>
       {/if}
-      <button class="btn sm" disabled={busy} onclick={() => act('restore')}>Zurückholen</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.localRestore(ref), `${w.name} läuft wieder im Cluster`)}>Zurückholen</button>
     {/if}
     {#if run}
-      <button class="btn sm" disabled={busy} onclick={() => act('stop')}>Beenden</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.localStop(run.id), 'Lokaler Start beendet')}>Beenden</button>
     {/if}
   </div>
 </div>
+
+<style>
+  .forwards {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .forwards li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .headline {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .more {
+    min-width: 0;
+    color: var(--fg2);
+  }
+</style>

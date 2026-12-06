@@ -36,11 +36,27 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Läuft mit Java 8 und neuer, ohne weitere Bibliotheken; übersetzt mit `javac --release 8`.
  */
 public final class OcdeckRelay {
+    /** Was der Weiterleiter auf einer wartenden Verbindung schickt, wie in `takeover/tunnel.rs`. */
     static final int PING = 0, CONNECT = 1, PROBE = 2;
+    /** Die Antwort von ocdeck, wie in `takeover/tunnel.rs`. */
+    static final int NO = 0, YES = 1;
+    /** So lange wartet der Weiterleiter auf die Antwort zu einer neuen Verbindung. */
+    static final long CONNECT_WAIT_MS = 10000;
+    /**
+     * So lange wartet der Weiterleiter auf die Antwort zu einer Probe, danach schließt er den Tunnel.
+     * Länger als ocdeck versucht, die App zu erreichen (`CONNECT_LOCAL` in `takeover/tunnel.rs`).
+     */
+    static final long PROBE_WAIT_MS = 2500;
     /** Verbindungen von ocdeck, die auf eine Aufgabe warten. */
     static final LinkedBlockingDeque<OcdeckRelay> IDLE = new LinkedBlockingDeque<OcdeckRelay>();
     /** Offene Verbindungen von ocdeck, wartend oder in Gebrauch. */
     static final AtomicInteger LIVE = new AtomicInteger();
+    /**
+     * So lange nimmt der Weiterleiter nach dem Signal zum Beenden noch Anfragen an: länger, als die
+     * Knoten meist brauchen, um den Pod aus dem Service zu nehmen, und deutlich unter der Frist, die
+     * Kubernetes einem Pod ohne eigene Angabe bis zum Abbruch lässt (30 s).
+     */
+    static final long LINGER_MS = 8000;
     static volatile int readyPort;
 
     public static void main(String[] args) throws Exception {
@@ -62,8 +78,7 @@ public final class OcdeckRelay {
         start("tunnel", () -> acceptTunnels(tunnels));
         start("health", () -> acceptHealth(health));
         for (final ServerSocket app : apps) start("port-" + app.getLocalPort(), () -> acceptClients(app));
-        // Beim Beenden des Pods noch weiterarbeiten: Bis alle Knoten den Pod aus dem Service genommen
-        // haben, kommen noch Anfragen an. Höchstens bis zum Ende der Frist des Pods.
+        // Beim Beenden des Pods noch weiterarbeiten (siehe LINGER_MS).
         Runtime.getRuntime().addShutdownHook(new Thread(OcdeckRelay::linger, "ocdeck-linger"));
         log("lauscht auf Port " + join(ports) + " und wartet auf ocdeck.");
         while (true) {
@@ -106,15 +121,14 @@ public final class OcdeckRelay {
             for (int attempt = 0; attempt < 3; attempt++) {
                 OcdeckRelay t = IDLE.pollFirst(3, TimeUnit.SECONDS);
                 if (t == null) break;
-                int answer = t.ask(CONNECT, port, 10000);
+                int answer = t.ask(CONNECT, port, CONNECT_WAIT_MS);
                 if (answer < 0) continue;
                 // Die Verbindung dient jetzt dieser einen Anfrage oder wird geschlossen; ocdeck öffnet eine neue.
-                t.retire();
-                if (answer == 1) {
-                    pipe(client, t.socket);
+                if (answer == YES) {
+                    pipe(client, t.socket, t::close);
                     return;
                 }
-                closeQuietly(t.socket);
+                t.close();
                 break;
             }
         } catch (InterruptedException e) {
@@ -125,18 +139,23 @@ public final class OcdeckRelay {
         closeQuietly(client);
     }
 
-    /** Ist die App auf dem Rechner erreichbar? Fragt über einen freien Tunnel, der danach weiter wartet. */
-    static boolean appReachable() throws InterruptedException {
+    /**
+     * Warum der Pod nicht bereit ist, oder null, wenn die App auf dem Rechner antwortet. Fragt über
+     * einen freien Tunnel, der danach weiter wartet. Das dauert meist Millisekunden; nur wenn Tunnel
+     * gerade abbrechen, kann es länger dauern, als die Readiness-Probe wartet (`timeoutSeconds` in
+     * `takeover/mod.rs`). Das zählt dann als ein Fehlschlag.
+     */
+    static String notReady() throws InterruptedException {
         for (int attempt = 0; attempt < 2; attempt++) {
             OcdeckRelay t = IDLE.pollFirst(2, TimeUnit.SECONDS);
-            if (t == null) return false;
-            int answer = t.ask(PROBE, readyPort, 2500);
+            if (t == null) break;
+            int answer = t.ask(PROBE, readyPort, PROBE_WAIT_MS);
             if (answer < 0) continue;
             t.release();
             IDLE.addFirst(t);
-            return answer == 1;
+            return answer == YES ? null : "Die App antwortet nicht\n";
         }
-        return false;
+        return LIVE.get() == 0 ? "ocdeck ist nicht verbunden\n" : "Alle Verbindungen von ocdeck sind belegt\n";
     }
 
     static void acceptHealth(ServerSocket server) {
@@ -154,9 +173,9 @@ public final class OcdeckRelay {
         try {
             s.setSoTimeout(5000);
             String request = readHead(s.getInputStream());
-            boolean ready = request.startsWith("GET /ocdeck/ready") && appReachable();
-            String body = ready ? "bereit\n" : LIVE.get() == 0 ? "ocdeck ist nicht verbunden\n" : "Die App antwortet nicht\n";
-            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            String problem = request.startsWith("GET /ocdeck/ready") ? notReady() : "Unbekannte Anfrage\n";
+            boolean ready = problem == null;
+            byte[] bytes = (ready ? "bereit\n" : problem).getBytes(StandardCharsets.UTF_8);
             String head = "HTTP/1.1 " + (ready ? "200 OK" : "503 Service Unavailable") + "\r\nContent-Type: text/plain; charset=utf-8\r\n"
                     + "Content-Length: " + bytes.length + "\r\nConnection: close\r\n\r\n";
             OutputStream out = s.getOutputStream();
@@ -182,14 +201,14 @@ public final class OcdeckRelay {
         return sb.toString();
     }
 
-    /** Daten in beide Richtungen, bis beide Seiten fertig sind. */
-    static void pipe(final Socket a, final Socket b) {
+    /** Daten in beide Richtungen, bis beide Seiten fertig sind; dann `done`. */
+    static void pipe(final Socket a, final Socket b, final Runnable done) {
         final AtomicInteger open = new AtomicInteger(2);
-        start("pipe", () -> copy(a, b, open));
-        copy(b, a, open);
+        start("pipe", () -> copy(a, b, open, done));
+        copy(b, a, open, done);
     }
 
-    static void copy(Socket from, Socket to, AtomicInteger open) {
+    static void copy(Socket from, Socket to, AtomicInteger open, Runnable done) {
         byte[] buffer = new byte[16384];
         try {
             InputStream in = from.getInputStream();
@@ -207,6 +226,7 @@ public final class OcdeckRelay {
         if (open.decrementAndGet() == 0) {
             closeQuietly(from);
             closeQuietly(to);
+            done.run();
         }
     }
 
@@ -247,7 +267,7 @@ public final class OcdeckRelay {
         }
     }
 
-    /** Schickt eine Aufgabe und wartet auf die Antwort: 1 ja, 0 nein, -1 der Tunnel ist weg. */
+    /** Schickt eine Aufgabe und wartet auf die Antwort: YES, NO oder -1, wenn der Tunnel weg ist. */
     int ask(int kind, int port, long timeoutMs) throws InterruptedException {
         BlockingQueue<Integer> answer = new ArrayBlockingQueue<Integer>(1);
         boolean sent;
@@ -275,7 +295,7 @@ public final class OcdeckRelay {
             close();
             return -1;
         }
-        return got == 1 ? 1 : 0;
+        return got == YES ? YES : NO;
     }
 
     /** Nach einer Frage wartet die Verbindung wieder auf eine Aufgabe. */
@@ -294,16 +314,11 @@ public final class OcdeckRelay {
         }
     }
 
-    /** Die Verbindung ist abgebrochen. */
+    /** Die Verbindung ist zu Ende: abgebrochen oder nach ihrer Aufgabe. */
     void close() {
         if (!finish()) return;
         closeQuietly(socket);
         if (LIVE.decrementAndGet() == 0) log("ocdeck ist nicht mehr verbunden. Anfragen scheitern, bis es sich wieder verbindet.");
-    }
-
-    /** Die Verbindung hat ihre Aufgabe bekommen und wartet nicht mehr. */
-    void retire() {
-        if (finish()) LIVE.decrementAndGet();
     }
 
     private boolean finish() {
@@ -327,7 +342,7 @@ public final class OcdeckRelay {
 
     static void linger() {
         try {
-            Thread.sleep(8000);
+            Thread.sleep(LINGER_MS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

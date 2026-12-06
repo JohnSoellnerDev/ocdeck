@@ -9,6 +9,7 @@ import type {
   ContextInfo,
   DebugSession,
   Diagnosis,
+  ErrorKind,
   EventInfo,
   FileContent,
   ForwardStatus,
@@ -21,7 +22,6 @@ import type {
   LocalSetup,
   LocalSetupResult,
   LogMessage,
-  NamespaceInfo,
   PodDetail,
   PodInfo,
   Profile,
@@ -34,6 +34,7 @@ import type {
   Settings,
   Started,
   WorkloadInfo,
+  WorkloadRef,
   Written,
 } from './types';
 
@@ -63,9 +64,10 @@ export function initToken(): boolean {
   return token !== '';
 }
 
+/** `offline`: ocdeck antwortet gar nicht. */
 export class ApiError extends Error {
-  kind: string;
-  constructor(kind: string, message: string) {
+  kind: ErrorKind | 'offline';
+  constructor(kind: ApiError['kind'], message: string) {
     super(message);
     this.kind = kind;
   }
@@ -98,14 +100,14 @@ const send = <T>(method: string, path: string, body: BodyInit) => request<T>(met
 const query = (params: Record<string, string>) => '?' + new URLSearchParams(params).toString();
 const scope = (context: string, namespace?: string) => query(namespace === undefined ? { context } : { context, namespace });
 
-export type WorkloadRef = { context: string; namespace: string; kind: WorkloadInfo['kind']; name: string };
+export const workloadRef = (context: string, namespace: string, w: WorkloadInfo): WorkloadRef => ({ context, namespace, target: w.target });
 
 /** Ein Container, in dessen Dateien gelesen wird; `name` ist der Pod. */
 export type FileTarget = { context: string; namespace: string; name: string; container: string };
 
-/** Dateien in einem Container. Pfade sind immer absolut. */
+/** Dateien in einem Container. Pfade sind absolut; nur `list` kennt auch `.` für das Arbeitsverzeichnis. */
 export const files = {
-  /** Listet Ordner; ohne Pfad das Arbeitsverzeichnis des Containers. */
+  /** Listet Ordner, alle in einem Aufruf. */
   list: (t: FileTarget, paths: string[]) =>
     call<{ listings: Listing[] }>('GET', '/files/list' + query({ ...t, paths: paths.join('\n') })),
   read: (t: FileTarget, path: string) => call<FileContent>('GET', '/files/read' + query({ ...t, path })),
@@ -130,8 +132,7 @@ export const api = {
   contexts: () => call<{ contexts: ContextInfo[] }>('GET', '/contexts'),
   whoami: (context: string) => call<{ user: string }>('GET', '/whoami' + scope(context)),
   login: (context: string) => call<{ ok: true }>('POST', '/login', { context }),
-  namespaces: (context: string) =>
-    call<{ namespaces: NamespaceInfo[]; openshift: boolean }>('GET', '/namespaces' + scope(context)),
+  namespaces: (context: string) => call<{ namespaces: string[] }>('GET', '/namespaces' + scope(context)),
   pods: (context: string, namespace: string) => call<{ pods: PodInfo[] }>('GET', '/pods' + scope(context, namespace)),
   pod: (context: string, namespace: string, name: string) =>
     call<{ pod: PodDetail; events: EventInfo[]; diagnosis: Diagnosis | null }>('GET', '/pod' + query({ context, namespace, name })),
