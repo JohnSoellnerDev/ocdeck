@@ -131,6 +131,10 @@ export function openExternal(e: MouseEvent, url: string) {
 
 const fwKey = (profileId: string, forwardId: string) => `${profileId}:${forwardId}`;
 
+/** Statt eines Profils nennen die Forwards von Debug-Sitzungen und lokalen Starts diese Besitzer (`Owner` in src/forward/mod.rs). */
+const DEBUG_OWNER = 'debug';
+const LOCAL_OWNER = 'local';
+
 /** So nennt `oc` die Arten von Workloads. */
 const RESOURCE: Record<WorkloadRef['kind'], string> = { deploy: 'deployment', sts: 'statefulset', dc: 'deploymentconfig' };
 
@@ -141,8 +145,11 @@ const sameWorkload = (w: WorkloadRef) => (x: { context: string; namespace: strin
 /** Der offene Debug-Forward eines Workloads. */
 export const debugSession = (w: WorkloadRef): DebugSession | null => ui.debug.find(sameWorkload(w)) ?? null;
 
-/** Zustand des Forwards einer Debug-Sitzung; die Forwards laufen unter dem Profil `debug`. */
-export const debugForward = (s: DebugSession) => forwardState('debug', s.forward_id);
+/** Zustand des Forwards einer Debug-Sitzung. */
+export const debugForward = (s: DebugSession) => forwardState(DEBUG_OWNER, s.forward_id);
+
+/** Zustand des Forwards zu einem Dienst, den ein lokaler Start braucht. */
+export const localForward = (link: LocalRun['links'][number]) => forwardState(LOCAL_OWNER, link.forward_id);
 
 export async function loadDebugSessions() {
   ui.debug = (await api.debugSessions()).sessions;
