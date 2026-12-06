@@ -1,0 +1,3 @@
+# Eingebettet wird die Oberfläche Byte für Byte so, wie sie hier liegt: Git darf ihre Zeilenenden nicht
+# umwandeln, auch nicht mit core.autocrlf (Voreinstellung auf Windows).
+ui/dist/** -text
