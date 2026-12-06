@@ -42,8 +42,9 @@ use crate::{
     kube::{self, list, text, PodContainer, WorkloadRef},
     oc::Oc,
     profiles::valid_resource_name,
+    rework::{self, Remembered},
     settings::SettingsStore,
-    takeover, Error,
+    Error,
 };
 
 /// Port des Agenten im Pod.
@@ -54,8 +55,6 @@ pub const AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,a
 /// Die Form bis 0.6.0, ohne Warten. ocdeck erkennt sie, nimmt sie heraus und ersetzt sie.
 const OLD_AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005";
 const VAR: &str = "JAVA_TOOL_OPTIONS";
-/// Annotation am Workload mit dem Stand vor dem Debuggen, als JSON (`Before`).
-pub const MARK: &str = "ocdeck/debug-before";
 /// Port der IDE für den ersten Dienst, jeder weitere bekommt den nächsten; 5005 ist der übliche in IntelliJ.
 const FIRST_IDE_PORT: u16 = 5005;
 const IDE_PORTS: u16 = 100;
@@ -128,8 +127,8 @@ fn without_agent(current: &ToolOptions) -> Option<Option<String>> {
     Some((!rest.is_empty()).then_some(rest))
 }
 
-/// Der Stand vor dem Debuggen, soweit ocdeck ihn ändert.
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Der Stand vor dem Debuggen, soweit ocdeck ihn ändert; als JSON in `rework::DEBUG`.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Before {
     /// Der Container mit dem Agenten.
     pub container: String,
@@ -141,21 +140,28 @@ pub struct Before {
     pub startup: Option<Value>,
 }
 
-/// Was in der Annotation steht, falls ocdeck gerade debuggt.
-pub fn before(workload: &Value) -> Option<Before> {
-    serde_json::from_str(kube::annotation(workload, MARK)?).ok()
+impl Remembered for Before {
+    const KEY: &'static str = rework::DEBUG;
+
+    fn decode(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+
+    fn encode(&self) -> String {
+        serde_json::to_string(self).expect("Text und JSON-Werte lassen sich immer als JSON schreiben")
+    }
 }
 
 /// Debuggt ocdeck gerade im Workload? Auch ohne Annotation, wenn ocdeck bis 0.6.0 den Agenten
 /// eingeschaltet hat.
 pub fn is_active(workload: &Value) -> bool {
-    before(workload).is_some() || list(workload, "/spec/template/spec/containers").any(has_agent)
+    Before::of(workload).is_some() || list(workload, "/spec/template/spec/containers").any(has_agent)
 }
 
 /// Schaltet den Agenten im Workload ein; seine Pods starten dabei neu, die JVM wartet auf den Debugger.
 pub async fn enable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
     let workload = w.get(oc).await?;
-    if takeover::before(&workload).is_some() {
+    if kube::annotation(&workload, rework::REDIRECT).is_some() {
         return Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
     }
     let container = kube::app_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
@@ -169,16 +175,13 @@ pub async fn enable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
         }
     }
     let options = with_agent(&current)?;
-    apply(oc, w, &start_patch(&workload, container, options.as_deref())).await
+    rework::apply(oc, w, &start_patch(&workload, container, options.as_deref())).await
 }
 
 /// Nimmt den Agenten heraus und stellt den Stand von vor dem Debuggen wieder her; die Pods starten
 /// dabei neu.
 pub async fn disable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
-    match stop_patch(&w.get(oc).await?) {
-        Some(patch) => apply(oc, w, &patch).await,
-        None => Ok(()),
-    }
+    rework::undo(oc, w, stop_patch).await
 }
 
 /// Der Patch (Strategic Merge) zum Einschalten: Agent in `JAVA_TOOL_OPTIONS` (`options`, falls
@@ -189,54 +192,49 @@ fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Va
     let replicas = kube::u64_at(workload, "/spec/replicas");
     let mut c = json!({"name": name, "livenessProbe": null, "startupProbe": null});
     if let Some(v) = options {
-        c["env"] = json!([{"name": VAR, "value": v}]);
+        c["env"] = json!([rework::set_env(VAR, Some(v))]);
     }
     let mut patch = json!({"spec": {"template": {"spec": {"containers": [c]}}}});
     if replicas.is_some_and(|r| r != 1) {
         patch["spec"]["replicas"] = json!(1);
     }
-    if before(workload).is_none() {
+    if Before::of(workload).is_none() {
         let old = Before {
             container: name,
             replicas: replicas.filter(|r| *r != 1),
             liveness: container.get("livenessProbe").cloned(),
             startup: container.get("startupProbe").cloned(),
         };
-        patch["metadata"] = json!({"annotations": {MARK: serde_json::to_string(&old).unwrap_or_default()}});
+        old.remember(&mut patch);
     }
     patch
 }
 
 /// Der Patch zum Beenden: Agent heraus, Probes und Anzahl der Pods wie vorher, Annotation weg.
-/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. Heißt der vermerkte
-/// Container inzwischen anders, gilt der mit dem Agenten; gibt es auch den nicht mehr, kommen
-/// trotzdem Anzahl und Annotation zurück. `None`: nichts zu tun.
+/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. Gibt es den Container mit
+/// dem Agenten nicht mehr, kommen trotzdem Anzahl und Annotation zurück. `None`: nichts zu tun.
 fn stop_patch(workload: &Value) -> Option<Value> {
-    let old = before(workload);
-    let named = old.as_ref().and_then(|b| kube::named(workload, "/spec/template/spec/containers", &b.container));
-    let container = named.or_else(|| list(workload, "/spec/template/spec/containers").find(|c| has_agent(c)));
+    let old = Before::of(workload);
+    let container = rework::container(workload, old.as_ref().map(|b| b.container.as_str()), has_agent);
     if old.is_none() && container.is_none() {
         return None;
     }
     let mut patch = json!({});
     if let Some(b) = &old {
         if let Some(r) = b.replicas {
-            patch["spec"] = json!({"replicas": r});
+            patch["spec"]["replicas"] = json!(r);
         }
-        patch["metadata"] = json!({"annotations": {MARK: null}});
+        Before::forget(&mut patch);
     }
     if let Some(container) = container {
         let mut c = json!({"name": text(container, "/name").unwrap_or_default()});
-        match without_agent(&tool_options(container)) {
-            Some(Some(rest)) => c["env"] = json!([{"name": VAR, "value": rest}]),
-            Some(None) => c["env"] = json!([{"name": VAR, "$patch": "delete"}]),
-            None => {}
+        if let Some(rest) = without_agent(&tool_options(container)) {
+            c["env"] = json!([rework::set_env(VAR, rest.as_deref())]);
         }
-        if let Some(probe) = old.as_ref().and_then(|b| b.liveness.as_ref()) {
-            c["livenessProbe"] = replacing(probe, container.get("livenessProbe"));
-        }
-        if let Some(probe) = old.as_ref().and_then(|b| b.startup.as_ref()) {
-            c["startupProbe"] = replacing(probe, container.get("startupProbe"));
+        if let Some(b) = &old {
+            for (key, saved) in [("livenessProbe", &b.liveness), ("startupProbe", &b.startup)] {
+                c[key] = rework::restore(saved.as_ref(), container.get(key));
+            }
         }
         patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
     }
@@ -279,27 +277,6 @@ async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<
         }
     }
     false
-}
-
-/// Ein Wert für einen Strategic-Merge-Patch, der `current` ganz ersetzt, statt sich mit ihm zu
-/// mischen: Bliebe etwa ein `tcpSocket` einer anderen Probe stehen, hätte sie zwei Handler.
-/// `$patch: replace` an einem Feld, das fehlt, ließe der Cluster stillschweigend aus; dort steht
-/// der Wert deshalb ohne.
-pub fn replacing(value: &Value, current: Option<&Value>) -> Value {
-    match value {
-        Value::Object(map) if current.is_some_and(Value::is_object) => {
-            let mut map = map.clone();
-            map.insert("$patch".into(), json!("replace"));
-            Value::Object(map)
-        }
-        other => other.clone(),
-    }
-}
-
-/// Wendet einen Strategic-Merge-Patch am Workload an, beim Debuggen wie beim Umleiten (`takeover`).
-/// Das startet seine Pods neu.
-pub async fn apply(oc: &Oc, w: &WorkloadRef, patch: &Value) -> Result<(), Error> {
-    oc.run(&w.args(&["patch"], &["--type=strategic", "-p", &patch.to_string()])).await.map(|_| ())
 }
 
 /// Wie weit die IDE ist.
@@ -568,12 +545,12 @@ mod tests {
         let patch = start_patch(&w, &app, Some(AGENT));
         let c = &patch["spec"]["template"]["spec"]["containers"][0];
         assert_eq!(c["name"], "app");
-        assert_eq!(c["env"], json!([{"name": VAR, "value": AGENT}]));
+        assert_eq!(c["env"], json!([{"name": VAR, "value": AGENT, "valueFrom": null}]));
         // null löscht beim Strategic Merge; die Readiness-Probe bleibt.
         assert!(c["livenessProbe"].is_null() && c.get("livenessProbe").is_some() && c.get("readinessProbe").is_none());
         assert_eq!(patch["spec"]["replicas"], 1);
         let marked = workload(1, app.clone(), patch["metadata"]["annotations"].clone());
-        let old = before(&marked).unwrap();
+        let old = Before::of(&marked).unwrap();
         assert_eq!(old, Before { container: "app".into(), replicas: Some(3), liveness: Some(liveness), startup: None });
 
         // Noch einmal eingeschaltet: Die Annotation mit dem ersten Stand bleibt.
@@ -591,10 +568,12 @@ mod tests {
         let w = workload(1, debugging, start["metadata"]["annotations"].clone());
         let patch = stop_patch(&w).unwrap();
         let c = &patch["spec"]["template"]["spec"]["containers"][0];
-        assert_eq!(c["env"], json!([{"name": VAR, "value": "-Xmx1g"}]));
+        assert_eq!(c["env"], json!([{"name": VAR, "value": "-Xmx1g", "valueFrom": null}]));
         assert_eq!(c["livenessProbe"], liveness);
+        // Eine Startup-Probe gab es vorher nicht; eine inzwischen gesetzte kommt wieder weg.
+        assert!(c["startupProbe"].is_null() && c.get("startupProbe").is_some());
         assert_eq!(patch["spec"]["replicas"], 2);
-        assert!(patch["metadata"]["annotations"][MARK].is_null());
+        assert!(patch["metadata"]["annotations"][rework::DEBUG].is_null());
 
         // Hat jemand inzwischen eine andere Probe gesetzt, ersetzt die alte sie ganz, statt sich mit
         // ihr zu mischen.
@@ -619,12 +598,12 @@ mod tests {
         let p = stop_patch(&renamed).unwrap();
         assert_eq!(
             p["spec"]["template"]["spec"]["containers"][0],
-            json!({"name": "api", "env": [{"name": VAR, "$patch": "delete"}], "livenessProbe": liveness})
+            json!({"name": "api", "env": [{"name": VAR, "$patch": "delete"}], "livenessProbe": liveness, "startupProbe": null})
         );
         assert_eq!(p["spec"]["replicas"], 2);
         // Auch der ist weg: Anzahl und Annotation kommen trotzdem zurück.
         let gone = workload(1, json!({"name": "api"}), marks);
-        assert_eq!(stop_patch(&gone).unwrap(), json!({"metadata": {"annotations": {MARK: null}}, "spec": {"replicas": 2}}));
+        assert_eq!(stop_patch(&gone).unwrap(), json!({"metadata": {"annotations": {rework::DEBUG: null}}, "spec": {"replicas": 2}}));
     }
 
     #[test]

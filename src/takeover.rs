@@ -38,11 +38,9 @@ use tokio::{
 use crate::{
     kube::{self, i64_at, list, port_at, str_at, text, u64_at, PortRef, WorkloadKind, WorkloadRef},
     oc::{now_ms, Oc},
+    rework::{self, Remembered},
     Error,
 };
-
-/// Annotation mit dem Stand von vor dem Umleiten.
-pub const MARK: &str = "ocdeck/local-before";
 /// Diese Variablen liest jede JVM, also auch die des Weiterleiters. Ein anderer GC oder ein Agent der
 /// App brächte ihn zum Absturz; während der Umleitung stehen sie deshalb leer im Container.
 const JVM_VARS: &[&str] = &["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"];
@@ -59,7 +57,7 @@ const POOL: usize = 4;
 const QUICK_CLOSE: Duration = Duration::from_millis(1500);
 const CONNECT_LOCAL: Duration = Duration::from_secs(2);
 
-/// Der Stand vor dem Umleiten, soweit ocdeck ihn ändert.
+/// Der Stand vor dem Umleiten, soweit ocdeck ihn ändert; als JSON in `rework::REDIRECT`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Before {
     pub container: String,
@@ -96,9 +94,16 @@ pub struct Before {
     pub health: u16,
 }
 
-/// Was in der Annotation steht, falls umgeleitet ist.
-pub fn before(workload: &Value) -> Option<Before> {
-    serde_json::from_str(kube::annotation(workload, MARK)?).ok()
+impl Remembered for Before {
+    const KEY: &'static str = rework::REDIRECT;
+
+    fn decode(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+
+    fn encode(&self) -> String {
+        serde_json::to_string(self).expect("Text und JSON-Werte lassen sich immer als JSON schreiben")
+    }
 }
 
 /// Wer gerade umgeleitet hat, für die Liste der Workloads.
@@ -111,7 +116,7 @@ pub struct Mark {
 }
 
 pub fn mark(workload: &Value) -> Option<Mark> {
-    before(workload).map(|b| Mark { user: b.user, since: b.since, stopped_only: b.ports.is_empty() })
+    Before::of(workload).map(|b| Mark { user: b.user, since: b.since, stopped_only: b.ports.is_empty() })
 }
 
 /// Name der ConfigMap mit dem Weiterleiter für einen Workload.
@@ -180,7 +185,7 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
     if crate::debug::is_active(workload) {
         return Err(Error::invalid("Im Dienst läuft gerade der Debugger. Erst das Debuggen beenden."));
     }
-    if let Some(b) = before(workload) {
+    if let Some(b) = Before::of(workload) {
         if b.user != user {
             return Err(Error::invalid(format!("Der Dienst läuft schon lokal bei {}.", b.user)));
         }
@@ -224,12 +229,12 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
             "name": name,
             "command": command,
             "args": null,
-            "readinessProbe": crate::debug::replacing(&readiness, container.get("readinessProbe")),
+            "readinessProbe": rework::replacing(&readiness, container.get("readinessProbe")),
             "livenessProbe": null,
             "startupProbe": null,
             "lifecycle": null,
             // Leer verdeckt auch Werte aus `envFrom` und dem Image.
-            "env": JVM_VARS.iter().map(|n| json!({"name": n, "value": "", "valueFrom": null})).collect::<Vec<_>>(),
+            "env": JVM_VARS.iter().map(|n| rework::set_env(n, Some(""))).collect::<Vec<_>>(),
             "volumeMounts": [{"name": VOLUME, "mountPath": MOUNT, "readOnly": true}]
         });
         let cm = configmap_name(&text(workload, "/metadata/name").unwrap_or_default());
@@ -239,40 +244,43 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
             "volumes": [{"name": VOLUME, "configMap": {"name": cm}}]
         }});
     }
-    patch["metadata"] = json!({"annotations": {MARK: serde_json::to_string(&old).unwrap_or_default()}});
+    old.remember(&mut patch);
     Ok((Some(patch), old))
 }
 
-/// Der Patch zum Zurückholen: alles wie vorher, Annotation weg. `None`: Es ist nicht umgeleitet.
+/// Der Patch zum Zurückholen: alles wie vorher, Annotation weg. Gibt es den Container mit dem
+/// Weiterleiter nicht mehr, kommen trotzdem Anzahl, Volume und Annotation zurück. `None`: Es ist
+/// nicht umgeleitet.
 pub fn stop_patch(workload: &Value) -> Option<Value> {
-    let old = before(workload)?;
-    let mut patch = json!({"metadata": {"annotations": {MARK: null}}, "spec": {}});
+    let old = Before::of(workload)?;
+    let mut patch = json!({"spec": {}});
     if let Some(r) = old.replicas {
         patch["spec"]["replicas"] = json!(r);
     }
     if !old.ports.is_empty() {
-        let current = kube::named(workload, "/spec/template/spec/containers", &old.container);
-        // Was gerade im Container steht, ganz ersetzen statt mischen; was vorher fehlte, wird gelöscht.
-        let restore = |key: &str, v: &Option<Value>| match v {
-            Some(v) => crate::debug::replacing(v, current.and_then(|c| c.get(key))),
-            None => Value::Null,
-        };
-        let c = json!({
-            "name": old.container,
-            "command": restore("command", &old.command),
-            "args": restore("args", &old.args),
-            "readinessProbe": restore("readinessProbe", &old.readiness),
-            "livenessProbe": restore("livenessProbe", &old.liveness),
-            "startupProbe": restore("startupProbe", &old.startup),
-            "lifecycle": restore("lifecycle", &old.lifecycle),
-            "env": original_env(&old),
-            "volumeMounts": [{"mountPath": MOUNT, "$patch": "delete"}]
-        });
-        patch["spec"]["template"] = json!({"spec": {
-            "containers": [c],
-            "volumes": [{"name": VOLUME, "$patch": "delete"}]
-        }});
+        let mut spec = json!({"volumes": [{"name": VOLUME, "$patch": "delete"}]});
+        if let Some(current) = rework::container(workload, Some(&old.container), runs_relay) {
+            let mut c = json!({
+                "name": text(current, "/name").unwrap_or_default(),
+                "env": original_env(&old),
+                "volumeMounts": [{"mountPath": MOUNT, "$patch": "delete"}]
+            });
+            let fields = [
+                ("command", &old.command),
+                ("args", &old.args),
+                ("readinessProbe", &old.readiness),
+                ("livenessProbe", &old.liveness),
+                ("startupProbe", &old.startup),
+                ("lifecycle", &old.lifecycle),
+            ];
+            for (key, saved) in fields {
+                c[key] = rework::restore(saved.as_ref(), current.get(key));
+            }
+            spec["containers"] = json!([c]);
+        }
+        patch["spec"]["template"] = json!({"spec": spec});
     }
+    Before::forget(&mut patch);
     Some(patch)
 }
 
@@ -299,7 +307,7 @@ fn original_env(old: &Before) -> Vec<Value> {
 /// Der Container, wie er ohne Umleitung aussieht: Befehl, Argumente und Variablen der JVM aus der Annotation.
 pub fn original_container(workload: &Value) -> Option<Value> {
     let mut container = kube::app_container(workload)?.clone();
-    if let Some(old) = before(workload).filter(|b| !b.ports.is_empty()) {
+    if let Some(old) = Before::of(workload).filter(|b| !b.ports.is_empty()) {
         let obj = container.as_object_mut()?;
         for (key, value) in [("command", old.command), ("args", old.args)] {
             match value {
@@ -370,12 +378,12 @@ pub async fn delete_configmap(oc: &Oc, w: &WorkloadRef) {
 /// Lassen sich danach nur die Pods mit dem Weiterleiter nicht löschen, kommt das als Hinweis zurück.
 pub async fn restore(oc: &Oc, w: &WorkloadRef, expected: Option<(&str, u64)>) -> Result<Option<String>, Error> {
     let workload = w.get(oc).await?;
-    let Some(old) = before(&workload) else { return Ok(None) };
+    let Some(old) = Before::of(&workload) else { return Ok(None) };
     if expected.is_some_and(|(user, since)| old.user != user || old.since != since) {
         return Ok(None);
     }
     let Some(patch) = stop_patch(&workload) else { return Ok(None) };
-    crate::debug::apply(oc, w, &patch).await?;
+    rework::apply(oc, w, &patch).await?;
     delete_configmap(oc, w).await;
     // Ein StatefulSet ersetzt einen Pod, der nicht bereit ist, nicht von selbst durch das alte
     // Template; der Weiterleiter ist ohne ocdeck nie bereit. Also seine Pods löschen.
@@ -589,7 +597,7 @@ mod tests {
         assert_eq!(c["env"][0], json!({"name": "JAVA_TOOL_OPTIONS", "value": "", "valueFrom": null}));
         assert_eq!(c["env"].as_array().unwrap().len(), 3);
         assert_eq!(old.env, vec![json!({"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"configMapKeyRef": {"name": "jvm", "key": "opts"}}})]);
-        let saved: Before = serde_json::from_str(patch["metadata"]["annotations"][MARK].as_str().unwrap()).unwrap();
+        let saved: Before = serde_json::from_str(patch["metadata"]["annotations"][rework::REDIRECT].as_str().unwrap()).unwrap();
         assert_eq!(saved, old);
         assert_eq!(saved.lifecycle, w["spec"]["template"]["spec"]["containers"][0].get("lifecycle").cloned());
     }
@@ -598,7 +606,7 @@ mod tests {
     fn coming_back_restores_what_was_there() {
         let mut w = workload();
         let (_, old) = start_patch(&w, "anna", 42).unwrap();
-        w["metadata"]["annotations"][MARK] = json!(serde_json::to_string(&old).unwrap());
+        w["metadata"]["annotations"][rework::REDIRECT] = json!(serde_json::to_string(&old).unwrap());
         // Wie im Cluster während der Umleitung: Probe des Weiterleiters, keine Liveness-Probe.
         let c = &mut w["spec"]["template"]["spec"]["containers"][0];
         c["readinessProbe"] = json!({"httpGet": {"path": "/ocdeck/ready", "port": 47991}});
@@ -625,8 +633,19 @@ mod tests {
         );
         assert_eq!(patch["spec"]["template"]["spec"]["volumes"], json!([{"name": "ocdeck-relay", "$patch": "delete"}]));
         assert_eq!(patch["spec"]["replicas"], 3);
-        assert!(patch["metadata"]["annotations"][MARK].is_null());
+        assert!(patch["metadata"]["annotations"][rework::REDIRECT].is_null());
         assert!(stop_patch(&workload()).is_none());
+
+        // Heißt der Container inzwischen anders, gilt der mit dem Weiterleiter. Gibt es keinen,
+        // kommen trotzdem Anzahl, Volume und Annotation zurück.
+        let c = &mut w["spec"]["template"]["spec"]["containers"][0];
+        c["name"] = json!("api");
+        c["command"] = json!(["java", "-cp", MOUNT, CLASS_NAME]);
+        assert_eq!(stop_patch(&w).unwrap()["spec"]["template"]["spec"]["containers"][0]["name"], "api");
+        w["spec"]["template"]["spec"]["containers"][0]["command"] = json!(["sh"]);
+        let p = stop_patch(&w).unwrap();
+        assert_eq!(p["spec"]["template"]["spec"], json!({"volumes": [{"name": VOLUME, "$patch": "delete"}]}));
+        assert_eq!(p["spec"]["replicas"], 3);
     }
 
     #[test]
@@ -638,8 +657,8 @@ mod tests {
         assert_eq!(patch["spec"]["replicas"], 0);
         assert!(patch["spec"].get("template").is_none());
         let mut w2 = w.clone();
-        w2["metadata"]["annotations"] = json!({MARK: serde_json::to_string(&old).unwrap()});
-        assert_eq!(stop_patch(&w2).unwrap(), json!({"metadata": {"annotations": {MARK: null}}, "spec": {"replicas": 2}}));
+        w2["metadata"]["annotations"] = json!({rework::REDIRECT: serde_json::to_string(&old).unwrap()});
+        assert_eq!(stop_patch(&w2).unwrap(), json!({"metadata": {"annotations": {rework::REDIRECT: null}}, "spec": {"replicas": 2}}));
         assert!(mark(&w2).unwrap().stopped_only);
     }
 
@@ -658,7 +677,7 @@ mod tests {
         c["command"] = patch.unwrap()["spec"]["template"]["spec"]["containers"][0]["command"].clone();
         c["volumeMounts"] = json!([{"name": "data", "mountPath": "/data"}, {"name": VOLUME, "mountPath": MOUNT}]);
         c["env"] = json!([{"name": "A", "value": "1"}, {"name": "JAVA_TOOL_OPTIONS", "value": ""}, {"name": "JDK_JAVA_OPTIONS", "value": ""}]);
-        w["metadata"]["annotations"][MARK] = json!(serde_json::to_string(&old).unwrap());
+        w["metadata"]["annotations"][rework::REDIRECT] = json!(serde_json::to_string(&old).unwrap());
         let original = original_container(&w).unwrap();
         assert_eq!(original["command"], json!(["/opt/java/bin/java", "-jar", "/app.jar"]));
         assert_eq!(original["volumeMounts"], json!([{"name": "data", "mountPath": "/data"}]));

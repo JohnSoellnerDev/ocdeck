@@ -25,13 +25,14 @@ use tokio::{net::TcpStream, task::JoinHandle};
 
 use crate::{
     app::{duration_from_env, App},
-    cluster, debug,
+    cluster,
     events::Event,
     forward::{free_port, Extra},
     hosts::{self, Target},
     kube::{self, WorkloadRef},
     local::{self, HostRoute, Link},
     oc::now_ms,
+    rework,
     takeover::{self, Pool},
     Error, ErrorKind,
 };
@@ -251,7 +252,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
             let scratch = app.config_dir.join("local");
             takeover::put_configmap(&app.oc, w, workload, &scratch).await?;
         }
-        debug::apply(&app.oc, w, &patch).await?;
+        rework::apply(&app.oc, w, &patch).await?;
     }
     let ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
     let forward_id = format!("{}|tunnel", w.key());
@@ -401,11 +402,11 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
         }
         // Noch die eigene Umleitung? Jemand kann zurückgeholt und selbst umgeleitet haben.
         if round % CLUSTER_EVERY == 0 {
-            let ours = |b: &takeover::Before| b.user == redirect.user && b.since == redirect.since_ms;
+            let ours = |m: &takeover::Mark| m.user == redirect.user && m.since == redirect.since_ms;
             let message = match w.get(&app.oc).await {
-                Ok(workload) => match takeover::before(&workload) {
-                    Some(b) if ours(&b) => None,
-                    Some(b) => Some(format!("{name} wurde zurückgeholt und läuft jetzt lokal bei {}.", b.user)),
+                Ok(workload) => match takeover::mark(&workload) {
+                    Some(m) if ours(&m) => None,
+                    Some(m) => Some(format!("{name} wurde zurückgeholt und läuft jetzt lokal bei {}.", m.user)),
                     None => Some(format!("{name} wurde zurück in den Cluster geholt.")),
                 },
                 Err(e) if e.kind == ErrorKind::NotFound => Some(format!("{name} gibt es im Cluster nicht mehr.")),
