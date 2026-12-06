@@ -4,14 +4,15 @@
   // die Anfragen aus dem Cluster an die App auf dem Rechner. Erklärungen stehen hinter ⓘ.
   import { onMount } from 'svelte';
   import { api } from './api';
-  import { Busy, copyText, errorText, notify } from './feedback.svelte';
+  import { Busy, errorText, notify } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
   import { Newest } from './latest';
-  import LocalVars, { type VarFilter } from './LocalVars.svelte';
+  import LocalDone from './LocalDone.svelte';
+  import LocalTaken from './LocalTaken.svelte';
   import Modal from './Modal.svelte';
   import { loadLocalRuns, ui } from './state.svelte';
-  import type { LocalLink, LocalPreview, LocalProject, LocalSetupResult, WorkloadInfo, WorkloadRef } from './types';
+  import type { LocalPreview, LocalProject, LocalSetupResult, WorkloadInfo, WorkloadRef } from './types';
 
   let { target, workload, onclose }: { target: WorkloadRef; workload: WorkloadInfo; onclose: () => void } = $props();
 
@@ -24,12 +25,8 @@
   /** Port auf dem Rechner je Port der App im Pod. */
   let ports = $state<Record<string, number>>({});
   const busy = new Busy();
-  let result = $state<LocalSetupResult | null>(null);
-  /** Der aufgeklappte Teil von „Übernommen aus dem Cluster“. */
-  let tab = $state<'vars' | 'links' | 'files' | 'notes' | null>(null);
-  let varFilter = $state<VarFilter>('all');
-  /** Eingerichtet für IntelliJ (sonst gleich vorbereitet, ohne IDE). */
-  let viaIde = $state(true);
+  /** Das Ergebnis des Einrichtens; `ide`: mit Run-Konfiguration für IntelliJ. */
+  let done = $state<{ result: LocalSetupResult; ide: boolean } | null>(null);
   // Es zählt nur die Antwort auf die letzte Eingabe.
   const previewRequest = new Newest();
   const projectRequest = new Newest();
@@ -39,25 +36,19 @@
   /** Nur die Ports, die lokal anders liegen. */
   const moved = $derived(Object.fromEntries(Object.entries(ports).filter(([p, l]) => Number(p) !== l)));
   const otherUser = $derived(preview?.redirected && preview.redirected.user !== ui.user ? preview.redirected.user : null);
-  const canIntercept = $derived(!!preview && !preview.protected && !preview.debug && !otherUser);
-  const appPorts = $derived(preview?.ports ?? []);
-  const changedVars = $derived(preview?.vars.filter((v) => v.changed).length ?? 0);
-  /** Hinweise, die zu keiner Variablen und keiner Datei gehören. */
-  const looseNotes = $derived(
-    preview?.notes.filter((n) => !preview!.vars.some((v) => v.name === n.about) && !preview!.files.some((f) => f.pod_path === n.about)) ?? [],
+  /** Warum Umleiten nicht geht; null, wenn es geht. */
+  const blocked = $derived(
+    preview?.protected
+      ? 'Geht nicht: Der Cluster ist schreibgeschützt.'
+      : preview?.debug
+        ? 'Geht nicht, solange der Debugger läuft.'
+        : otherUser
+          ? `Geht nicht, ${otherUser} hat ihn schon umgeleitet.`
+          : null,
   );
+  const canIntercept = $derived(!!preview && blocked === null);
+  const appPorts = $derived(preview?.ports ?? []);
   const shortClass = (c: string) => c.split('.').pop() ?? c;
-
-  /** Variablen: alle, oder nur was nicht übernommen wird. Ein zweiter Klick klappt wieder zu. */
-  function toggleVars(skippedOnly: boolean) {
-    const showing = tab === 'vars' && (varFilter === 'skipped') === skippedOnly;
-    tab = showing ? null : 'vars';
-    if (!showing) varFilter = skippedOnly ? 'skipped' : 'all';
-  }
-  const toggle = (which: 'links' | 'files' | 'notes') => (tab = tab === which ? null : which);
-
-  /** Namen, die die App für einen Dienst behält (Kafka). */
-  const keptNames = (l: LocalLink) => (preview?.hosts ?? []).filter((h) => h.link.local_port === l.local_port).map((h) => h.host);
 
   /** Die Vorschau holen; beim ersten Mal übernimmt sie auch, was schon eingerichtet ist. */
   function load(delay: number, first = false) {
@@ -98,24 +89,24 @@
     load(500);
   }
 
-  async function setup(withIde: boolean) {
-    viaIde = withIde;
+  /** `ide`: das gefundene Projekt, für das ocdeck eine Run-Konfiguration anlegt. */
+  async function setup(ide: LocalProject | null) {
+    // Ohne IntelliJ bleibt eine schon eingerichtete Run-Konfiguration bestehen.
+    const from = ide ? { project: project.trim(), ...ide } : (preview?.setup ?? { project: '', main_class: '', module: '' });
     await busy.run(async () => {
-      // Ohne IntelliJ bleibt eine schon eingerichtete Run-Konfiguration bestehen.
-      const kept = preview?.setup;
-      const done = await api.localSetup(target, {
-        project: withIde ? project.trim() : (kept?.project ?? ''),
-        main_class: withIde ? (found?.main_class ?? '') : (kept?.main_class ?? ''),
-        module: withIde ? (found?.module ?? '') : (kept?.module ?? ''),
+      const result = await api.localSetup(target, {
+        project: from.project,
+        main_class: from.main_class,
+        module: from.module,
         intercept: intercept && canIntercept,
         ports: moved,
       });
-      result = done;
+      done = { result, ide: !!ide };
       await loadLocalRuns();
-      if (!withIde) {
-        await api.localPrepare(done.id);
+      if (!ide) {
+        await api.localPrepare(result.id);
         await loadLocalRuns();
-        notify(`${workload.name}: Forwards offen${done.setup.intercept ? ', Umleitung startet' : ''}`);
+        notify(`${workload.name}: Forwards offen${result.setup.intercept ? ', Umleitung startet' : ''}`);
       }
     });
   }
@@ -139,14 +130,6 @@
   });
 </script>
 
-{#snippet envFile(path: string)}
-  <div class="env">
-    <span class="faint">Env-Datei</span>
-    <code class="grow ell" title={path}>{path}</code>
-    <button class="icon" aria-label="Pfad der Env-Datei kopieren" onclick={() => copyText(path, 'Pfad kopiert')}><Icon name="copy" size={14} /></button>
-  </div>
-{/snippet}
-
 <Modal {onclose} top="6vh">
   <div class="win localwin" role="dialog" aria-label="{workload.name} lokal starten" tabindex="-1">
     <header class="row">
@@ -158,44 +141,8 @@
       <div class="banner err">{problem}</div>
     {:else if !preview}
       <div class="mut">Lese die Konfiguration aus dem Cluster …</div>
-    {:else if result}
-      <div class="done" data-local-done>
-        <div class="donehead">
-          <span class="tick"><Icon name="check" size={17} /></span>
-          <b>{viaIde && result.written.length > 0 ? 'Eingerichtet' : 'Gestartet'}</b>
-          <Info label="Was ocdeck eingerichtet hat">
-            {#if viaIde && result.written.length > 0}
-              <p>Im Projekt liegen jetzt:</p>
-              <ul class="lslist">
-                {#each result.written as file (file)}<li><code>{file}</code></li>{/each}
-              </ul>
-              <p>Git sieht sie nicht (über <code>.git/info/exclude</code>). Braucht IntelliJ 2023.3 oder neuer; taucht die Konfiguration nicht auf: File › Reload All from Disk.</p>
-            {:else}
-              <p>Die Env-Datei enthält alle Variablen für deine App. Nur du kannst sie lesen; Werte aus Secrets stehen darin im Klartext.</p>
-            {/if}
-          </Info>
-        </div>
-        {#if viaIde && result.written.length > 0}
-          <ol class="steps">
-            <li><span>1</span>In IntelliJ <code>{result.run_config}</code> wählen</li>
-            <li>
-              <span>2</span>Run oder Debug drücken. ocdeck holt vorher die Werte und öffnet die Forwards{result.setup.intercept
-                ? ', danach gehen die Anfragen aus dem Cluster an deine App'
-                : ''}.
-            </li>
-          </ol>
-        {:else}
-          <ol class="steps">
-            <li><span>1</span>Die Forwards sind offen{result.setup.intercept ? ', die Umleitung startet' : ''}.</li>
-            <li><span>2</span>Starte deine App mit den Werten aus der Env-Datei.</li>
-          </ol>
-        {/if}
-        {@render envFile(result.env_file)}
-      </div>
-      <footer class="row">
-        <span class="sp"></span>
-        <button class="btn sm pri" onclick={onclose}>Fertig</button>
-      </footer>
+    {:else if done}
+      <LocalDone {...done} {onclose} />
     {:else}
       {#if otherUser}
         <div class="banner warn" data-other-user>Der Dienst läuft gerade lokal bei {otherUser}.</div>
@@ -210,86 +157,7 @@
             Env-Datei stehen sie im Klartext, nur für dich lesbar.
           </Info>
         </div>
-        <div class="tabs">
-          <button
-            class="tab"
-            class:on={tab === 'vars' && varFilter !== 'skipped'}
-            aria-expanded={tab === 'vars' && varFilter !== 'skipped'}
-            onclick={() => toggleVars(false)}
-          >
-            <Icon name="list" size={14} /><b>{preview.vars.length}</b> Variablen
-            {#if changedVars}<span class="lsbadge acc">{changedVars} angepasst</span>{/if}
-          </button>
-          {#if preview.links.length > 0}
-            <button class="tab" class:on={tab === 'links'} aria-expanded={tab === 'links'} onclick={() => toggle('links')}>
-              <Icon name="link" size={14} /><b>{preview.links.length}</b>
-              {preview.links.length === 1 ? 'Dienst' : 'Dienste'}
-            </button>
-          {/if}
-          {#if preview.files.length > 0}
-            <button class="tab" class:on={tab === 'files'} aria-expanded={tab === 'files'} onclick={() => toggle('files')}>
-              <Icon name="file" size={14} /><b>{preview.files.length}</b>
-              {preview.files.length === 1 ? 'Datei' : 'Dateien'}
-            </button>
-          {/if}
-          {#if preview.skipped.length > 0}
-            <button
-              class="tab warn"
-              class:on={tab === 'vars' && varFilter === 'skipped'}
-              aria-expanded={tab === 'vars' && varFilter === 'skipped'}
-              data-local-skipped
-              onclick={() => toggleVars(true)}
-            >
-              <Icon name="warn" size={14} /><b>{preview.skipped.length}</b> nicht übernommen
-            </button>
-          {/if}
-          {#if looseNotes.length > 0}
-            <button class="tab warn" class:on={tab === 'notes'} aria-expanded={tab === 'notes'} onclick={() => toggle('notes')}>
-              <Icon name="info" size={14} /><b>{looseNotes.length}</b>
-              {looseNotes.length === 1 ? 'Hinweis' : 'Hinweise'}
-            </button>
-          {/if}
-        </div>
-
-        {#if tab === 'vars'}
-          <LocalVars {preview} kind={workload.kind} bind:filter={varFilter} />
-        {:else if tab === 'links'}
-          <div class="box links" data-local-links>
-            {#each preview.links as l (`${l.namespace}/${l.pod ?? ''}/${l.service}:${l.port}`)}
-              {@const kept = keptNames(l)}
-              <code class="svc">{l.pod ? `${l.pod}.` : ''}{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port}</code>
-              <span class="line" aria-label="über einen Forward nach"></span>
-              {#if kept.length > 0}
-                <code class="local" title={kept.join('\n')} data-kept>Name bleibt</code>
-              {:else}
-                <code class="local">localhost:{l.local_port}</code>
-              {/if}
-              <span class="used">
-                {#each l.vars as name (name)}<span class="lsbadge">{name}</span>{/each}
-                {#if l.pod && l.vars.length === 0}<span class="lsbadge">Broker</span>{/if}
-              </span>
-            {/each}
-          </div>
-        {:else if tab === 'files'}
-          <div class="box" data-local-files>
-            {#each preview.files as f (f.pod_path)}
-              {@const fileNotes = preview.notes.filter((n) => n.about === f.pod_path)}
-              <div class="file">
-                <Icon name={f.secret ? 'lock' : 'file'} size={13} />
-                <code class="grow">{f.pod_path}</code>
-                {#if f.secret}<span class="lsbadge">Secret</span>{/if}
-                {#each fileNotes as n (n.text)}<span class="iconnote filenote"><Icon name="warn" size={12} />{n.text}</span>{/each}
-              </div>
-            {/each}
-            <div class="foot faint">Kopien unter <code title={preview.files_dir.path}>{preview.files_dir.short}</code></div>
-          </div>
-        {:else if tab === 'notes'}
-          <div class="box" data-local-notes>
-            {#each looseNotes as n (`${n.about} ${n.text}`)}
-              <div class="file"><Icon name="warn" size={13} /><code>{n.about}</code><span>{n.text}</span></div>
-            {/each}
-          </div>
-        {/if}
+        <LocalTaken {preview} namespace={target.namespace} kind={workload.kind} />
       </section>
 
       <section class="sec">
@@ -382,17 +250,7 @@
                 <p>Antwortet deine App 10 Minuten nicht oder endet ocdeck, läuft der Dienst von selbst wieder im Cluster.</p>
               </Info>
             </div>
-            <span class="faint hint">
-              {#if preview.protected}
-                Geht nicht: Der Cluster ist schreibgeschützt.
-              {:else if preview.debug}
-                Geht nicht, solange der Debugger läuft.
-              {:else if otherUser}
-                Geht nicht, {otherUser} hat ihn schon umgeleitet.
-              {:else}
-                Betrifft alle im Namespace, auch andere Entwickler.
-              {/if}
-            </span>
+            <span class="faint hint">{blocked ?? 'Betrifft alle im Namespace, auch andere Entwickler.'}</span>
           </div>
         </div>
       </section>
@@ -406,9 +264,9 @@
           class="btn sm"
           disabled={busy.on || !!otherUser}
           title="Forwards öffnen und die Env-Datei schreiben, ohne Run-Konfiguration"
-          onclick={() => setup(false)}>Ohne IntelliJ starten</button
+          onclick={() => setup(null)}>Ohne IntelliJ starten</button
         >
-        <button class="btn sm pri" disabled={busy.on || !found} onclick={() => setup(true)}>In IntelliJ einrichten</button>
+        <button class="btn sm pri" disabled={busy.on || !found} onclick={() => setup(found)}>In IntelliJ einrichten</button>
       </footer>
     {/if}
   </div>
@@ -450,109 +308,6 @@
     display: flex;
     align-items: center;
     gap: 5px;
-  }
-  /* Was aus dem Cluster kommt: Reiter mit Zahlen */
-  .tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .tab {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: none;
-    font-size: var(--fs-md);
-  }
-  .tab :global(svg) {
-    color: var(--fg3);
-  }
-  .tab b {
-    font-weight: 650;
-  }
-  .tab:hover {
-    border-color: var(--fg3);
-    background: var(--hover);
-  }
-  .tab.on {
-    border-color: var(--accent);
-    background: var(--active);
-  }
-  .tab.warn {
-    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
-  }
-  .tab.warn :global(svg) {
-    color: var(--warn);
-  }
-  .tab.warn.on {
-    border-color: var(--warn);
-  }
-  .filenote {
-    flex-basis: 100%;
-    padding-left: 19px;
-    color: var(--warn);
-  }
-  .links {
-    display: grid;
-    grid-template-columns: auto minmax(28px, 1fr) auto minmax(0, auto);
-    gap: 8px 10px;
-    align-items: center;
-    padding: 10px 12px;
-  }
-  .svc,
-  .local {
-    padding: 2px 7px;
-    border-radius: var(--r-sm);
-    white-space: nowrap;
-  }
-  .svc {
-    border: 1px solid var(--line);
-  }
-  .local {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-    color: var(--accent);
-  }
-  .line {
-    position: relative;
-    height: 1px;
-    background: linear-gradient(90deg, var(--line), var(--accent));
-  }
-  .line::after {
-    content: '';
-    position: absolute;
-    top: -3.5px;
-    right: -1px;
-    border: 4px solid transparent;
-    border-left: 6px solid var(--accent);
-    border-right: 0;
-  }
-  .used {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-  .file {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 7px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--line);
-  }
-  .file > :global(svg) {
-    color: var(--fg3);
-  }
-  .file code {
-    overflow-wrap: anywhere;
-  }
-  .foot {
-    padding: 7px 12px;
-    font-size: var(--fs-xs);
-    overflow-wrap: anywhere;
   }
   .found {
     display: flex;
@@ -598,61 +353,7 @@
   .intercept .switch {
     margin-top: 1px;
   }
-  .done {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .donehead {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: var(--fs-lg);
-  }
-  .steps {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .steps li {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-  }
-  .steps li > span {
-    display: inline-grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--active);
-    font-size: var(--fs-2xs);
-    font-weight: 700;
-    transform: translateY(-1px);
-  }
-  .env {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 6px 5px 10px;
-    border-radius: var(--r-md);
-    background: var(--code);
-  }
-  .env .faint {
-    font-size: var(--fs-sm);
-    white-space: nowrap;
-  }
   @media (max-width: 560px) {
-    .links {
-      grid-template-columns: auto minmax(20px, 1fr) auto;
-    }
-    .used {
-      grid-column: 1 / -1;
-    }
     .ports {
       grid-template-columns: auto auto;
     }
