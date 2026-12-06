@@ -510,12 +510,34 @@ mod tests {
         p.skipped.iter().find(|s| s.name == name).map(|s| s.reason.as_str())
     }
 
+    /// Kein Wert aus `secrets` steht offen im Plan: weder im Wert oder Wert im Pod einer Variablen, die
+    /// nicht als geheim gilt, noch bei dem, was ocdeck auslässt, noch in einem Hinweis. Gesucht wird
+    /// der ganze Wert; einen Teil davon oder was ocdeck daraus umschreibt (etwa einen Pfad), prüft ein
+    /// Test selbst.
+    pub(super) fn assert_secrets_hidden(p: &Plan, secrets: &HashMap<String, Value>) {
+        let from_secrets: Vec<String> = secrets
+            .values()
+            .flat_map(|s| crate::kube::secret_data(s).into_values())
+            .filter_map(|bytes| String::from_utf8(bytes).ok())
+            .filter(|v| !v.is_empty())
+            .collect();
+        assert!(!from_secrets.is_empty(), "ohne Text aus einem Secret prüfte das nichts");
+        let open = p.vars.iter().filter(|v| !v.secret).flat_map(|v| [Some(&v.value), v.pod_value.as_ref()]).flatten();
+        let reported = p.skipped.iter().flat_map(|s| [&s.name, &s.reason]).chain(p.notes.iter().flat_map(|n| [&n.about, &n.text]));
+        for shown in open.chain(reported) {
+            for value in &from_secrets {
+                assert!(!shown.contains(value.as_str()), "„{value}“ aus einem Secret steht offen in „{shown}“");
+            }
+        }
+    }
+
     #[test]
     fn values_come_from_configmaps_secrets_and_the_pod() {
-        let p = run(&fixture(), &BTreeMap::new());
+        let f = fixture();
+        let p = run(&f, &BTreeMap::new());
+        assert_secrets_hidden(&p, &f.secrets);
         assert_eq!(value(&p, "CFG_NAME"), "Kasse");
         assert_eq!(value(&p, "API_KEY"), "geheim");
-        assert!(var(&p, "API_KEY").unwrap().secret);
         assert_eq!(value(&p, "DB_PASSWORD"), "pw#1\"x");
         assert_eq!(var(&p, "DB_PASSWORD").unwrap().origin, Origin::Secret { name: "db".into() });
         assert_eq!(var(&p, "TEAM").unwrap().origin, Origin::Pod);
@@ -549,7 +571,9 @@ mod tests {
             spec["containers"][0]["args"] = args;
             spec["containers"][0]["volumeMounts"] = json!([{"name": "certs", "mountPath": "/etc/certs"}]);
             spec["volumes"] = json!([{"name": "certs", "secret": {"secretName": "certs"}}]);
-            plan_of(&workload, &secrets)
+            let p = plan_of(&workload, &secrets);
+            assert_secrets_hidden(&p, &secrets);
+            p
         };
         let secret = |p: &Plan, name: &str| var(p, name).unwrap_or_else(|| panic!("{name} fehlt")).secret;
         let password = json!({"name": "DB_PASSWORD", "valueFrom": {"secretKeyRef": {"name": "db", "key": "password"}}});
@@ -591,6 +615,8 @@ mod tests {
             ("files".to_string(), json!({"data": {"application.yml": b64("store: /etc/tls/geheim.jks\n")}})),
         ]);
         let p = plan_of(&workload, &secrets);
+        assert_secrets_hidden(&p, &secrets);
+        // Auch kein Teil davon, etwa der Pfad aus der Datei im Secret.
         let shown = format!("{:?} {:?}", p.skipped, p.notes);
         assert!(!shown.contains("geheim"), "{shown}");
         for name in ["STORE", "-Dtrust", "server.ssl.key-store"] {
@@ -618,7 +644,8 @@ mod tests {
         let v = var(&p, "SPRING_CONFIG_ADDITIONAL_LOCATION").unwrap();
         assert_eq!(v.value, "optional:file:/l/files/config/");
         assert_eq!(v.pod_value.as_deref(), Some("file:/etc/tls/extra.yml"));
-        assert!(v.secret && v.origin == Origin::Secret { name: "env".into() }, "{v:?}");
+        assert_eq!(v.origin, Origin::Secret { name: "env".into() });
+        assert_secrets_hidden(&p, &secrets);
     }
 
     #[test]
