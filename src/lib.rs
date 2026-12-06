@@ -47,22 +47,42 @@ pub struct Options {
     pub config_dir: PathBuf,
 }
 
-/// Standardordner: der Einstellungsordner des Systems, Unterordner `ocdeck`.
-pub fn default_config_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("ocdeck"))
+impl Options {
+    pub const DEFAULT_PORT: u16 = 4780;
+    pub const DEFAULT_OC: &'static str = "oc";
+    // Die Umgebungsvariablen, aus denen `from_env` liest; die Befehlszeile nimmt sie für ihre Schalter.
+    pub const PORT_VAR: &'static str = "OCDECK_PORT";
+    pub const OC_VAR: &'static str = "OCDECK_OC";
+    pub const CONFIG_DIR_VAR: &'static str = "OCDECK_CONFIG_DIR";
+
+    /// Ohne Befehlszeile, wie in der Fenster-Hülle: die Werte aus der Umgebung, sonst die Standardwerte.
+    pub fn from_env() -> Result<Self, Error> {
+        Ok(Self {
+            port: std::env::var(Self::PORT_VAR).ok().and_then(|p| p.parse().ok()).unwrap_or(Self::DEFAULT_PORT),
+            oc: std::env::var(Self::OC_VAR).unwrap_or_else(|_| Self::DEFAULT_OC.into()),
+            config_dir: config_dir(std::env::var_os(Self::CONFIG_DIR_VAR).map(PathBuf::from))?,
+        })
+    }
+}
+
+/// Der angegebene Ordner für Profile und Einstellungen, sonst der des Systems mit Unterordner `ocdeck`.
+pub fn config_dir(given: Option<PathBuf>) -> Result<PathBuf, Error> {
+    given
+        .or_else(|| dirs::config_dir().map(|d| d.join("ocdeck")))
+        .ok_or_else(|| Error::io("Kein Ordner für die Einstellungen gefunden. Bitte --config-dir angeben."))
 }
 
 /// Ein laufendes ocdeck.
 pub struct Instance {
     app: Arc<app::App>,
-    /// Start-Link für die Oberfläche, mit Token.
-    pub url: String,
+    /// Wie Befehlszeile und Oberfläche es erreichen.
+    pub runtime: runtime::Runtime,
     serve: JoinHandle<Result<(), Error>>,
 }
 
 /// Lädt Profile und Einstellungen, öffnet die lokale Schnittstelle und setzt die zuletzt
 /// laufenden Forwards fort.
-pub async fn launch(options: Options) -> Result<Instance, Error> {
+pub async fn launch(options: &Options) -> Result<Instance, Error> {
     let store = profiles::Store::load(&options.config_dir)?;
     let settings = settings::SettingsStore::load(&options.config_dir)?;
 
@@ -82,7 +102,7 @@ pub async fn launch(options: Options) -> Result<Instance, Error> {
         .unwrap_or_else(|| format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()));
 
     let (events, _) = broadcast::channel(512);
-    let oc = Arc::new(oc::Oc::new(options.oc, events.clone()));
+    let oc = Arc::new(oc::Oc::new(options.oc.clone(), events.clone()));
     let app = Arc::new(app::App {
         forwards: forward::ForwardManager::new(oc.clone(), events.clone()),
         debug: debug::Sessions::new(events.clone()),
@@ -113,13 +133,13 @@ pub async fn launch(options: Options) -> Result<Instance, Error> {
     app.remember_running();
 
     let runtime = runtime::Runtime { port, token, pid: std::process::id() };
-    runtime::write(&options.config_dir, &runtime)?;
+    runtime::write(&app.config_dir, &runtime)?;
     watch::forward_alerts(app.clone());
     watch::crash_watch(app.clone());
 
     let router = server::router(app.clone());
     let serve = tokio::spawn(async move { axum::serve(listener, router).await.map_err(|e| Error::io(e.to_string())) });
-    Ok(Instance { app, url: runtime.url(), serve })
+    Ok(Instance { app, runtime, serve })
 }
 
 impl Instance {

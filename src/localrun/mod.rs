@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::{net::TcpStream, task::JoinHandle};
 
 use crate::{
@@ -70,7 +70,7 @@ fn gone_after() -> Duration {
     duration_from_env("OCDECK_LOCAL_GONE_SECS", GONE_AFTER)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     /// Der Weiterleiter startet im Pod, der Tunnel steht noch nicht.
@@ -82,7 +82,7 @@ pub enum Phase {
 }
 
 /// Wie es um die Umleitung steht.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Redirect {
     pub phase: Phase,
     /// Ports der App im Pod und auf dem Rechner.
@@ -144,15 +144,21 @@ impl Redirect {
 }
 
 /// Ein Dienst, den die App über einen Forward erreicht.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LinkState {
     #[serde(flatten)]
     pub link: Link,
     pub forward_id: String,
 }
 
+impl LinkState {
+    pub fn key(&self) -> Key {
+        Key::new(Owner::Local, &self.forward_id)
+    }
+}
+
 /// Ein vorbereiteter lokaler Start.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
     #[serde(flatten)]
@@ -250,9 +256,10 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         .iter()
         .map(|l| LinkState { link: l.clone(), forward_id: link_forward_id(&w.context, l) })
         .collect();
-    for LinkState { link, forward_id } in &links {
+    for state in &links {
+        let link = &state.link;
         app.forwards.launch(Spec {
-            key: Key::new(Owner::Local, forward_id),
+            key: state.key(),
             context: w.context.clone(),
             namespace: link.namespace.clone(),
             target: link.target(),
