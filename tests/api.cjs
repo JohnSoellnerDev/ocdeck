@@ -162,10 +162,10 @@ async function podDetails() {
   // der aktuelle, sonst der vor dem Neustart. Die Läufe davor räumt der Cluster weg.
   let tail = null;
   const tailOk = await until(async () => {
-    const logs = (await get('/pod' + scope({ name: pod }))).body?.diagnosis?.logs;
-    if (!logs) return false;
-    const r = await get('/logs/tail' + scope({ name: pod, container: logs.container, previous: String(logs.previous) }));
-    tail = { logs, body: r.body };
+    const diagLogs = (await get('/pod' + scope({ name: pod }))).body?.diagnosis?.logs;
+    if (!diagLogs) return false;
+    const r = await get('/logs/tail' + scope({ name: pod, container: diagLogs.container, previous: String(diagLogs.previous) }));
+    tail = { diagLogs, body: r.body };
     return r.status === 200 && r.body.lines.some((l) => l.includes('SMTP_HOST'));
   }, 15000, 1000);
   check('Die letzten Zeilen des abgestürzten Laufs kommen einzeln', !!tailOk, JSON.stringify(tail));
@@ -731,8 +731,8 @@ async function debugging({ configDir }) {
   const originalLiveness = ordersDeploy().spec.template.spec.containers[0].livenessProbe;
   const debugStart = await api('POST', '/debug/start', ORDERS_API);
   const debugPort = debugStart.body?.port;
-  const debugging = ordersDeploy();
-  const debugBefore = JSON.parse(debugging.metadata.annotations?.['ocdeck/debug-before'] || '{}');
+  const patched = ordersDeploy();
+  const debugBefore = JSON.parse(patched.metadata.annotations?.['ocdeck/debug-before'] || '{}');
   check(
     'Debuggen schaltet den Agenten mit suspend=y ein',
     debugStart.status === 200 && debugPort >= 5005 && debugStart.body.ide === 'waiting' && agentEnv().includes('suspend=y,address=127.0.0.1:5005'),
@@ -740,7 +740,7 @@ async function debugging({ configDir }) {
   );
   check(
     '… nimmt die Liveness-Probe heraus und merkt sie sich',
-    !!originalLiveness && !debugging.spec.template.spec.containers[0].livenessProbe && JSON.stringify(debugBefore.livenessProbe) === JSON.stringify(originalLiveness),
+    !!originalLiveness && !patched.spec.template.spec.containers[0].livenessProbe && JSON.stringify(debugBefore.livenessProbe) === JSON.stringify(originalLiveness),
     JSON.stringify(debugBefore),
   );
   const debugFwd = async () => (await get('/forwards')).body.forwards.find((f) => f.profile_id === 'debug');
