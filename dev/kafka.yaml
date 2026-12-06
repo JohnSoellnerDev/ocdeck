@@ -104,6 +104,8 @@ spec:
           command: ["sleep", "infinity"]
           env:
             - {name: SPRING_KAFKA_BOOTSTRAP_SERVERS, value: "kafka-bootstrap.orders-dev.svc:9093"}
+            # Nennt einen Broker direkt, wie es manche Dienste für eine Prüfung beim Start tun.
+            - {name: KAFKA_FIRST_BROKER, value: "kafka-0.kafka-brokers.orders-dev.svc:9093"}
             - {name: SPRING_KAFKA_SECURITY_PROTOCOL, value: SSL}
             - {name: SPRING_KAFKA_SSL_KEY_STORE_TYPE, value: PKCS12}
             - {name: SPRING_KAFKA_SSL_KEY_STORE_LOCATION, value: "file:/etc/kafka-client/keystore.p12"}

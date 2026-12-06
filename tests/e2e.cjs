@@ -527,6 +527,16 @@ async function containerFiles(t) {
   await fwin.locator('.bar').getByRole('button', { name: 'Verwerfen' }).click();
   check('Verwerfen wechselt zur anderen Datei', !!(await until(async () => (await editor.inputValue()).includes('jeden Morgen'), 10000)));
 
+  // Scheitert das Lesen des Ordners, nennt „Gehe zu“ diesen Fehler, statt die Datei für fehlend zu halten.
+  const failure = 'Ordner im Test nicht lesbar';
+  await page.route(
+    (url) => url.pathname === '/api/files/list' && url.searchParams.get('paths') === '/app/data',
+    (route) => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: { kind: 'other', message: failure } }) }),
+    { times: 1 },
+  );
+  await go('/app/data/fehlt.txt');
+  await checkVisible('„Gehe zu“ zeigt den Fehler beim Lesen des Ordners, nicht „gibt es nicht“', 10000, page.locator('.toast', { hasText: failure }));
+
   await go('/app/config/application.yaml');
   await fwin.getByText('Nur lesbar').waitFor({ timeout: 10000 });
   check('Eingebundene ConfigMap ist nur lesbar', (await editor.getAttribute('readonly')) !== null && (await editor.inputValue()).includes('currency: EUR'));

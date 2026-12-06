@@ -96,6 +96,8 @@ async function scenario(shared, otherJava) {
   );
   const bootstrap = pv.body.links.find((l) => l.service === 'kafka-bootstrap' && !l.pod);
   check('… der Forward zum Service nennt die Variable, in der Kafka steht', !!bootstrap?.vars.includes('SPRING_KAFKA_BOOTSTRAP_SERVERS'), JSON.stringify(pv.body.links));
+  const firstBroker = pv.body.links.find((l) => l.pod === 'kafka-0');
+  check('… am Forward zu einem Broker hängt die Variable, die ihn direkt nennt', !!firstBroker?.vars.includes('KAFKA_FIRST_BROKER'), JSON.stringify(pv.body.links));
   check(
     'Der Agent kommt über JAVA_TOOL_OPTIONS dazu',
     /-javaagent:\S+\/local\/billing-worker\/ocdeck-hosts\.jar=\S+\/local\/billing-worker\/hosts\.txt$/.test(v('JAVA_TOOL_OPTIONS')?.value ?? '') && v('JAVA_TOOL_OPTIONS').changed,
