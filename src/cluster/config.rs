@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use base64::Engine;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -72,16 +71,8 @@ fn parse_secrets(v: &Value) -> Vec<SecretInfo> {
 
 /// Einzelner Wert aus `oc get secret NAME -o json`.
 fn secret_value(secret: &Value, key: &str) -> Result<SecretValue, Error> {
-    let raw = secret
-        .get("data")
-        .and_then(|d| d.get(key))
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::other(format!("Der Schlüssel „{key}“ fehlt in diesem Secret.")))?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(raw)
-        .map_err(|_| Error::other("Der Wert ist nicht lesbar kodiert."))?;
-    let size = bytes.len();
-    Ok(SecretValue { text: String::from_utf8(bytes).ok(), bytes: size })
+    let bytes = kube::secret_data(secret).remove(key).ok_or_else(|| Error::other(format!("Der Schlüssel „{key}“ fehlt in diesem Secret.")))?;
+    Ok(SecretValue { bytes: bytes.len(), text: String::from_utf8(bytes).ok() })
 }
 
 pub async fn configmaps(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ConfigMapInfo>, Error> {

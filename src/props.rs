@@ -11,7 +11,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use base64::Engine;
 use serde_json::Value;
 
 use crate::{
@@ -79,26 +78,12 @@ pub struct Resolved {
     pub sensitive: bool,
 }
 
-fn object_data(v: &Value, source: Source) -> Result<HashMap<String, String>, Error> {
-    let mut out = HashMap::new();
-    for (key, value) in v.get("data").and_then(Value::as_object).into_iter().flatten() {
-        let Some(raw) = value.as_str() else { continue };
-        let text = match source {
-            Source::ConfigMap => raw.to_string(),
-            Source::Secret => {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(raw)
-                    .map_err(|_| Error::other(format!("Der Wert von „{key}“ ist nicht lesbar kodiert.")))?;
-                match String::from_utf8(bytes) {
-                    Ok(t) => t,
-                    // Binäre Werte (Zertifikate, Keystores) passen nicht in eine Property-Zeile.
-                    Err(_) => continue,
-                }
-            }
-        };
-        out.insert(key.clone(), text);
+fn object_data(v: &Value, source: Source) -> HashMap<String, String> {
+    match source {
+        Source::ConfigMap => kube::text_pairs(v, "/data").into_iter().collect(),
+        // Binäre Werte (Zertifikate, Keystores) passen nicht in eine Property-Zeile.
+        Source::Secret => kube::secret_data(v).into_iter().filter_map(|(k, bytes)| Some((k, String::from_utf8(bytes).ok()?))).collect(),
     }
-    Ok(out)
 }
 
 /// Setzt Ports und die Werte aus dem Cluster ein.
@@ -112,7 +97,7 @@ pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, Error> {
         if !cache.contains_key(&id) {
             let kind = if lookup.source == Source::Secret { "secret" } else { "configmap" };
             let object = kube::get_json(oc, &profile.context, &profile.namespace, &[kind, &lookup.name]).await?;
-            cache.insert(id.clone(), object_data(&object, lookup.source)?);
+            cache.insert(id.clone(), object_data(&object, lookup.source));
         }
         let value = cache[&id]
             .get(&lookup.key)
@@ -188,10 +173,10 @@ mod tests {
     #[test]
     fn secrets_are_decoded_and_binary_values_skipped() {
         let json = json!({"data": {"password": "czNjcjN0Cg==", "keystore": "//79/A=="}});
-        let data = object_data(&json, Source::Secret).unwrap();
+        let data = object_data(&json, Source::Secret);
         assert_eq!(data.get("password").map(String::as_str), Some("s3cr3t\n"));
         assert!(!data.contains_key("keystore"));
-        let cm = object_data(&json!({"data": {"LOG_LEVEL": "INFO"}}), Source::ConfigMap).unwrap();
+        let cm = object_data(&json!({"data": {"LOG_LEVEL": "INFO"}}), Source::ConfigMap);
         assert_eq!(cm["LOG_LEVEL"], "INFO");
     }
 
