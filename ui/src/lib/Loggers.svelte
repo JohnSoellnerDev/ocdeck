@@ -3,15 +3,20 @@
   // bereiten Pods, bis sie neu starten. Gibt der Dienst /loggers nicht frei, holt ocdeck das auf
   // Wunsch nach; die Pods starten dafür neu.
   import { onMount } from 'svelte';
-  import { api } from './api';
+  import { api, workloadRef } from './api';
   import { attempt, Busy, errorText, notify } from './feedback.svelte';
   import { KIND_LABEL } from './format';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import { isProtected } from './state.svelte';
-  import type { LoggersReply, WorkloadInfo, WorkloadRef } from './types';
+  import type { LoggersReply, WorkloadInfo } from './types';
 
-  let { target, workload, onclose }: { target: WorkloadRef; workload: WorkloadInfo; onclose: () => void } = $props();
+  let {
+    context,
+    namespace,
+    workload,
+    onclose,
+  }: { context: string; namespace: string; workload: WorkloadInfo; onclose: () => void } = $props();
 
   /** Mehr Zeilen auf einmal liest niemand; die Suche grenzt ein. */
   const LIMIT = 60;
@@ -35,7 +40,8 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
-  const locked = $derived(isProtected(target.context));
+  const target = $derived(workloadRef(context, namespace, workload));
+  const locked = $derived(isProtected(context));
   const loggers = $derived(reply?.state === 'ready' ? reply.loggers : []);
 
   async function load() {
