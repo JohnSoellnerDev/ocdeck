@@ -8,10 +8,11 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// Auch der Client in `runtime` liest sie: Die Befehlszeile bekommt dieselbe Art wie die Oberfläche.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     /// `oc` wurde nicht gefunden oder ließ sich nicht starten.
@@ -30,8 +31,6 @@ pub enum ErrorKind {
     NoPod,
     /// Im Container gibt es schon etwas unter dem Namen, oder es wurde inzwischen geändert.
     Conflict,
-    /// Eine andere Ursache, etwa eine unerwartete Antwort von `oc`, vom Cluster oder aus dem Pod.
-    Other,
     /// Die Angaben sind ungültig, oder es geht gerade nicht (etwa Debuggen während einer Umleitung).
     Invalid,
     /// Ohne das Start-Token von ocdeck.
@@ -42,6 +41,10 @@ pub enum ErrorKind {
     Missing,
     /// Auf diesem Rechner ging etwas schief: Dateien, Ports, der Browser.
     Io,
+    /// Eine andere Ursache, etwa eine unerwartete Antwort von `oc`, vom Cluster oder aus dem Pod.
+    /// Auch jede Art, die erst ein neueres ocdeck kennt (deshalb steht sie am Ende).
+    #[serde(other)]
+    Other,
 }
 
 impl ErrorKind {
@@ -66,7 +69,7 @@ impl ErrorKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Error {
     pub kind: ErrorKind,
     pub message: String,

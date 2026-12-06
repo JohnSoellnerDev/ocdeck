@@ -5,17 +5,14 @@
 //! die Oberfläche und bekommt dieselben Antworten.
 
 use std::{
-    fs, io,
+    fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde::{
     de::{DeserializeOwned, IgnoredAny},
     Deserialize, Serialize,
-};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
 };
 
 pub use crate::{
@@ -23,7 +20,7 @@ pub use crate::{
     localrun::{LinkState, Run},
     profiles::{Profile, Started},
 };
-use crate::{disk, Error};
+use crate::{disk, http, Error};
 
 /// Ein laufendes ocdeck, wie es in `runtime.json` steht.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,6 +34,14 @@ pub struct Runtime {
 
 /// Die Version dieses Programms, wie sie ein ocdeck beim Start in `runtime.json` schreibt.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// So lange darf ocdeck für eine Auskunft brauchen. Lauscht auf dem Port aus einer veralteten
+/// `runtime.json` ein fremdes Programm, das nicht antwortet, gibt der Aufrufer danach auf.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+/// Eine Aktion hat keine Frist: Ihre Antwort kommt erst, wenn sie im Cluster erledigt ist, und
+/// schlösse der Client die Verbindung vorher, bräche ocdeck sie mittendrin ab. Ein Port, der so
+/// lange schweigt, ist es nicht: Vorher hat `running` mit `ANSWER_WAIT` geprüft, dass ocdeck antwortet.
+const ACTION_WAIT: Duration = Duration::MAX;
 
 fn file(dir: &Path) -> PathBuf {
     dir.join("runtime.json")
@@ -72,7 +77,7 @@ impl Runtime {
 
     /// Läuft unter diesen Angaben wirklich ein ocdeck?
     pub async fn alive(&self) -> bool {
-        self.request("GET", "/api/session").await.is_ok_and(|(status, _)| status == 200)
+        self.request("GET", "/api/session", ANSWER_WAIT).await.is_ok_and(|(status, _)| status == 200)
     }
 
     pub async fn profiles(&self) -> Result<Vec<Profile>, Error> {
@@ -80,7 +85,7 @@ impl Runtime {
         struct Body {
             profiles: Vec<Profile>,
         }
-        Ok(self.call::<Body>("GET", "/api/profiles").await?.profiles)
+        Ok(self.call::<Body>("GET", "/api/profiles", ANSWER_WAIT).await?.profiles)
     }
 
     pub async fn forwards(&self) -> Result<Vec<ForwardStatus>, Error> {
@@ -88,30 +93,30 @@ impl Runtime {
         struct Body {
             forwards: Vec<ForwardStatus>,
         }
-        Ok(self.call::<Body>("GET", "/api/forwards").await?.forwards)
+        Ok(self.call::<Body>("GET", "/api/forwards", ANSWER_WAIT).await?.forwards)
     }
 
     /// Die Antwort kommt erst, wenn das Profil schon läuft: Wer sie braucht, prüft vorher `same_version`.
     pub async fn start_profile(&self, id: &str) -> Result<Started, Error> {
-        self.call("POST", &format!("/api/profiles/{id}/start")).await
+        self.call("POST", &format!("/api/profiles/{id}/start"), ACTION_WAIT).await
     }
 
     pub async fn stop_profile(&self, id: &str) -> Result<(), Error> {
-        self.post(&format!("/api/profiles/{id}/stop")).await
+        self.post(&format!("/api/profiles/{id}/stop"), ACTION_WAIT).await
     }
 
     /// Die Antwort kommt erst, wenn Forwards und Umleitung schon stehen: vorher `same_version` prüfen.
     pub async fn prepare_local(&self, id: &str) -> Result<Run, Error> {
-        self.call("POST", &format!("/api/local/{id}/prepare")).await
+        self.call("POST", &format!("/api/local/{id}/prepare"), ACTION_WAIT).await
     }
 
     pub async fn stop_local(&self, id: &str) -> Result<(), Error> {
-        self.post(&format!("/api/local/{id}/stop")).await
+        self.post(&format!("/api/local/{id}/stop"), ACTION_WAIT).await
     }
 
     /// Bittet ocdeck, sich zu beenden. Es antwortet vorher; beendet ist es erst, wenn `alive` nicht mehr gilt.
     pub async fn quit(&self) -> Result<(), Error> {
-        self.post("/api/quit").await
+        self.post("/api/quit", ANSWER_WAIT).await
     }
 
     /// Fehler, wenn ocdeck in einer anderen Version läuft: Deren Antworten passen vielleicht nicht in
@@ -128,21 +133,17 @@ impl Runtime {
     }
 
     /// Eine Anfrage, aus deren Antwort der Aufrufer nichts braucht.
-    async fn post(&self, path: &str) -> Result<(), Error> {
-        self.call::<IgnoredAny>("POST", path).await.map(drop)
+    async fn post(&self, path: &str, wait: Duration) -> Result<(), Error> {
+        self.call::<IgnoredAny>("POST", path, wait).await.map(drop)
     }
 
-    /// Eine Anfrage, bei der alles außer Status 200 ein Fehler ist, mit der Meldung von ocdeck.
-    async fn call<T: DeserializeOwned>(&self, method: &str, path: &str) -> Result<T, Error> {
+    /// Eine Anfrage, bei der alles außer Status 200 ein Fehler ist, mit dem Fehler von ocdeck.
+    async fn call<T: DeserializeOwned>(&self, method: &str, path: &str, wait: Duration) -> Result<T, Error> {
         #[derive(Deserialize)]
         struct Failed {
-            error: Message,
+            error: Error,
         }
-        #[derive(Deserialize)]
-        struct Message {
-            message: String,
-        }
-        let (status, body) = self.request(method, path).await?;
+        let (status, body) = self.request(method, path, wait).await?;
         if status == 200 {
             serde_json::from_str(&body).map_err(|e| match self.same_version() {
                 Err(other) => other,
@@ -150,25 +151,15 @@ impl Runtime {
                 Ok(()) => Error::other(format!("Unerwartete Antwort von ocdeck ({e}). Läuft noch eine andere Version? Dann hilft `ocdeck quit`.")),
             })
         } else {
-            Err(serde_json::from_str::<Failed>(&body).map_or_else(|_| unexpected(), |f| Error::other(f.error.message)))
+            Err(serde_json::from_str::<Failed>(&body).map_or_else(|_| unexpected(), |f| f.error))
         }
     }
 
     /// Eine Anfrage ohne Körper an die lokale Schnittstelle. Liefert Statuscode und Antwort.
-    async fn request(&self, method: &str, path: &str) -> Result<(u16, String), Error> {
-        let err = |e: io::Error| Error::io(format!("ocdeck auf Port {} antwortet nicht: {e}", self.port));
-        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await.map_err(err)?;
-        let head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nx-ocdeck-token: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-            self.port, self.token
-        );
-        stream.write_all(head.as_bytes()).await.map_err(err)?;
-        let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).await.map_err(err)?;
-        let text = String::from_utf8_lossy(&raw);
-        let (head, body) = text.split_once("\r\n\r\n").ok_or_else(unexpected)?;
-        let status = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(unexpected)?;
-        Ok((status, body.to_string()))
+    async fn request(&self, method: &str, path: &str, wait: Duration) -> Result<(u16, String), Error> {
+        http::request(self.port, method, path, &[("x-ocdeck-token", &self.token)], None, wait)
+            .await
+            .map_err(|e| Error::io(format!("ocdeck auf Port {} antwortet nicht: {e}", self.port)))
     }
 }
 
@@ -221,6 +212,11 @@ mod tests {
             },
         }));
         assert_eq!(run.workload.target(), "deployment/orders-api");
+
+        let missing: Error = received(json!({"kind": "missing", "message": "Profil unbekannt."}));
+        assert_eq!(missing.kind, crate::ErrorKind::Missing);
+        let newer: Error = serde_json::from_value(json!({"kind": "erst_spaeter", "message": "x"})).unwrap();
+        assert_eq!(newer.kind, crate::ErrorKind::Other);
     }
 
     #[test]
