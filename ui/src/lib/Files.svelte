@@ -330,7 +330,7 @@
         <button class="btn sm" onclick={begin}>Erneut versuchen</button>
       </div>
     {:else if starting}
-      <div class="empty fempty faint">lädt …</div>
+      <div class="empty fempty">lädt …</div>
     {:else}
       <div class="body">
         <div class="treepane">
