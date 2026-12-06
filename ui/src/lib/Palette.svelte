@@ -21,7 +21,7 @@
     input?.focus();
     if (!ui.context) return;
     api.namespaces(ui.context).then(
-      (r) => (namespaces = r.namespaces.map((n) => n.name)),
+      (r) => (namespaces = r.namespaces),
       () => (namespaces = []),
     );
   });

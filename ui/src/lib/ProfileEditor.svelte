@@ -9,14 +9,14 @@
   import Icon from './Icon.svelte';
   import { latest } from './latest';
   import { ui } from './state.svelte';
-  import type { NamespaceInfo, ServiceInfo, WorkloadInfo } from './types';
+  import type { ServiceInfo, WorkloadInfo } from './types';
 
   // Der Editor wird nur gezeigt, solange es einen Entwurf gibt. Der leere Ersatz fängt den
   // Moment ab, in dem der Entwurf schon weg ist, die Ansicht aber noch abgebaut wird.
   const EMPTY: Draft = { id: null, name: '', context: '', namespace: '', forwards: [], properties_file: '' };
   const draft = $derived(ui.draft ?? EMPTY);
 
-  let namespaces = $state<NamespaceInfo[]>([]);
+  let namespaces = $state<string[]>([]);
   let services = $state<ServiceInfo[]>([]);
   let workloads = $state<WorkloadInfo[]>([]);
   let problem = $state<string | null>(null);
@@ -164,7 +164,7 @@
     </label>
   </div>
   <datalist id="ns-options">
-    {#each namespaces as n (n.name)}<option value={n.name}></option>{/each}
+    {#each namespaces as n (n)}<option value={n}></option>{/each}
   </datalist>
   <datalist id="target-options">
     {#each services as s (s.name)}<option value="svc/{s.name}"></option>{/each}

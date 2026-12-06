@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    kube::{self, items, text},
+    kube::{self, items, str_at, text},
     oc::Oc,
     Error,
 };
@@ -20,7 +20,6 @@ pub struct ConfigMapInfo {
 #[derive(Debug, PartialEq, Serialize)]
 pub struct SecretInfo {
     pub name: String,
-    pub kind: String,
     pub keys: Vec<String>,
 }
 
@@ -54,13 +53,11 @@ fn parse_configmaps(v: &Value) -> Vec<ConfigMapInfo> {
 fn parse_secrets(v: &Value) -> Vec<SecretInfo> {
     let mut out: Vec<SecretInfo> = items(v)
         .filter_map(|s| {
-            let kind = text(s, "/type").unwrap_or_else(|| "Opaque".into());
-            if kind == "kubernetes.io/service-account-token" || kind == "kubernetes.io/dockercfg" {
+            if matches!(str_at(s, "/type"), Some("kubernetes.io/service-account-token" | "kubernetes.io/dockercfg")) {
                 return None;
             }
             Some(SecretInfo {
                 name: text(s, "/metadata/name")?,
-                kind,
                 keys: s.get("data").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k.clone()).collect(),
             })
         })

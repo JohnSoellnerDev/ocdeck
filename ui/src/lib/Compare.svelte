@@ -39,7 +39,7 @@
     return latest(
       () => api.namespaces(c),
       (r) => {
-        choices = r.namespaces.map((n) => n.name).filter((n) => c !== context || n !== base);
+        choices = r.namespaces.filter((n) => c !== context || n !== base);
         if (!choices.includes(otherNamespace)) otherNamespace = sibling(base, choices);
       },
       {

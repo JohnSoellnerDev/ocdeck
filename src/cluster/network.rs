@@ -3,8 +3,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use super::OpenShift;
 use crate::{
-    kube::{self, items, list, port_at, str_at, text, PortRef},
+    kube::{self, items, list, port_at, str_at, text},
     oc::Oc,
     Error,
 };
@@ -13,14 +14,11 @@ use crate::{
 pub struct ServicePort {
     pub name: Option<String>,
     pub port: u16,
-    pub target_port: String,
-    pub protocol: String,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct ServiceInfo {
     pub name: String,
-    pub kind: String,
     pub ports: Vec<ServicePort>,
 }
 
@@ -31,21 +29,19 @@ pub struct RouteInfo {
     pub service: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct Network {
+    pub services: Vec<ServiceInfo>,
+    pub routes: Vec<RouteInfo>,
+}
+
 fn parse_services(v: &Value) -> Vec<ServiceInfo> {
     let mut out: Vec<ServiceInfo> = items(v)
         .filter_map(|s| {
             Some(ServiceInfo {
                 name: text(s, "/metadata/name")?,
-                kind: text(s, "/spec/type").unwrap_or_else(|| "ClusterIP".into()),
                 ports: list(s, "/spec/ports")
-                    .filter_map(|p| {
-                        Some(ServicePort {
-                            name: text(p, "/name").filter(|n| !n.is_empty()),
-                            port: port_at(p, "/port")?,
-                            target_port: PortRef::at(p, "/targetPort").map(|t| t.to_string()).unwrap_or_default(),
-                            protocol: text(p, "/protocol").unwrap_or_else(|| "TCP".into()),
-                        })
-                    })
+                    .filter_map(|p| Some(ServicePort { name: text(p, "/name").filter(|n| !n.is_empty()), port: port_at(p, "/port")? }))
                     .collect(),
             })
         })
@@ -71,12 +67,18 @@ fn parse_routes(v: &Value) -> Vec<RouteInfo> {
     out
 }
 
-pub async fn services(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<ServiceInfo>, Error> {
-    Ok(parse_services(&kube::get_json(oc, context, namespace, &["services"]).await?))
-}
-
-pub async fn routes(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<RouteInfo>, Error> {
-    Ok(parse_routes(&kube::get_json(oc, context, namespace, &["routes.route.openshift.io"]).await?))
+/// Services und, auf OpenShift, Routes; beides wird zugleich gelesen.
+pub async fn network(oc: &Oc, openshift: &OpenShift, context: &str, namespace: &str) -> Result<Network, Error> {
+    // Routes gibt es nur auf OpenShift. Lassen sie sich nicht lesen (etwa ohne Recht dazu), bleibt die
+    // Liste leer: Die Services sollen trotzdem kommen.
+    let routes = async {
+        if !openshift.is(context) {
+            return Vec::new();
+        }
+        kube::get_json(oc, context, namespace, &["routes.route.openshift.io"]).await.map(|v| parse_routes(&v)).unwrap_or_default()
+    };
+    let (services, routes) = tokio::join!(kube::get_json(oc, context, namespace, &["services"]), routes);
+    Ok(Network { services: parse_services(&services?), routes })
 }
 
 #[cfg(test)]
@@ -88,11 +90,9 @@ mod tests {
     fn services_list_their_ports() {
         let svc = json!({"items": [{"metadata": {"name": "postgres"}, "spec": {"type": "ClusterIP", "ports": [
             {"name": "pg", "port": 5432, "targetPort": "postgres", "protocol": "TCP"},
-            {"port": 9187, "targetPort": 9187}]}}]});
+            {"name": "", "port": 9187, "targetPort": 9187}]}}]});
         let s = parse_services(&svc).remove(0);
-        assert_eq!(s.ports.len(), 2);
-        assert_eq!((s.ports[0].port, s.ports[0].target_port.as_str()), (5432, "postgres"));
-        assert_eq!((s.ports[1].name.clone(), s.ports[1].target_port.as_str(), s.ports[1].protocol.as_str()), (None, "9187", "TCP"));
+        assert_eq!(s.ports, [ServicePort { name: Some("pg".into()), port: 5432 }, ServicePort { name: None, port: 9187 }]);
     }
 
     #[test]

@@ -20,12 +20,12 @@
     ui,
     type ExplorerTab,
   } from './state.svelte';
-  import type { NamespaceInfo, PodInfo, RouteInfo, ServiceInfo, WorkloadInfo } from './types';
+  import type { PodInfo, RouteInfo, ServiceInfo, WorkloadInfo } from './types';
 
   const REFRESH_MS = 5000;
   const LAST_KEY = 'ocdeck-last-namespace';
 
-  let namespaces = $state<NamespaceInfo[]>([]);
+  let namespaces = $state<string[]>([]);
   let nsProblem = $state<string | null>(null);
   let nsLoading = $state(false);
   let filter = $state('');
@@ -60,8 +60,8 @@
 
   const visible = $derived(
     namespaces
-      .filter((n) => n.name.includes(filter.trim().toLowerCase()))
-      .toSorted((a, b) => Number(isFav(b.name)) - Number(isFav(a.name)) || a.name.localeCompare(b.name)),
+      .filter((n) => n.includes(filter.trim().toLowerCase()))
+      .toSorted((a, b) => Number(isFav(b)) - Number(isFav(a)) || a.localeCompare(b)),
   );
 
   const tabs = $derived<[ExplorerTab, string, number | null][]>([
@@ -82,7 +82,7 @@
       namespaces = r.namespaces;
       const last = readJson<Record<string, string>>(LAST_KEY, {})[context];
       const fromKubeconfig = ui.contexts.find((c) => c.name === context)?.namespace;
-      const wanted = [ui.namespace, last, fromKubeconfig].find((n) => n && namespaces.some((x) => x.name === n));
+      const wanted = [ui.namespace, last, fromKubeconfig].find((n) => n && namespaces.includes(n));
       ui.namespace = wanted ?? null;
     } catch (e) {
       if (ui.context !== context) return;
@@ -181,14 +181,14 @@
     {:else if !nsLoading && namespaces.length === 0}
       <div class="note faint">Keine Namespaces</div>
     {/if}
-    {#each visible as n (n.name)}
-      <div class="nsrow" class:on={n.name === ui.namespace}>
-        <button class="nav grow" onclick={() => choose(n.name)}><span class="ell">{n.name}</span></button>
+    {#each visible as n (n)}
+      <div class="nsrow" class:on={n === ui.namespace}>
+        <button class="nav grow" onclick={() => choose(n)}><span class="ell">{n}</span></button>
         <button
           class="star"
-          class:fav={isFav(n.name)}
-          aria-label={isFav(n.name) ? 'Favorit entfernen' : 'Als Favorit merken'}
-          onclick={() => attempt(() => toggleFavorite(ui.context, n.name))}
+          class:fav={isFav(n)}
+          aria-label={isFav(n) ? 'Favorit entfernen' : 'Als Favorit merken'}
+          onclick={() => attempt(() => toggleFavorite(ui.context, n))}
         >
           <Icon name="star" size={14} />
         </button>

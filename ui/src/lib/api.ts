@@ -22,7 +22,6 @@ import type {
   LocalSetup,
   LocalSetupResult,
   LogMessage,
-  NamespaceInfo,
   PodDetail,
   PodInfo,
   Profile,
@@ -133,8 +132,7 @@ export const api = {
   contexts: () => call<{ contexts: ContextInfo[] }>('GET', '/contexts'),
   whoami: (context: string) => call<{ user: string }>('GET', '/whoami' + scope(context)),
   login: (context: string) => call<{ ok: true }>('POST', '/login', { context }),
-  namespaces: (context: string) =>
-    call<{ namespaces: NamespaceInfo[]; openshift: boolean }>('GET', '/namespaces' + scope(context)),
+  namespaces: (context: string) => call<{ namespaces: string[] }>('GET', '/namespaces' + scope(context)),
   pods: (context: string, namespace: string) => call<{ pods: PodInfo[] }>('GET', '/pods' + scope(context, namespace)),
   pod: (context: string, namespace: string, name: string) =>
     call<{ pod: PodDetail; events: EventInfo[]; diagnosis: Diagnosis | null }>('GET', '/pod' + query({ context, namespace, name })),
