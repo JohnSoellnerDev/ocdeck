@@ -28,9 +28,11 @@ use crate::{
 };
 
 /// So viel liest die Ansicht höchstens; größere Dateien gibt es nur zum Herunterladen.
-pub const READ_LIMIT: u64 = 2 * 1024 * 1024;
+const READ_LIMIT: u64 = 2 * 1024 * 1024;
 /// Mehr Einträge zeigt ein Ordner nicht an.
 const MAX_ENTRIES: usize = 5000;
+/// So viel liest ein Download auf einmal aus `oc exec`.
+const CHUNK: usize = 64 * 1024;
 /// Wie lange ein Download-Link gilt.
 const TICKET_LIFETIME: Duration = Duration::from_secs(60);
 /// Hochladen darf dauern; der Rest hat die übliche Wartezeit von `oc`.
@@ -39,9 +41,11 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Listet die Ordner aus den Argumenten. `.` steht für das Arbeitsverzeichnis des Containers.
 /// Je Ordner eine Zeile `D pfad`, dann `S modus größe zeit nutzer gruppe uid gid name` je Eintrag
 /// (ohne `stat`: `F art name`), dann `L art name` je Verweis mit dem, worauf er zeigt.
-/// `X grund`, wenn sich der Ordner nicht lesen lässt.
-const LIST: &str = r#"for d do
-  [ "$d" = . ] && d=$(pwd)
+/// `X grund`, wenn sich der Ordner nicht lesen lässt. Namen schreibt das Skript mit `printf`, weil
+/// `echo` in dash Backslashes in ihnen deutet.
+const LIST: &str = r#"w=$(pwd)
+for d do
+  [ "$d" = . ] && d=$w
   printf 'D %s\n' "$d"
   if ! cd "$d" 2>/dev/null; then
     if [ ! -e "$d" ]; then echo X missing; elif [ ! -d "$d" ]; then echo X notdir; else echo X denied; fi
@@ -52,12 +56,14 @@ const LIST: &str = r#"for d do
     stat -c 'S %f %s %Y %U %G %u %g %n' -- * .[!.]* ..?* 2>/dev/null
   else
     for f in * .[!.]* ..?*; do
-      if [ -L "$f" ]; then echo "F l $f"; elif [ -d "$f" ]; then echo "F d $f"; elif [ -e "$f" ]; then echo "F f $f"; fi
+      if [ -L "$f" ]; then k=l; elif [ -d "$f" ]; then k=d; elif [ -e "$f" ]; then k=f; else continue; fi
+      printf 'F %s %s\n' "$k" "$f"
     done
   fi
   for f in * .[!.]* ..?*; do
     [ -L "$f" ] || continue
-    if [ -d "$f" ]; then echo "L d $f"; elif [ -e "$f" ]; then echo "L f $f"; else echo "L x $f"; fi
+    if [ -d "$f" ]; then k=d; elif [ -e "$f" ]; then k=f; else k=x; fi
+    printf 'L %s %s\n' "$k" "$f"
   done
 done"#;
 
@@ -232,7 +238,7 @@ fn listing_error(code: &str) -> String {
 }
 
 /// Zerlegt die Ausgabe von `LIST` in einzelne Ordner.
-pub fn parse_listing(out: &str) -> Vec<Listing> {
+fn parse_listing(out: &str) -> Vec<Listing> {
     let mut listings: Vec<Listing> = Vec::new();
     let mut targets: Vec<HashMap<String, Kind>> = Vec::new();
     for line in out.lines() {
@@ -274,7 +280,7 @@ pub fn parse_listing(out: &str) -> Vec<Listing> {
 }
 
 /// Übersetzt die Fehlerausgabe der Skripte und von `oc exec` in eine Meldung.
-pub fn explain(stderr: &str, status: ExitStatus) -> Error {
+fn explain(stderr: &str, status: ExitStatus) -> Error {
     let marker = stderr.lines().find_map(|l| l.trim().strip_prefix("ocdeck:"));
     let (kind, message) = match marker {
         Some("missing") => (ErrorKind::NotFound, "Das gibt es im Container nicht (mehr)."),
@@ -342,7 +348,7 @@ pub struct Content {
 }
 
 /// Wertet die Ausgabe von `READ` aus.
-pub fn parse_content(path: &str, out: &[u8]) -> Content {
+fn parse_content(path: &str, out: &[u8]) -> Content {
     let (header, body) = match out.iter().position(|b| *b == b'\n') {
         Some(at) => (&out[..at], &out[at + 1..]),
         None => (out, &[][..]),
@@ -514,7 +520,7 @@ impl Pump {
         if self.done {
             return None;
         }
-        let mut buffer = vec![0u8; 64 * 1024];
+        let mut buffer = vec![0u8; CHUNK];
         match self.stdout.read(&mut buffer).await {
             Ok(0) => {
                 // Ein Fehler am Ende steht nur im Protokoll: Der Browser hat schon Daten bekommen.
@@ -550,7 +556,7 @@ pub async fn download(
     let (mut child, entry) = oc.start(&download.target.exec(&[], &sh(OUT, &download.out_args(false))), |_| {})?;
     let mut stdout = child.stdout.take().expect("Ausgabe ist umgeleitet");
     let stderr = Stderr::drain(child.stderr.take().expect("Fehlerausgabe ist umgeleitet"));
-    let mut buffer = vec![0u8; 64 * 1024];
+    let mut buffer = vec![0u8; CHUNK];
     let read = tokio::time::timeout(RUN_TIMEOUT, stdout.read(&mut buffer)).await;
     let mut pump = Pump { entry, child, stdout, stderr, done: false };
     let first = match read {
@@ -658,6 +664,29 @@ mod tests {
         let kinds: Vec<(&str, Kind, bool)> = listings[0].entries.iter().map(|e| (e.name.as_str(), e.kind, e.link)).collect();
         assert_eq!(kinds, [("bin", Kind::Dir, false), ("lib", Kind::Dir, true), ("init", Kind::File, false)]);
         assert_eq!(listings[0].entries[0].size, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_list_script_finds_the_working_directory_after_other_folders_and_keeps_backslashes() {
+        use crate::disk::TempDir;
+        use std::{fs, path::Path, process::Command};
+
+        let dir = TempDir::new("files-list");
+        fs::create_dir(dir.join("sub")).unwrap();
+        std::os::unix::fs::symlink("sub", dir.join(r"a\cb")).unwrap();
+        // Ohne `stat` im PATH meldet das Skript die Einträge als `F`-Zeilen.
+        let out = Command::new("/bin/sh")
+            .args(&sh(LIST, &["/", "."])[1..])
+            .current_dir(&*dir)
+            .env("PATH", "/ocdeck-ohne-programme")
+            .env_remove("PWD")
+            .output()
+            .unwrap();
+        let listings = parse_listing(&String::from_utf8(out.stdout).unwrap());
+        assert_eq!(Path::new(&listings[1].path), fs::canonicalize(&*dir).unwrap());
+        let kinds: Vec<(&str, Kind, bool)> = listings[1].entries.iter().map(|e| (e.name.as_str(), e.kind, e.link)).collect();
+        assert_eq!(kinds, [(r"a\cb", Kind::Dir, true), ("sub", Kind::Dir, false)]);
     }
 
     #[test]
