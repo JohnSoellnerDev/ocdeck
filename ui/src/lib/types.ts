@@ -79,9 +79,14 @@ export type Diagnosis = {
   logs: { container: string; previous: boolean } | null;
 };
 
+/** Ein Workload, wie der Kern ihn in Anfragen und Antworten nennt; `target` etwa `deployment/orders-api`. */
+export type WorkloadRef = { context: string; namespace: string; target: string };
+
 export type WorkloadInfo = {
   kind: 'deploy' | 'sts' | 'dc';
   name: string;
+  /** So nennt ihn ein `WorkloadRef`. */
+  target: string;
   replicas: number;
   ready: number;
   images: string[];
@@ -123,10 +128,7 @@ export type LocalSkipped = { name: string; reason: string };
 export type LocalNote = { about: string; text: string };
 
 /** Ein gemerkter lokaler Start. `ports`: Ports der App im Pod, die lokal anders liegen. */
-export type LocalSetup = {
-  context: string;
-  namespace: string;
-  target: string;
+export type LocalSetup = WorkloadRef & {
   project: string;
   main_class: string;
   module: string;
@@ -167,11 +169,8 @@ export type LocalProject = { main_class: string; module: string };
 export type LocalSetupResult = { id: string; setup: LocalSetup; written: string[]; env_file: string; run_config: string };
 
 /** Ein vorbereiteter lokaler Start in diesem ocdeck. */
-export type LocalRun = {
+export type LocalRun = WorkloadRef & {
   id: string;
-  context: string;
-  namespace: string;
-  target: string;
   env_file: string;
   links: (LocalLink & { forward_id: string })[];
   hosts: LocalHost[];
@@ -193,10 +192,7 @@ export type LocalRun = {
 };
 
 /** Eine Debug-Sitzung: Forward zum Agenten, die IDE wartet auf `port`. */
-export type DebugSession = {
-  context: string;
-  namespace: string;
-  target: string;
+export type DebugSession = WorkloadRef & {
   port: number;
   forward_id: string;
   /** `foreign`: Auf dem Port lauscht ein Programm, das kein Debugger ist. */

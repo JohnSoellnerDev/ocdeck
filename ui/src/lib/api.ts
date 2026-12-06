@@ -35,6 +35,7 @@ import type {
   Settings,
   Started,
   WorkloadInfo,
+  WorkloadRef,
   Written,
 } from './types';
 
@@ -100,14 +101,7 @@ const send = <T>(method: string, path: string, body: BodyInit) => request<T>(met
 const query = (params: Record<string, string>) => '?' + new URLSearchParams(params).toString();
 const scope = (context: string, namespace?: string) => query(namespace === undefined ? { context } : { context, namespace });
 
-export type WorkloadRef = { context: string; namespace: string; kind: WorkloadInfo['kind']; name: string };
-
-export const workloadRef = (context: string, namespace: string, w: Pick<WorkloadInfo, 'kind' | 'name'>): WorkloadRef => ({
-  context,
-  namespace,
-  kind: w.kind,
-  name: w.name,
-});
+export const workloadRef = (context: string, namespace: string, w: WorkloadInfo): WorkloadRef => ({ context, namespace, target: w.target });
 
 /** Ein Container, in dessen Dateien gelesen wird; `name` ist der Pod. */
 export type FileTarget = { context: string; namespace: string; name: string; container: string };

@@ -3,15 +3,15 @@
   // bereiten Pods, bis sie neu starten. Gibt der Dienst /loggers nicht frei, holt ocdeck das auf
   // Wunsch nach; die Pods starten dafür neu.
   import { onMount } from 'svelte';
-  import { api, type WorkloadRef } from './api';
+  import { api } from './api';
   import { attempt, Busy, errorText, notify } from './feedback.svelte';
   import { KIND_LABEL } from './format';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import { isProtected } from './state.svelte';
-  import type { LoggersReply } from './types';
+  import type { LoggersReply, WorkloadInfo, WorkloadRef } from './types';
 
-  let { target, onclose }: { target: WorkloadRef; onclose: () => void } = $props();
+  let { target, workload, onclose }: { target: WorkloadRef; workload: WorkloadInfo; onclose: () => void } = $props();
 
   /** Mehr Zeilen auf einmal liest niemand; die Suche grenzt ein. */
   const LIMIT = 60;
@@ -90,7 +90,7 @@
   const expose = () =>
     busy.run(async () => {
       if (await attempt(() => api.exposeLoggers(target))) {
-        notify(`${target.name} startet mit freigegebenem /loggers neu`);
+        notify(`${workload.name} startet mit freigegebenem /loggers neu`);
         pollUntil = Date.now() + RESTART_WAIT;
         gaveUp = false;
       }
@@ -98,14 +98,14 @@
     });
 
   async function conceal() {
-    if (await busy.run(() => api.concealLoggers(target), `${target.name} startet ohne Freigabe neu`)) onclose();
+    if (await busy.run(() => api.concealLoggers(target), `${workload.name} startet ohne Freigabe neu`)) onclose();
   }
 </script>
 
 <Modal {onclose}>
-  <div class="win logwin" role="dialog" aria-label="Log-Level von {target.name}" tabindex="-1">
+  <div class="win logwin" role="dialog" aria-label="Log-Level von {workload.name}" tabindex="-1">
     <header class="row">
-      <h2 class="grow ell">Log-Level · {target.name}</h2>
+      <h2 class="grow ell">Log-Level · {workload.name}</h2>
       <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
     </header>
     {#if failure}
@@ -133,7 +133,7 @@
             <button class="btn pri" disabled={busy.on} onclick={expose}>Freigeben und neu starten</button>
           </div>
           <div class="faint">
-            Setzt MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE am {KIND_LABEL[target.kind]}, bis du die Freigabe beendest.
+            Setzt MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE am {KIND_LABEL[workload.kind]}, bis du die Freigabe beendest.
           </div>
         {/if}
       {/if}

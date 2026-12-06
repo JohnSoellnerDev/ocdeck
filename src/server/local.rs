@@ -21,7 +21,7 @@ use crate::{
 /// weil serde Zahlen als Schlüssel dort nicht umwandelt.
 #[derive(Deserialize)]
 pub(super) struct LocalInput {
-    /// Der Workload in `context`, `namespace`, `kind` und `name`, geprüft wie in jeder anderen Anfrage.
+    /// Der Workload in `context`, `namespace` und `target`, geprüft wie in jeder anderen Anfrage.
     #[serde(flatten)]
     scope: Scope,
     #[serde(default)]

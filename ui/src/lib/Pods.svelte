@@ -125,12 +125,12 @@
             class:active={w.loggers_exposed}
             aria-label="Log-Level von {g.name}"
             title={w.loggers_exposed ? 'Log-Level · /loggers von ocdeck freigegeben' : 'Log-Level'}
-            onclick={() => (ui.dialog = { kind: 'loggers', target: ref(w) })}
+            onclick={() => (ui.dialog = { kind: 'loggers', target: ref(w), workload: w })}
           >
             <Icon name="levels" size={14} />
           </button>
         {/if}
-        <button class="icon" aria-label="{g.name} lokal starten" title="Lokal starten" onclick={() => (ui.dialog = { kind: 'local', target: ref(w) })}>
+        <button class="icon" aria-label="{g.name} lokal starten" title="Lokal starten" onclick={() => (ui.dialog = { kind: 'local', target: ref(w), workload: w })}>
           <Icon name="laptop" size={14} />
         </button>
         <button class="icon" aria-label="Logs von {g.name}" title="Logs" onclick={() => showLogs(g.name)}>

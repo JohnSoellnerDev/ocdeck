@@ -33,7 +33,7 @@ const HIDDEN: &str = "••••••";
 
 /// Eine Kennung für einen neuen lokalen Start: der Name des Workloads, bei Bedarf mit Namespace.
 pub fn new_id(setups: &BTreeMap<String, LocalSetup>, w: &WorkloadRef) -> String {
-    if let Some((id, _)) = setups.iter().find(|(_, s)| s.workload().as_ref() == Some(w)) {
+    if let Some((id, _)) = setups.iter().find(|(_, s)| s.workload == *w) {
         return id.clone();
     }
     let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>();
@@ -244,7 +244,7 @@ struct AppPort {
 pub async fn preview(app: &App, w: &WorkloadRef, ports: BTreeMap<u16, u16>) -> Result<Preview, Error> {
     let settings = app.settings.get();
     let id = new_id(&settings.local, w);
-    let setup = settings.local.get(&id).filter(|s| s.workload().as_ref() == Some(w)).cloned();
+    let setup = settings.local.get(&id).filter(|s| s.workload == *w).cloned();
     let ports = if ports.is_empty() { setup.as_ref().map(|s| s.ports.clone()).unwrap_or_default() } else { ports };
     let Computed { mut plan, workload, container, paths } = compute(app, &id, w, &ports).await?;
     for var in plan.vars.iter_mut().filter(|v| v.secret) {
@@ -314,9 +314,7 @@ pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, E
     }
     let id = new_id(&app.settings.get().local, w);
     let mut setup = LocalSetup {
-        context: w.context.clone(),
-        namespace: w.namespace.clone(),
-        target: w.target(),
+        workload: w.clone(),
         project: choice.project.trim().to_string(),
         main_class: choice.main_class.trim().to_string(),
         module: choice.module.trim().to_string(),
@@ -370,8 +368,15 @@ pub async fn remove(app: &Arc<App>, id: &str) -> Result<(), Error> {
 mod tests {
     use super::*;
 
-    fn setup(context: &str, namespace: &str, target: &str) -> LocalSetup {
-        LocalSetup { context: context.into(), namespace: namespace.into(), target: target.into(), ..LocalSetup::default() }
+    fn setup(workload: WorkloadRef) -> LocalSetup {
+        LocalSetup {
+            workload,
+            project: String::new(),
+            main_class: String::new(),
+            module: String::new(),
+            intercept: false,
+            ports: BTreeMap::new(),
+        }
     }
 
     #[test]
@@ -379,10 +384,10 @@ mod tests {
         let orders_api = |context: &str| WorkloadRef::parse(context, "orders", "deployment/orders-api").unwrap();
         let mut setups = BTreeMap::new();
         assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api");
-        setups.insert("orders-api".to_string(), setup("dev", "orders", "deployment/orders-api"));
+        setups.insert("orders-api".to_string(), setup(orders_api("dev")));
         assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api", "derselbe Workload behält seine Kennung");
         assert_eq!(new_id(&setups, &orders_api("test")), "orders-api-orders");
-        setups.insert("orders-api-orders".to_string(), setup("test", "orders", "deployment/orders-api"));
+        setups.insert("orders-api-orders".to_string(), setup(orders_api("test")));
         assert_eq!(new_id(&setups, &orders_api("prod")), "orders-api-2");
         assert!(valid_id("orders-api-2") && !valid_id("../x") && !valid_id(""));
     }

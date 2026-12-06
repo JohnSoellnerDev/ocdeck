@@ -1,6 +1,6 @@
 // Gemeinsamer Zustand der Oberfläche und die Aktionen darauf.
 
-import { api, ApiError, inApp, initToken, subscribe, type WorkloadRef } from './api';
+import { api, ApiError, inApp, initToken, subscribe } from './api';
 import type { Draft } from './draft';
 import { attempt, Busy, copyText, describe, errorText, notify, type Problem } from './feedback.svelte';
 import { STATE_TONE, type Tone } from './format';
@@ -17,6 +17,8 @@ import type {
   Profile,
   ServerEvent,
   Settings,
+  WorkloadInfo,
+  WorkloadRef,
 } from './types';
 
 export type ExplorerTab = 'pods' | 'services' | 'routes' | 'config' | 'logs' | 'compare';
@@ -29,7 +31,7 @@ export type Dialog =
   | { kind: 'palette' }
   | { kind: 'import' }
   | { kind: 'shell' | 'files'; session: PodSession }
-  | { kind: 'loggers' | 'local'; target: WorkloadRef };
+  | { kind: 'loggers' | 'local'; target: WorkloadRef; workload: WorkloadInfo };
 
 export type UiState = {
   tokenMissing: boolean;
@@ -135,12 +137,9 @@ const fwKey = (profileId: string, forwardId: string) => `${profileId}:${forwardI
 const DEBUG_OWNER = 'debug';
 const LOCAL_OWNER = 'local';
 
-/** So nennt `oc` die Arten von Workloads. */
-const RESOURCE: Record<WorkloadRef['kind'], string> = { deploy: 'deployment', sts: 'statefulset', dc: 'deploymentconfig' };
-
 /** Gehört ein Eintrag des Kerns, etwa ein Debug-Forward, zu diesem Workload? */
-const sameWorkload = (w: WorkloadRef) => (x: { context: string; namespace: string; target: string }) =>
-  x.context === w.context && x.namespace === w.namespace && x.target === `${RESOURCE[w.kind]}/${w.name}`;
+const sameWorkload = (w: WorkloadRef) => (x: WorkloadRef) =>
+  x.context === w.context && x.namespace === w.namespace && x.target === w.target;
 
 /** Der offene Debug-Forward eines Workloads. */
 export const debugSession = (w: WorkloadRef): DebugSession | null => ui.debug.find(sameWorkload(w)) ?? null;

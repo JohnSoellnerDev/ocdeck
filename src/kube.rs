@@ -183,6 +183,11 @@ impl WorkloadKind {
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.short() == name || k.resource() == name)
     }
+
+    /// So nennt `oc` den Workload `name` dieser Art, etwa `deployment/orders-api`.
+    pub fn target(self, name: &str) -> String {
+        format!("{}/{name}", self.resource())
+    }
 }
 
 impl Serialize for WorkloadKind {
@@ -210,7 +215,7 @@ impl WorkloadRef {
 
     /// So nennt `oc` den Workload, etwa `deployment/orders-api`.
     pub fn target(&self) -> String {
-        format!("{}/{}", self.kind.resource(), self.name)
+        self.kind.target(&self.name)
     }
 
     /// Kennung über Cluster und Namespace hinweg, etwa für Zwischenspeicher und gemerkte Ports.

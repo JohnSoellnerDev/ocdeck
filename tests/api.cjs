@@ -269,11 +269,11 @@ run(
     // --- Benachrichtigungen ---
     await api('POST', `/profiles/${profile.id}/forwards/${profile.forwards[2].id}/start`);
     await until(async () => (await forwardsOf(profile.id)).some((f) => f.forward_id === profile.forwards[2].id && f.state === 'active'), 20000);
-    const scaled = await api('POST', '/workloads/scale', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service', replicas: 0 });
+    const scaled = await api('POST', '/workloads/scale', { context: CONTEXT, namespace: NS, target: 'deployment/ledger-service', replicas: 0 });
     check('Skalieren über die Schnittstelle', scaled.status === 200);
     const alerted = await until(() => /SIT payments: deploy\/ledger-service ist unterbrochen/.test(notices()), 30000);
     check('Dauerhaft unterbrochener Forward wird gemeldet', !!alerted, notices().trim().split('\n').pop());
-    await api('POST', '/workloads/scale', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service', replicas: 1 });
+    await api('POST', '/workloads/scale', { context: CONTEXT, namespace: NS, target: 'deployment/ledger-service', replicas: 1 });
     const back = await until(async () => (await httpGet(LEDGER_PORT)) === 'ledger-service in payments-dev', 60000, 500);
     check('Kommt der Pod zurück, steht der Forward wieder', !!back);
     check('Ein kurzer Pod-Wechsel wurde vorhin nicht gemeldet', !/payment-api ist unterbrochen/.test(notices()));
@@ -291,8 +291,8 @@ run(
     // --- Schreibschutz ---
     await api('PUT', '/settings', { protected_contexts: [CONTEXT] });
     const blockedDelete = await api('POST', '/pods/delete', { context: CONTEXT, namespace: NS, name: podsOf('redis')[0] });
-    const blockedScale = await api('POST', '/workloads/scale', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service', replicas: 3 });
-    const blockedRestart = await api('POST', '/workloads/restart', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service' });
+    const blockedScale = await api('POST', '/workloads/scale', { context: CONTEXT, namespace: NS, target: 'deployment/ledger-service', replicas: 3 });
+    const blockedRestart = await api('POST', '/workloads/restart', { context: CONTEXT, namespace: NS, target: 'deployment/ledger-service' });
     check('Schreibschutz blockt Löschen, Skalieren und Neustart', [blockedDelete, blockedScale, blockedRestart].every((r) => r.status === 403 && r.body.error.kind === 'protected'));
     const wsUrl = (extra) => `ws://127.0.0.1:${PORT}/api/shell` + scope({ name: podsOf('redis')[0], ...extra });
     const wsResult = (url) =>
@@ -302,11 +302,11 @@ run(
         ws.onerror = () => resolve('abgewiesen');
       });
     check('Schreibschutz blockt auch das Terminal', (await wsResult(wsUrl({ token: TOKEN }))) === 'abgewiesen');
-    const ordersApi = { context: CONTEXT, namespace: ORDERS, kind: 'deploy', name: 'orders-api' };
+    const ordersApi = { context: CONTEXT, namespace: ORDERS, target: 'deployment/orders-api' };
     const blockedDebug = await api('POST', '/debug/start', ordersApi);
     const blockedLevel = await api('POST', '/loggers', { ...ordersApi, logger: 'ROOT', level: 'DEBUG' });
-    const blockedExpose = await api('POST', '/loggers/expose', { ...ordersApi, name: 'shipping-api' });
-    const blockedConceal = await api('POST', '/loggers/conceal', { ...ordersApi, name: 'shipping-api' });
+    const blockedExpose = await api('POST', '/loggers/expose', { ...ordersApi, target: 'deployment/shipping-api' });
+    const blockedConceal = await api('POST', '/loggers/conceal', { ...ordersApi, target: 'deployment/shipping-api' });
     check(
       'Schreibschutz blockt Debugger, Log-Level und die Freigabe von /loggers',
       [blockedDebug, blockedLevel, blockedExpose, blockedConceal].every((r) => r.status === 403 && r.body.error.kind === 'protected'),
@@ -316,7 +316,7 @@ run(
 
     // --- Neustart eines Deployments ---
     const before = podsOf('ledger-service').join();
-    const restarted = await api('POST', '/workloads/restart', { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'ledger-service' });
+    const restarted = await api('POST', '/workloads/restart', { context: CONTEXT, namespace: NS, target: 'deployment/ledger-service' });
     const replaced = await until(() => podsOf('ledger-service').join() !== before, 30000, 500);
     check('Neustart eines Deployments tauscht die Pods', restarted.status === 200 && !!replaced);
 
@@ -603,7 +603,7 @@ run(
 
     // --- Log-Level zur Laufzeit ---
     oc('rollout', 'status', 'deploy/orders-api', '-n', ORDERS, '--timeout=300s');
-    const levelList = await get('/loggers' + ordersScope({ kind: 'deploy', name: 'orders-api' }));
+    const levelList = await get('/loggers' + ordersScope({ target: 'deployment/orders-api' }));
     const loggerNames = (levelList.body?.loggers || []).map((l) => l.name);
     check('Log-Level: Logger und Gruppen aus dem Actuator', levelList.status === 200 && levelList.body.pods === 1 && loggerNames[0] === 'ROOT' && levelList.body.loggers.some((l) => l.group && l.name === 'sql'), JSON.stringify(levelList.body).slice(0, 200));
     const setLevel = (logger, level) => api('POST', '/loggers', { ...ordersApi, logger, level });
@@ -614,15 +614,15 @@ run(
     const setRes = await setLevel('com.example.orders.OrderRepository', 'DEBUG');
     check('Log-Level setzen', setRes.status === 200 && setRes.body.pods === 1 && setRes.body.failed.length === 0, JSON.stringify(setRes.body));
     check('Danach schreibt der Dienst DEBUG-Zeilen', !!(await until(debugLines, 10000, 1000)));
-    const afterSet = (await get('/loggers' + ordersScope({ kind: 'deploy', name: 'orders-api' }))).body.loggers;
+    const afterSet = (await get('/loggers' + ordersScope({ target: 'deployment/orders-api' }))).body.loggers;
     check('Der gesetzte Level steht in der Liste', afterSet.find((l) => l.name === 'com.example.orders.OrderRepository')?.configured === 'DEBUG');
     await setLevel('com.example.orders.OrderRepository', null);
-    const afterReset = (await get('/loggers' + ordersScope({ kind: 'deploy', name: 'orders-api' }))).body.loggers;
+    const afterReset = (await get('/loggers' + ordersScope({ target: 'deployment/orders-api' }))).body.loggers;
     check('Zurücksetzen nimmt den Level wieder heraus', afterReset.find((l) => l.name === 'com.example.orders.OrderRepository')?.configured === null);
 
     // Gibt ein Dienst /loggers nicht frei, holt ocdeck das nach: über die Umgebungsvariable, mit Neustart.
-    const shipping = { ...ordersApi, name: 'shipping-api' };
-    const shippingScope = ordersScope({ kind: 'deploy', name: 'shipping-api' });
+    const shipping = { ...ordersApi, target: 'deployment/shipping-api' };
+    const shippingScope = ordersScope({ target: 'deployment/shipping-api' });
     const exposureVar = () =>
       JSON.parse(oc('get', 'deploy/shipping-api', '-n', ORDERS, '-o', 'jsonpath={.spec.template.spec.containers[0].env}') || '[]').find(
         (e) => e.name === 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE',
@@ -660,7 +660,7 @@ run(
     oc('set', 'env', 'deploy/shipping-api', '-n', ORDERS, 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE-');
     oc('rollout', 'status', 'deploy/shipping-api', '-n', ORDERS, '--timeout=300s');
 
-    const noSpring = await get('/loggers' + scope({ kind: 'deploy', name: 'ledger-service' }));
+    const noSpring = await get('/loggers' + scope({ target: 'deployment/ledger-service' }));
     check('Ohne Actuator eine klare Meldung', noSpring.status === 502 && /Kein Spring Boot Actuator gefunden/.test(noSpring.body.error.message), noSpring.body?.error?.message);
     check('Die Forwards dafür sind wieder zu', !!(await until(() => ocProcesses(/port-forward --namespace=orders-dev/) === 0, 5000)));
 
