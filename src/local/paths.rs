@@ -7,7 +7,7 @@ use std::{
 };
 
 use super::{jvm::OWN_PATHS, Draft, LocalFile};
-use crate::disk;
+use crate::{disk, Error};
 
 /// Endungen von Dateien, in denen ocdeck Adressen und Pfade umschreibt.
 const TEXT_FILES: &[&str] = &["properties", "yml", "yaml", "json", "xml", "conf", "cfg", "ini", "env", "txt", "toml"];
@@ -45,12 +45,13 @@ impl RunPaths {
     }
 
     /// Schreibt die Dateien aus dem Pod unter `files`; was dort vorher lag, verschwindet.
-    pub fn write_files(&self, files: &[LocalFile]) -> io::Result<()> {
+    pub fn write_files(&self, files: &[LocalFile]) -> Result<(), Error> {
         let dir = self.files();
+        let failed = |e: io::Error| Error::io(format!("{} lässt sich nicht neu anlegen: {e}", dir.display()));
         if dir.exists() {
-            fs::remove_dir_all(&dir)?;
+            fs::remove_dir_all(&dir).map_err(failed)?;
         }
-        fs::create_dir_all(&dir)?;
+        fs::create_dir_all(&dir).map_err(failed)?;
         for f in files.iter().filter(|f| safe_path(&f.pod_path)) {
             disk::write_private(&dir.join(f.pod_path.trim_start_matches('/')), &f.content)?;
         }

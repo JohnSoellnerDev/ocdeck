@@ -39,7 +39,8 @@ pub struct CommandRecord {
     /// Startzeit in Millisekunden seit 1970.
     pub started_ms: u64,
     pub command: String,
-    /// `None`, solange der Befehl läuft (Port-Forwards) oder wenn er nicht starten konnte.
+    /// `None`, solange der Befehl läuft (Port-Forwards), und wenn er keinen hinterließ: Er konnte nicht
+    /// starten, überschritt die Zeit, wurde abgebrochen oder von einem Signal beendet.
     pub exit_code: Option<i32>,
     pub duration_ms: Option<u64>,
     pub error: Option<String>,
@@ -409,8 +410,7 @@ pub fn missing_shell(stderr: &str) -> bool {
 /// Windows: startet ein Konsolenprogramm ohne eigenes Fenster.
 #[cfg(windows)]
 pub(crate) fn hide_window(cmd: &mut Command) {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
 }
 
 /// Windows: Hat ocdeck ein Konsolenfenster?

@@ -3,6 +3,7 @@
 
 use std::{
     ffi::OsString,
+    fmt::Display,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -15,7 +16,7 @@ use crate::Error;
 
 /// Schreibt erst in eine Nachbardatei und benennt dann um. `private`: Nur der eigene Nutzer darf
 /// die Datei lesen; auf Windows hängt das am Ordner. Den Ordner muss es schon geben.
-pub fn replace(path: &Path, content: &[u8], private: bool) -> io::Result<()> {
+pub fn replace(path: &Path, content: &[u8], private: bool) -> Result<(), Error> {
     // Der ganze Name bleibt stehen, mit einer Endung, die sonst niemand benutzt: `a.yml` und
     // `a.properties` im selben Ordner bekommen so verschiedene Nachbarn, und keiner heißt wie eine
     // Datei, die schon dort liegt (etwa `a.tmp` aus dem Pod).
@@ -31,26 +32,28 @@ pub fn replace(path: &Path, content: &[u8], private: bool) -> io::Result<()> {
     }
     #[cfg(not(unix))]
     let _ = private;
-    options.open(&tmp)?.write_all(content)?;
-    fs::rename(&tmp, path)
+    options.open(&tmp).and_then(|mut file| file.write_all(content)).and_then(|()| fs::rename(&tmp, path)).map_err(|e| cannot_write(path, e))
 }
 
-/// Legt den Ordner der Datei an, falls er fehlt.
-fn make_dir(path: &Path) -> io::Result<()> {
-    path.parent().map_or(Ok(()), fs::create_dir_all)
+fn cannot_write(path: &Path, e: impl Display) -> Error {
+    Error::io(format!("{} lässt sich nicht schreiben: {e}", path.display()))
+}
+
+/// Wie `replace`, legt aber den Ordner der Datei an, falls er fehlt.
+fn write_in_dir(path: &Path, content: &[u8], private: bool) -> Result<(), Error> {
+    path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| cannot_write(path, e))?;
+    replace(path, content, private)
 }
 
 /// Schreibt eine Datei, die nur der eigene Nutzer lesen darf.
-pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
-    make_dir(path)?;
-    replace(path, content, true)
+pub fn write_private(path: &Path, content: &[u8]) -> Result<(), Error> {
+    write_in_dir(path, content, true)
 }
 
 /// Schreibt `value` als JSON, lesbar eingerückt.
-pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    let text = serde_json::to_string_pretty(value)?;
-    make_dir(path)?;
-    replace(path, (text + "\n").as_bytes(), false)
+pub fn write_json(path: &Path, value: &impl Serialize, private: bool) -> Result<(), Error> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| cannot_write(path, e))?;
+    write_in_dir(path, (text + "\n").as_bytes(), private)
 }
 
 /// Liest `path` als JSON; `None`, wenn es die Datei nicht gibt. Eine beschädigte Datei ist ein Fehler
@@ -87,7 +90,7 @@ impl<T: Clone + PartialEq + Default + Serialize + DeserializeOwned> JsonFile<T> 
         let mut next = data.clone();
         let result = edit(&mut next)?;
         if next != *data {
-            write_json(&self.path, &next).map_err(|e| Error::io(format!("{} lässt sich nicht schreiben: {e}", self.path.display())))?;
+            write_json(&self.path, &next, false)?;
             *data = next;
         }
         Ok(result)

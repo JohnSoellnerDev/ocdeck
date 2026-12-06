@@ -172,15 +172,14 @@ pub fn write(computed: &Computed, w: &WorkloadRef) -> Result<(), Error> {
     let header = format!(
         "ocdeck: {target} in {namespace} ({context})\nVon ocdeck geschrieben und bei jedem Start neu erzeugt. Änderungen gehen verloren.\nNur für dich lesbar: Sie enthält Werte aus Secrets."
     );
-    let err = |e: std::io::Error| Error::io(format!("Die Dateien für den lokalen Start lassen sich nicht schreiben: {e}"));
     let (plan, paths) = (&computed.plan, &computed.paths);
     let env_file = intellij::env_file(&header, plan.vars.iter().map(|v| (v.name.as_str(), v.value.as_str())));
-    disk::write_private(&paths.env_file, env_file.as_bytes()).map_err(err)?;
+    disk::write_private(&paths.env_file, env_file.as_bytes())?;
     if !plan.hosts.is_empty() {
-        disk::write_private(&paths.agent_jar(), &hosts::agent_jar()).map_err(err)?;
-        disk::write_private(&paths.hosts_list(), hosts::hosts_file(&plan.hosts, hosts::distinct_loopback()).as_bytes()).map_err(err)?;
+        disk::write_private(&paths.agent_jar(), &hosts::agent_jar())?;
+        disk::write_private(&paths.hosts_list(), hosts::hosts_file(&plan.hosts, hosts::distinct_loopback()).as_bytes())?;
     }
-    paths.write_files(&plan.files).map_err(err)
+    paths.write_files(&plan.files)
 }
 
 /// Was ein lokaler Start übernähme, für die Oberfläche. Werte aus Secrets sind verdeckt.

@@ -48,9 +48,7 @@ fn file(dir: &Path) -> PathBuf {
 }
 
 pub(crate) fn write(dir: &Path, runtime: &Runtime) -> Result<(), Error> {
-    let path = file(dir);
-    let text = serde_json::to_string(runtime).map_err(|e| Error::io(e.to_string()))?;
-    disk::write_private(&path, text.as_bytes()).map_err(|e| Error::io(format!("{} lässt sich nicht schreiben: {e}", path.display())))
+    disk::write_json(&file(dir), runtime, true)
 }
 
 fn read(dir: &Path) -> Option<Runtime> {

@@ -158,7 +158,7 @@ fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Re
         Err(e) => return Err(err(e)),
     }
     let content = format!("{MARKER} Profil „{profile_name}“. Wird bei jedem Start neu geschrieben.\n{body}\n");
-    disk::replace(&target, content.as_bytes(), sensitive).map_err(err)?;
+    disk::replace(&target, content.as_bytes(), sensitive)?;
     Ok(target)
 }
 
