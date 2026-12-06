@@ -1,4 +1,4 @@
-//! Dateien schreiben, ohne dass je eine halbe liegen bleibt.
+//! Dateien schreiben, ohne dass je eine halbe liegen bleibt, und Pfade als Text.
 
 use std::{
     ffi::OsString,
@@ -49,6 +49,20 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     replace(path, (text + "\n").as_bytes(), false)
 }
 
+/// Pfad als Text mit `/`, auch auf Windows: Java nimmt beides.
+pub fn slash_path(p: &Path) -> String {
+    p.display().to_string().replace('\\', "/")
+}
+
+/// Pfad zum Anzeigen: der Benutzerordner als `~`.
+pub fn short_path(p: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| p.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", slash_path(rest)),
+        None => slash_path(p),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,5 +77,14 @@ mod tests {
         assert_eq!((read("application.tmp"), read("application.yml"), read("application.properties")), ("tmp".into(), "yml".into(), "properties".into()));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn short_paths_start_at_home() {
+        let home = Path::new("/home/du");
+        assert_eq!(short_path(Path::new("/home/du/.config/ocdeck/local/app/files"), Some(home)), "~/.config/ocdeck/local/app/files");
+        assert_eq!(short_path(Path::new("/home/du"), Some(home)), "~");
+        assert_eq!(short_path(Path::new("/home/dux/files"), Some(home)), "/home/dux/files");
+        assert_eq!(short_path(Path::new("/srv/files"), None), "/srv/files");
     }
 }
