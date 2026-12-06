@@ -37,11 +37,11 @@ pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// So lange darf ocdeck für eine Auskunft brauchen. Lauscht auf dem Port aus einer veralteten
 /// `runtime.json` ein fremdes Programm, das nicht antwortet, gibt der Aufrufer danach auf.
-const ANSWER_WAIT: Duration = Duration::from_secs(5);
-/// Eine Aktion hat keine Frist: Ihre Antwort kommt erst, wenn sie im Cluster erledigt ist, und
-/// schlösse der Client die Verbindung vorher, bräche ocdeck sie mittendrin ab. Ein Port, der so
-/// lange schweigt, ist es nicht: Vorher hat `running` mit `ANSWER_WAIT` geprüft, dass ocdeck antwortet.
-const ACTION_WAIT: Duration = Duration::MAX;
+const ANSWER_WAIT: Option<Duration> = Some(Duration::from_secs(5));
+/// Ohne Frist: Die Antwort auf eine Aktion kommt erst, wenn sie im Cluster erledigt ist, und
+/// schlösse der Client die Verbindung vorher, bräche ocdeck sie mittendrin ab. Dass auf dem Port
+/// ocdeck antwortet, hat `running` vorher mit `ANSWER_WAIT` geprüft.
+const ACTION_WAIT: Option<Duration> = None;
 
 fn file(dir: &Path) -> PathBuf {
     dir.join("runtime.json")
@@ -132,12 +132,12 @@ impl Runtime {
     }
 
     /// Eine Anfrage, aus deren Antwort der Aufrufer nichts braucht.
-    async fn post(&self, path: &str, wait: Duration) -> Result<(), Error> {
+    async fn post(&self, path: &str, wait: Option<Duration>) -> Result<(), Error> {
         self.call::<IgnoredAny>("POST", path, wait).await.map(drop)
     }
 
     /// Eine Anfrage, bei der alles außer Status 200 ein Fehler ist, mit dem Fehler von ocdeck.
-    async fn call<T: DeserializeOwned>(&self, method: &str, path: &str, wait: Duration) -> Result<T, Error> {
+    async fn call<T: DeserializeOwned>(&self, method: &str, path: &str, wait: Option<Duration>) -> Result<T, Error> {
         #[derive(Deserialize)]
         struct Failed {
             error: Error,
@@ -155,7 +155,7 @@ impl Runtime {
     }
 
     /// Eine Anfrage ohne Körper an die lokale Schnittstelle. Liefert Statuscode und Antwort.
-    async fn request(&self, method: &str, path: &str, wait: Duration) -> Result<(u16, String), Error> {
+    async fn request(&self, method: &str, path: &str, wait: Option<Duration>) -> Result<(u16, String), Error> {
         http::request(self.port, method, path, &[("x-ocdeck-token", &self.token)], None, wait)
             .await
             .map_err(|e| Error::io(format!("ocdeck auf Port {} antwortet nicht: {e}", self.port)))
