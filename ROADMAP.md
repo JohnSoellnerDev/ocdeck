@@ -9,7 +9,7 @@ Alles hier geht allein mit `oc`. Aufwand grob: klein, mittel, groß.
 - **Thread- und Heap-Dump per Klick** – `oc exec -- jcmd 1 Thread.print` bzw. `GC.heap_dump`,
   danach `oc cp` auf den Rechner. Klein, wenn `jcmd` im Image ist.
 - **Erreicht der Pod X?** – DNS, TCP und HTTP aus dem Pod heraus prüfen; die Werkzeuge dafür nutzt
-  `src/forward/outside.rs` schon. Klein.
+  `src/forward/supervisor/outside.rs` schon. Klein.
 
 ## Lokale Entwicklung
 

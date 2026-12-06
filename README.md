@@ -80,7 +80,8 @@ cargo install --git https://github.com/JohnSoellnerDev/ocdeck --locked ocdeck
 
 ocdeck landet in `~/.cargo/bin` (unter Windows `%USERPROFILE%\.cargo\bin`); rustup hat diesen
 Ordner schon in den PATH aufgenommen. Für eine bestimmte Version hängst du zum Beispiel
-`--tag v0.9.0` an. Zum Aktualisieren führst du denselben Befehl noch einmal aus.
+`--tag v0.9.0` an. Zum Aktualisieren führst du denselben Befehl noch einmal aus. Läuft ocdeck
+dabei im Hintergrund weiter, beende es danach mit `ocdeck quit` (siehe [Befehlszeile](#befehlszeile)).
 
 ### Fertiges Programm
 
@@ -358,11 +359,13 @@ klicken. Der Dialog zeigt, was ocdeck übernimmt:
 ![Lokal starten](docs/screenshots/lokal-starten.png)
 
 Oben stehen nur die Zahlen; ein Klick klappt die Einzelheiten auf. Die Variablen stehen nach
-Herkunft (Deployment, ConfigMap, Secret, Pod), lassen sich filtern und kopieren. Bei einem
-angepassten Wert ist der geänderte Teil markiert, etwa die Adresse auf `localhost` oder der Ordner
-mit den Kopien der Dateien aus dem Pod; darunter steht der Wert im Pod. JVM-Optionen und
-Spring-Properties stehen einzeln. Was ocdeck nicht übernimmt, steht mit dem Grund am Ende. Wer
-mehr wissen will, findet die Erklärung hinter dem ⓘ an der jeweiligen Stelle.
+Herkunft (Deployment, ConfigMap, Secret, Pod), lassen sich filtern und kopieren. Werte aus
+Secrets bleiben verdeckt, auch wenn sie über `$(VAR)`, JVM-Optionen oder Spring-Argumente in
+einer anderen Variablen stehen. Bei einem angepassten Wert ist der geänderte Teil markiert, etwa
+die Adresse auf `localhost` oder der Ordner mit den Kopien der Dateien aus dem Pod; darunter
+steht der Wert im Pod. JVM-Optionen und Spring-Properties stehen einzeln. Was ocdeck nicht
+übernimmt, steht mit dem Grund am Ende. Wer mehr wissen will, findet die Erklärung hinter dem ⓘ
+an der jeweiligen Stelle.
 
 ![Variablen nach Herkunft, angepasste mit dem Wert im Pod](docs/screenshots/lokal-variablen.png)
 
@@ -468,6 +471,11 @@ Bescheid. Im Schreibschutz geht nur das lokale Starten ohne Umleiten.
 `ocdeck up` endet mit einem Fehler, wenn nicht alle Forwards stehen oder die
 Properties-Datei nicht geschrieben werden konnte. Ein im Hintergrund gestartetes ocdeck
 bleibt bestehen, bis du `ocdeck quit` aufrufst.
+
+Nach einem Update lehnen `ocdeck up` und `ocdeck local` ein noch laufendes ocdeck der alten
+Version ab, bis `ocdeck quit` es beendet; erst der nächste Befehl startet die neue. `status`,
+`down`, `local <name> --stop` und `open` sprechen das alte weiter an, und auch `ocdeck` ohne
+Befehl öffnet dessen Oberfläche.
 
 | Option | Bedeutung |
 | --- | --- |
@@ -616,32 +624,47 @@ Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
 
 ### Aufbau
 
-- `src/oc.rs` startet `oc` und führt das Befehlsprotokoll.
-- `src/kube.rs` holt Kubernetes-Objekte über `oc` und liest ihr JSON; alles Weitere steht darauf.
-- `src/cluster/` baut daraus, was die Oberfläche zeigt: Kontexte, Namespaces, Workloads, Pods,
-  Services und Routes, Konfiguration. `src/cluster/diagnose.rs` sagt, warum ein Pod nicht läuft.
-- `src/profiles.rs` speichert und prüft die Profile, `src/settings.rs` die Einstellungen.
-- `src/forward/` überwacht die `oc port-forward`-Prozesse und ihre Pods; `outside.rs` ist der Weg
-  über einen Pod zu Adressen außerhalb. `src/ports.rs` findet freie lokale Ports und sagt, wer
-  einen belegten hält.
+- `src/oc.rs` startet `oc` und führt das Befehlsprotokoll. `src/error.rs` ist der Fehlertyp; seine
+  Art sagt der Oberfläche, was zu tun ist (etwa neu anmelden), und bestimmt den HTTP-Status.
+- `src/kube.rs` holt Kubernetes-Objekte über `oc`, liest ihr JSON, prüft Namen und baut die
+  `oc`-Argumente für Workloads und Container; alles Weitere steht darauf.
+- `src/cluster/` baut daraus, was die Oberfläche zeigt: Anmeldung, Kontexte, Namespaces und
+  Workloads in `mod.rs`, Pods in `pods.rs`, Services und Routes in `network.rs`, ConfigMaps und
+  Secrets in `config.rs`. `diagnose.rs` sagt, warum ein Pod nicht läuft.
+- `src/profiles.rs` speichert und prüft die Profile, `src/settings.rs` die Einstellungen;
+  `src/disk.rs` schreibt Dateien so, dass nie eine halbe liegen bleibt.
+- `src/forward/` überwacht die `oc port-forward`-Prozesse; `supervisor/` ist der Aufpasser je
+  Forward, `supervisor/outside.rs` der Weg über einen Pod zu Adressen außerhalb. `src/ports.rs`
+  findet freie lokale Ports und sagt, wer einen belegten hält.
 - `src/props.rs` füllt die Platzhalter und schreibt die Properties-Datei.
 - `src/logs.rs` und `src/shell.rs` sind Logs und Terminal.
 - `src/files.rs` sind die Dateien in einem Container.
-- `src/debug.rs` schaltet den Debug-Agenten ein und verbindet die wartende IDE mit ihm.
+- `src/rework.rs` ist das Gemeinsame von Debuggen, Umleiten und der Freigabe von `/loggers`: Jedes
+  ändert den Workload mit einem Patch und merkt sich den Stand davor in einer Annotation
+  (`ocdeck/debug-before`, `ocdeck/local-before`, `ocdeck/exposure-before`); daraus entsteht der
+  Patch zum Zurückholen.
+- `src/debug/` schaltet den Debug-Agenten ein (`mod.rs`) und verbindet die wartende IDE mit ihm
+  (`session.rs`).
 - `src/actuator.rs` liest und setzt Log-Level über Spring Boot Actuator und gibt `/loggers` frei.
-- `src/local/` rechnet die Konfiguration eines Deployments für den Rechner um,
-  `src/intellij.rs` schreibt die Run-Konfigurationen, `src/localrun/` richtet die lokalen Starts
-  ein (`setup.rs`) und hält sie.
+  `src/http.rs` ist der kleine HTTP-Client dafür und für das laufende ocdeck.
+- `src/local/` rechnet die Konfiguration eines Deployments für den Rechner um: Variablen und
+  Dateien aus dem Pod (`pod.rs`), JVM-Optionen und Spring-Argumente (`jvm.rs`), Adressen anderer
+  Dienste (`addresses.rs`), Pfade (`paths.rs`). `src/intellij.rs` schreibt die
+  Run-Konfigurationen, `src/localrun/` richtet die lokalen Starts ein (`setup.rs`) und hält sie.
 - `src/takeover/` leitet die Anfragen aus dem Cluster um; `relay/OcdeckRelay.java` ist der
   Weiterleiter im Pod, `tunnel.rs` seine Gegenstelle auf dem Rechner. Nach einer Änderung neu übersetzen:
   `javac --release 8 -d relay relay/OcdeckRelay.java` (die Prüfung in GitHub Actions vergleicht).
 - `src/hosts.rs` macht Kafka aus dem Cluster erreichbar; `agent/` ist der Java-Agent dafür. Nach
   einer Änderung neu übersetzen: `javac --release 8 -d agent agent/OcdeckHosts.java` und
   `javac --release 18 -cp agent -d agent agent/OcdeckResolver.java`.
-- `src/watch.rs` und `src/notify.rs` melden Probleme.
-- `src/server/` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token); `mod.rs` hält die Routen
-  und die Zugangsprüfungen, die übrigen Dateien die Handler je Bereich.
-- `src/app.rs` ist der gemeinsame Zustand, den die Schnittstelle und die Überwachung teilen.
+- `src/watch.rs` und `src/notify.rs` melden Probleme, `src/events.rs` sind die Ereignisse an die
+  Oberfläche.
+- `src/server/` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token): `mod.rs` hält die Routen,
+  die Zugangsprüfung und die beiden Wege, die ihren Zugang selbst prüfen (Terminal und
+  Herunterladen). `scope.rs` prüft, worauf sich eine Anfrage bezieht, bevor etwas davon an `oc`
+  geht; die übrigen Dateien sind die Handler je Bereich.
+- `src/app.rs` ist das laufende ocdeck: was die Schnittstelle und die Abläufe im Hintergrund
+  gemeinsam brauchen. `src/lib.rs` verdrahtet alles.
 - `src/runtime.rs` und `src/main.rs` sind die Befehlszeile.
 - `ui/` ist die Oberfläche (Svelte); ihr Build wird in das Programm eingebettet.
 - `app/` ist die Fenster-Hülle (Tauri).
@@ -689,6 +712,11 @@ Den Rest erledigen die Abläufe: Gitea legt den Tag `v<Version>` an (`.gitea/wor
 der Spiegel bringt ihn zu GitHub, und GitHub Actions baut ocdeck für Linux, macOS und Windows
 und legt ein Release mit den Archiven und ihren Prüfsummen an. Passen die Versionen in den vier
 Dateien nicht zusammen, legt Gitea keinen Tag an.
+
+Gebaut wird erst, wenn alle Prüfungen aus `.github/workflows/ci.yml` für genau diesen Stand
+bestehen. Scheitert eine, bleibt der Tag ohne Release stehen, und Gitea legt ihn nicht neu an.
+War es ein Aussetzer, startest du den Ablauf „Release“ auf GitHub neu; muss der Code geändert
+werden, erhöhst du die Version und fängst bei Schritt 1 an.
 
 ## Lizenz
 
