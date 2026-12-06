@@ -118,26 +118,23 @@ impl Draft<'_> {
             Some(Ok(map)) => map.into_iter().map(|(k, v)| (k, v, existing_secret)).collect::<Vec<_>>(),
             _ => Vec::new(),
         };
-        let secret = spring.iter().any(|(.., secret)| *secret);
         let args = spring.into_iter().map(|(k, v, secret)| (k, Value::String(v), secret));
+        let mut secret = false;
         for (k, v, from_secret) in entries.into_iter().chain(args) {
-            match v {
+            let v = match v {
                 Value::String(text) => {
                     let (text, missing) = self.copies.rewrite(&text);
-                    match missing.first() {
-                        Some(path) => {
-                            json.remove(&k);
-                            self.report.skip(k, missing_file(path, from_secret));
-                        }
-                        None => {
-                            json.insert(k, Value::String(text));
-                        }
+                    if let Some(path) = missing.first() {
+                        json.remove(&k);
+                        self.report.skip(k, missing_file(path, from_secret));
+                        continue;
                     }
+                    Value::String(text)
                 }
-                other => {
-                    json.insert(k, other);
-                }
-            }
+                other => other,
+            };
+            json.insert(k, v);
+            secret |= from_secret;
         }
         // Nur neu schreiben, wenn sich der Inhalt ändert: Leerzeichen oder die Reihenfolge der Schlüssel
         // im Pod sind keine Anpassung.
@@ -266,6 +263,23 @@ mod tests {
         assert_secrets_hidden(&p, &secrets);
         // Was nicht aus dem Secret kommt, bleibt offen.
         assert!(!var(&p, "SPRING_APPLICATION_JSON").unwrap().secret);
+    }
+
+    #[test]
+    fn an_option_from_a_secret_that_is_left_out_hides_nothing() {
+        // Die Datei hinter dem Pfad aus dem Secret ist nicht lesbar; die Optionen damit fallen weg.
+        let mut workload = with_env(json!([{"name": "STORE", "valueFrom": {"secretKeyRef": {"name": "env", "key": "store"}}}]));
+        let spec = &mut workload["spec"]["template"]["spec"];
+        spec["containers"][0]["command"] = json!(["java", "-Dstore=$(STORE)", "-Dplain=1", "-jar", "app.jar"]);
+        spec["containers"][0]["args"] = json!(["--server.ssl.key-store=$(STORE)", "--server.port=8443"]);
+        spec["containers"][0]["volumeMounts"] = json!([{"name": "tls", "mountPath": "/etc/tls"}]);
+        spec["volumes"] = json!([{"name": "tls", "secret": {"secretName": "unlesbar"}}]);
+        let secrets = HashMap::from([("env".to_string(), json!({"data": {"store": b64("/etc/tls/geheim.jks")}}))]);
+        let p = plan_of(&workload, &secrets);
+        assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dplain=1");
+        assert_eq!(value(&p, "SPRING_APPLICATION_JSON"), r#"{"server.port":"8443"}"#);
+        assert!(!var(&p, "JAVA_TOOL_OPTIONS").unwrap().secret && !var(&p, "SPRING_APPLICATION_JSON").unwrap().secret);
+        assert_secrets_hidden(&p, &secrets);
     }
 
     #[test]
