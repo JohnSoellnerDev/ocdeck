@@ -7,9 +7,9 @@
 //! Gibt der Dienst `/loggers` nicht frei, kann ocdeck das nachholen: Die Umgebungsvariable
 //! `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE` am Workload geht in Spring Boot vor `application.yml`.
 //! Ihr Wert sind die schon freigegebenen Endpunkte (aus `GET /actuator`) und `loggers`. Das startet
-//! die Pods neu. Eine Annotation am Workload (`rework::EXPOSURE`) merkt sich den vorigen Wert, bis
-//! „Freigabe beenden“ ihn zurückschreibt. Solange ist `/loggers` für alle offen, die den Pod im
-//! Cluster erreichen; deshalb nur in Dev-Umgebungen.
+//! die Pods neu. Eine Annotation am Workload (`ocdeck/exposure-before`) merkt sich den vorigen
+//! Wert, bis „Freigabe beenden“ ihn zurückschreibt. Solange ist `/loggers` für alle offen, die den
+//! Pod im Cluster erreichen; deshalb nur in Dev-Umgebungen.
 
 use std::{
     collections::HashMap,
@@ -164,7 +164,7 @@ fn exposure_with_loggers(exposed: &[String]) -> String {
 struct Before(Option<String>);
 
 impl Remembered for Before {
-    const KEY: &'static str = rework::EXPOSURE;
+    const KEY: &'static str = "ocdeck/exposure-before";
 
     fn decode(text: &str) -> Option<Self> {
         Some(Self(Some(text).filter(|v| !v.is_empty()).map(str::to_string)))
@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn the_previous_value_and_new_pods_are_recognized() {
-        let workload = |before: &str| json!({"metadata": {"annotations": {rework::EXPOSURE: before}}});
+        let workload = |before: &str| json!({"metadata": {"annotations": {Before::KEY: before}}});
         assert_eq!(Before::of(&workload("")), Some(Before(None)));
         assert_eq!(Before::of(&workload("health,info")), Some(Before(Some("health,info".into()))));
         assert_eq!(Before::of(&json!({"metadata": {}})), None);
@@ -711,7 +711,7 @@ mod tests {
         assert!(!pod_exposes(&pod("health,info")) && !pod_exposes(&serde_json::json!({"spec": {"containers": [{"name": "app"}]}})));
 
         // Die Annotation ohne die Variable (etwa nach `oc rollout undo`) gilt nicht als Freigabe.
-        let workload = |env: Value| serde_json::json!({"metadata": {"annotations": {rework::EXPOSURE: ""}}, "spec": {"template": {"spec": {"containers": [
+        let workload = |env: Value| serde_json::json!({"metadata": {"annotations": {Before::KEY: ""}}, "spec": {"template": {"spec": {"containers": [
             {"name": "proxy", "ports": [{"containerPort": 15000}]},
             {"name": "app", "ports": [{"containerPort": 8080}], "env": env}]}}}});
         let on = workload(serde_json::json!([{"name": EXPOSURE_VAR, "value": "health,loggers"}]));
@@ -728,27 +728,25 @@ mod tests {
         let containers = |c: Value| json!({"spec": {"template": {"spec": {"containers": [c]}}}});
         let app = json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health"}]});
         let mut expose = containers(json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health,info,loggers", "valueFrom": null}]}));
-        expose["metadata"] = json!({"annotations": {rework::EXPOSURE: "health"}});
+        expose["metadata"] = json!({"annotations": {Before::KEY: "health"}});
         assert_eq!(expose_patch(&app, &["health".into(), "info".into()]).unwrap(), expose);
         let unset = expose_patch(&json!({"name": "app"}), &[]).unwrap();
-        assert_eq!(unset["metadata"]["annotations"][rework::EXPOSURE], "");
+        assert_eq!(unset["metadata"]["annotations"][Before::KEY], "");
         let from_map = json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]});
         assert!(expose_patch(&from_map, &[]).is_err());
 
-        // Zurück: der vorige Wert, ohne einen die Variable heraus, und die Annotation weg.
-        let exposing = |before: &str| {
-            let mut w = containers(json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health,loggers"}]}));
-            w["metadata"] = json!({"annotations": {rework::EXPOSURE: before}});
-            w
-        };
+        // Zurück: am freigebenden Container der vorige Wert, ohne einen die Variable heraus, und
+        // die Annotation weg.
+        let exposing = |before: &str| json!({"metadata": {"annotations": {Before::KEY: before}}, "spec": {"template": {"spec": {"containers": [
+            {"name": "proxy"}, {"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health,loggers"}]}]}}}});
         let mut back = containers(json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health", "valueFrom": null}]}));
-        back["metadata"] = json!({"annotations": {rework::EXPOSURE: null}});
+        back["metadata"] = json!({"annotations": {Before::KEY: null}});
         assert_eq!(conceal_patch(&exposing("health")), Some(back));
         let unset = conceal_patch(&exposing("")).unwrap();
         assert_eq!(unset["spec"]["template"]["spec"]["containers"][0]["env"], json!([{"name": EXPOSURE_VAR, "$patch": "delete"}]));
         // Gibt kein Container mehr frei, geht nur die Annotation; ohne Annotation ist nichts zu tun.
-        let undone = json!({"metadata": {"annotations": {rework::EXPOSURE: ""}}, "spec": {"template": {"spec": {"containers": [{"name": "app"}]}}}});
-        assert_eq!(conceal_patch(&undone), Some(json!({"metadata": {"annotations": {rework::EXPOSURE: null}}})));
+        let undone = json!({"metadata": {"annotations": {Before::KEY: ""}}, "spec": {"template": {"spec": {"containers": [{"name": "app"}]}}}});
+        assert_eq!(conceal_patch(&undone), Some(json!({"metadata": {"annotations": {Before::KEY: null}}})));
         assert_eq!(conceal_patch(&containers(json!({"name": "app"}))), None);
     }
 

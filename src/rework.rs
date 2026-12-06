@@ -12,18 +12,17 @@ use crate::{
     Error,
 };
 
-/// Die Annotationen mit dem Stand von vorher, eine je Umbau. Die Namen bleiben, wie sie sind:
-/// Workloads im Cluster tragen sie schon, und jede Version von ocdeck muss sie erkennen. Sie stehen
-/// hier beisammen, damit `debug` ein Umleiten erkennt, ohne `takeover` zu brauchen.
-pub const DEBUG: &str = "ocdeck/debug-before";
+/// Die Annotation des Umleitens (`takeover`). Sie steht hier, weil `debug` umgeleitete Workloads
+/// ablehnt und dafür nicht `takeover` brauchen darf, das seinerseits auf `debug` prüft. `debug`
+/// reicht, dass sie dasteht: Auch wo sie unlesbar ist, debuggt ocdeck nicht.
 pub const REDIRECT: &str = "ocdeck/local-before";
-pub const EXPOSURE: &str = "ocdeck/exposure-before";
 
 const CONTAINERS: &str = "/spec/template/spec/containers";
 
 /// Der Stand von vor einem Umbau, soweit der Umbau ihn ändert, und wie er in seiner Annotation steht.
 pub trait Remembered: Sized {
-    /// Die Annotation, eine von `DEBUG`, `REDIRECT` und `EXPOSURE`.
+    /// Der Name der Annotation. Er bleibt, wie er ist: Workloads im Cluster tragen sie schon, und
+    /// jede Version von ocdeck muss sie erkennen.
     const KEY: &'static str;
     fn decode(text: &str) -> Option<Self>;
     fn encode(&self) -> String;
@@ -81,7 +80,8 @@ pub fn set_env(name: &str, value: Option<&str>) -> Value {
     }
 }
 
-/// Wendet einen Strategic-Merge-Patch am Workload an.
+/// Strategic, damit der Patch nur nennt, was er ändert: `containers` und `env` mischt der Cluster
+/// nach Namen, statt die Listen zu ersetzen.
 pub async fn apply(oc: &Oc, w: &WorkloadRef, patch: &Value) -> Result<(), Error> {
     oc.run(&w.args(&["patch"], &["--type=strategic", "-p", &patch.to_string()])).await.map(|_| ())
 }
@@ -104,7 +104,7 @@ mod tests {
     struct Note(String);
 
     impl Remembered for Note {
-        const KEY: &'static str = EXPOSURE;
+        const KEY: &'static str = "ocdeck/note-before";
         fn decode(text: &str) -> Option<Self> {
             Some(Self(text.into()))
         }
@@ -117,11 +117,11 @@ mod tests {
     fn the_annotation_comes_with_the_patch_and_goes_with_the_one_back() {
         let mut patch = json!({"spec": {"replicas": 1}});
         Note("health".into()).remember(&mut patch);
-        assert_eq!(patch, json!({"metadata": {"annotations": {EXPOSURE: "health"}}, "spec": {"replicas": 1}}));
+        assert_eq!(patch, json!({"metadata": {"annotations": {Note::KEY: "health"}}, "spec": {"replicas": 1}}));
         assert_eq!(Note::of(&patch), Some(Note("health".into())));
         let mut back = json!({});
         Note::forget(&mut back);
-        assert_eq!(back, json!({"metadata": {"annotations": {EXPOSURE: null}}}));
+        assert_eq!(back, json!({"metadata": {"annotations": {Note::KEY: null}}}));
         assert_eq!(Note::of(&back), None);
     }
 

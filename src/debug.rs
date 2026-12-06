@@ -127,21 +127,21 @@ fn without_agent(current: &ToolOptions) -> Option<Option<String>> {
     Some((!rest.is_empty()).then_some(rest))
 }
 
-/// Der Stand vor dem Debuggen, soweit ocdeck ihn ändert; als JSON in `rework::DEBUG`.
+/// Der Stand vor dem Debuggen, soweit ocdeck ihn ändert; als JSON in der Annotation.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct Before {
+struct Before {
     /// Der Container mit dem Agenten.
-    pub container: String,
+    container: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub replicas: Option<u64>,
+    replicas: Option<u64>,
     #[serde(rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
-    pub liveness: Option<Value>,
+    liveness: Option<Value>,
     #[serde(rename = "startupProbe", skip_serializing_if = "Option::is_none")]
-    pub startup: Option<Value>,
+    startup: Option<Value>,
 }
 
 impl Remembered for Before {
-    const KEY: &'static str = rework::DEBUG;
+    const KEY: &'static str = "ocdeck/debug-before";
 
     fn decode(text: &str) -> Option<Self> {
         serde_json::from_str(text).ok()
@@ -211,8 +211,9 @@ fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Va
 }
 
 /// Der Patch zum Beenden: Agent heraus, Probes und Anzahl der Pods wie vorher, Annotation weg.
-/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. Gibt es den Container mit
-/// dem Agenten nicht mehr, kommen trotzdem Anzahl und Annotation zurück. `None`: nichts zu tun.
+/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. Findet sich weder der
+/// gemerkte Container noch einer mit dem Agenten, kommen trotzdem Anzahl und Annotation zurück.
+/// `None`: nichts zu tun.
 fn stop_patch(workload: &Value) -> Option<Value> {
     let old = Before::of(workload);
     let container = rework::container(workload, old.as_ref().map(|b| b.container.as_str()), has_agent);
@@ -573,7 +574,7 @@ mod tests {
         // Eine Startup-Probe gab es vorher nicht; eine inzwischen gesetzte kommt wieder weg.
         assert!(c["startupProbe"].is_null() && c.get("startupProbe").is_some());
         assert_eq!(patch["spec"]["replicas"], 2);
-        assert!(patch["metadata"]["annotations"][rework::DEBUG].is_null());
+        assert!(patch["metadata"]["annotations"][Before::KEY].is_null());
 
         // Hat jemand inzwischen eine andere Probe gesetzt, ersetzt die alte sie ganz, statt sich mit
         // ihr zu mischen.
@@ -603,7 +604,7 @@ mod tests {
         assert_eq!(p["spec"]["replicas"], 2);
         // Auch der ist weg: Anzahl und Annotation kommen trotzdem zurück.
         let gone = workload(1, json!({"name": "api"}), marks);
-        assert_eq!(stop_patch(&gone).unwrap(), json!({"metadata": {"annotations": {rework::DEBUG: null}}, "spec": {"replicas": 2}}));
+        assert_eq!(stop_patch(&gone).unwrap(), json!({"metadata": {"annotations": {Before::KEY: null}}, "spec": {"replicas": 2}}));
     }
 
     #[test]
@@ -715,31 +716,5 @@ mod tests {
         l.forwards = States::with_active(&("debug".into(), "anderer".into()));
         assert!(matches!(attach(&l).await, Attach::NotReady));
         assert!(timeout(Duration::from_millis(100), ide.accept()).await.is_err());
-    }
-
-    #[test]
-    fn only_pods_with_the_agent_are_targets() {
-        let pod = |value: &str| json!({"spec": {"containers": [
-            {"name": "proxy"},
-            {"name": "app", "env": [{"name": "JAVA_TOOL_OPTIONS", "value": value}]}
-        ]}});
-        assert!(list(&pod(AGENT), "/spec/containers").any(has_agent));
-        assert!(!list(&pod("-Xmx1g"), "/spec/containers").any(has_agent));
-
-        // Ziel ist ein Pod mit laufendem Container samt Agent, auch wenn er nicht bereit ist.
-        let is_target = |pod: &Value| kube::runs_container(pod, has_agent);
-        let mut waiting = pod(AGENT);
-        waiting["status"] = json!({"phase": "Running", "conditions": [{"type": "Ready", "status": "False"}],
-            "containerStatuses": [{"name": "proxy", "state": {"running": {}}}, {"name": "app", "state": {"running": {}}}]});
-        assert!(is_target(&waiting));
-        let mut creating = waiting.clone();
-        creating["status"]["containerStatuses"][1]["state"] = json!({"waiting": {"reason": "ContainerCreating"}});
-        assert!(!is_target(&creating));
-        let mut leaving = waiting.clone();
-        leaving["metadata"] = json!({"deletionTimestamp": "2026-12-03T08:00:00Z"});
-        assert!(!is_target(&leaving));
-        let mut without = pod("-Xmx1g");
-        without["status"] = waiting["status"].clone();
-        assert!(!is_target(&without));
     }
 }

@@ -463,6 +463,25 @@ mod tests {
     }
 
     #[test]
+    fn a_container_runs_once_it_has_started_even_before_the_pod_is_ready() {
+        let app: fn(&Value) -> bool = |c| str_at(c, "/name") == Some("app");
+        let pod = json!({
+            "spec": {"initContainers": [{"name": "setup"}], "containers": [{"name": "proxy"}, {"name": "app"}]},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "False"}],
+                "initContainerStatuses": [{"name": "setup", "state": {"running": {}}}],
+                "containerStatuses": [{"name": "proxy", "state": {"running": {}}}, {"name": "app", "state": {"running": {}}}]}
+        });
+        assert!(runs_container(&pod, app));
+        assert!(!runs_container(&pod, |c| str_at(c, "/name") == Some("setup")));
+        let mut creating = pod.clone();
+        creating["status"]["containerStatuses"][1]["state"] = json!({"waiting": {"reason": "ContainerCreating"}});
+        assert!(!runs_container(&creating, app));
+        let mut leaving = pod.clone();
+        leaving["metadata"] = json!({"deletionTimestamp": "2026-12-03T08:00:00Z"});
+        assert!(!runs_container(&leaving, app));
+    }
+
+    #[test]
     fn the_newest_ready_pod_comes_first() {
         let ready = |name: &str, created: &str| json!({
             "metadata": {"name": name, "creationTimestamp": created},
