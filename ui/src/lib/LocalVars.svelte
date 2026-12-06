@@ -1,7 +1,3 @@
-<script lang="ts" module>
-  export type VarFilter = 'all' | 'changed' | 'secret' | 'skipped';
-</script>
-
 <script lang="ts">
   // Die Umgebungsvariablen eines lokalen Starts, nach Herkunft gruppiert. Angepasste Werte zeigen
   // den Wert im Pod darunter, der geänderte Teil ist markiert (beim Ordner der Kopien kurz mit `~`).
@@ -12,23 +8,30 @@
   import { groupOf, itemsOf, listDiff, parts, placesOf, type Group, type Item } from './localvars';
   import type { LocalPreview, WorkloadInfo } from './types';
 
-  let { preview, kind, filter = $bindable('all') }: { preview: LocalPreview; kind: WorkloadInfo['kind']; filter?: VarFilter } = $props();
+  type Props = {
+    preview: LocalPreview;
+    kind: WorkloadInfo['kind'];
+    /** Nur was nicht übernommen wird, für den eigenen Reiter im Dialog. */
+    skippedOnly?: boolean;
+  };
+  let { preview, kind, skippedOnly = false }: Props = $props();
   const { vars, skipped, notes } = $derived(preview);
 
+  type Filter = 'all' | 'changed' | 'secret';
+  let filter = $state<Filter>('all');
   let query = $state('');
 
   const counts = $derived({
     all: vars.length,
     changed: vars.filter((v) => v.changed).length,
     secret: vars.filter((v) => v.secret).length,
-    skipped: skipped.length,
   });
 
   const needle = $derived(query.trim().toLowerCase());
   const matches = (...texts: string[]) => !needle || texts.some((t) => t.toLowerCase().includes(needle));
 
   const groups = $derived.by(() => {
-    if (filter === 'skipped') return [];
+    if (skippedOnly) return [];
     const shown = vars.filter((v) => filter === 'all' || (filter === 'changed' && v.changed) || (filter === 'secret' && v.secret));
     const byKey = new Map<string, Group>();
     for (const v of shown) {
@@ -41,17 +44,16 @@
     return [...byKey.values()].sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
   });
 
-  const left = $derived(filter === 'all' || filter === 'skipped' ? skipped.filter((s) => matches(s.name, s.reason)) : []);
+  const left = $derived(filter === 'all' ? skipped.filter((s) => matches(s.name, s.reason)) : []);
 
   const places = $derived(placesOf(preview));
   const segmentsOf = (text: string, before?: string) => parts(places, text, before);
 
   const notesFor = (name: string) => notes.filter((n) => n.about === name);
-  const segments: [VarFilter, string][] = [
+  const segments: [Filter, string][] = [
     ['all', 'Alle'],
     ['changed', 'Angepasst'],
     ['secret', 'Secrets'],
-    ['skipped', 'Nicht übernommen'],
   ];
 </script>
 
@@ -70,15 +72,17 @@
       <Icon name="search" size={13} />
       <input bind:value={query} placeholder="Filtern …" aria-label="Variablen filtern" />
     </label>
-    <div class="seg" role="group" aria-label="Welche Variablen">
-      {#each segments as [key, text] (key)}
-        {#if key === 'all' || counts[key] > 0}
-          <button class:on={filter === key} aria-pressed={filter === key} onclick={() => (filter = key)}>
-            {text} <span>{counts[key]}</span>
-          </button>
-        {/if}
-      {/each}
-    </div>
+    {#if !skippedOnly}
+      <div class="seg" role="group" aria-label="Welche Variablen">
+        {#each segments as [key, text] (key)}
+          {#if key === 'all' || counts[key] > 0}
+            <button class:on={filter === key} aria-pressed={filter === key} onclick={() => (filter = key)}>
+              {text} <span>{counts[key]}</span>
+            </button>
+          {/if}
+        {/each}
+      </div>
+    {/if}
   </div>
 
   <div class="list">
