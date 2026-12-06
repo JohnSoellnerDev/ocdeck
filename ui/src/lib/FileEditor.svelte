@@ -153,7 +153,7 @@
       </div>
     {/if}
   {:else if loading}
-    <div class="empty fempty faint">lädt …</div>
+    <div class="empty fempty">lädt …</div>
   {/if}
 </section>
 

@@ -168,7 +168,7 @@
     {#if nsProblem}
       <div class="note">
         <span class="err">{nsProblem}</span>
-        <button class="lnk" onclick={() => void loadNamespaces(ui.context)}><Icon name="refresh" size={13} />Erneut versuchen</button>
+        <button class="lnk" onclick={() => loadNamespaces(ui.context)}><Icon name="refresh" size={13} />Erneut versuchen</button>
       </div>
     {:else if !nsLoading && namespaces.length === 0}
       <div class="note faint">Keine Namespaces</div>

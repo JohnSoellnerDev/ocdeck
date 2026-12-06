@@ -89,10 +89,10 @@
     load(500);
   }
 
-  /** `ide`: das gefundene Projekt, für das ocdeck eine Run-Konfiguration anlegt. */
-  async function setup(ide: LocalProject | null) {
+  /** `intellij`: das gefundene Projekt, für das ocdeck eine Run-Konfiguration anlegt. */
+  async function setup(intellij: LocalProject | null) {
     // Ohne IntelliJ bleibt eine schon eingerichtete Run-Konfiguration bestehen.
-    const from = ide ? { project: project.trim(), ...ide } : (preview?.setup ?? { project: '', main_class: '', module: '' });
+    const from = intellij ? { project: project.trim(), ...intellij } : (preview?.setup ?? { project: '', main_class: '', module: '' });
     await busy.run(async () => {
       const result = await api.localSetup(target, {
         project: from.project,
@@ -101,9 +101,9 @@
         intercept: intercept && canIntercept,
         ports: moved,
       });
-      done = { result, ide: !!ide };
+      done = { result, ide: !!intellij };
       await loadLocalRuns();
-      if (!ide) {
+      if (!intellij) {
         await api.localPrepare(result.id);
         await loadLocalRuns();
         notify(`${workload.name}: Forwards offen${result.setup.intercept ? ', Umleitung startet' : ''}`);
