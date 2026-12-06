@@ -31,7 +31,7 @@ pub fn sources(workload: &Value, container: &Value) -> (BTreeSet<String>, BTreeS
             secrets.insert(n);
         }
     }
-    for (_, volume) in mounted_volumes(workload, container) {
+    for MountedVolume { volume, .. } in mounted_volumes(workload, container) {
         if let Some(n) = text(volume, "/configMap/name") {
             configmaps.insert(n);
         }
@@ -50,10 +50,16 @@ pub fn sources(workload: &Value, container: &Value) -> (BTreeSet<String>, BTreeS
     (configmaps, secrets)
 }
 
-/// Die eingebundenen Volumes des Containers als (Mount, Volume).
-fn mounted_volumes<'a>(workload: &'a Value, container: &'a Value) -> Vec<(&'a Value, &'a Value)> {
+/// Ein Volume des Pods, das der Container einbindet.
+struct MountedVolume<'a> {
+    /// Der Eintrag in `volumeMounts`.
+    mount: &'a Value,
+    volume: &'a Value,
+}
+
+fn mounted_volumes<'a>(workload: &'a Value, container: &'a Value) -> Vec<MountedVolume<'a>> {
     list(container, "/volumeMounts")
-        .filter_map(|m| Some((m, kube::named(workload, "/spec/template/spec/volumes", str_at(m, "/name")?)?)))
+        .filter_map(|mount| Some(MountedVolume { mount, volume: kube::named(workload, "/spec/template/spec/volumes", str_at(mount, "/name")?)? }))
         .collect()
 }
 
@@ -175,12 +181,12 @@ fn resource_value(inputs: &Inputs, from: &Value) -> Result<String, String> {
         Some(n) => kube::named(inputs.workload, "/spec/template/spec/containers", &n),
         None => Some(inputs.container),
     }
-    .ok_or("Den Container gibt es nicht.")?;
-    let (section, kind) = resource.split_once('.').ok_or("Unbekannte Ressource.")?;
+    .ok_or("den Container gibt es nicht")?;
+    let (section, kind) = resource.split_once('.').ok_or("unbekannte Ressource")?;
     let raw = str_at(container, &format!("/resources/{section}/{kind}")).ok_or_else(|| {
-        format!("{resource} ist im Deployment nicht gesetzt; im Pod gilt dann ein Wert des Knotens.")
+        format!("{resource} ist im Deployment nicht gesetzt, im Pod gilt dann ein Wert des Knotens")
     })?;
-    let value = quantity(raw).ok_or("Unlesbare Menge.")?;
+    let value = quantity(raw).ok_or("unlesbare Menge")?;
     let divisor = text(from, "/resourceFieldRef/divisor").and_then(|d| quantity(&d)).filter(|d| *d > 0.0).unwrap_or(1.0);
     Ok(((value / divisor) - 1e-9).ceil().max(0.0).to_string())
 }
@@ -250,7 +256,7 @@ struct VolumeFile {
 pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalFile>, Vec<Mount>) {
     let mut files = Vec::new();
     let mut mounts = Vec::new();
-    for (mount, volume) in mounted_volumes(inputs.workload, inputs.container) {
+    for MountedVolume { mount, volume } in mounted_volumes(inputs.workload, inputs.container) {
         let Some(mount_path) = text(mount, "/mountPath").map(|p| p.trim_end_matches('/').to_string()).filter(|p| safe_path(p)) else {
             continue;
         };

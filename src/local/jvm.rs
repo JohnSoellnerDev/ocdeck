@@ -7,6 +7,9 @@ use crate::{disk, kube::list};
 
 /// Variablen, die jede JVM selbst liest.
 pub const JVM_VARS: &[&str] = &["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"];
+/// Variablen, die `jvm_options` und `spring_json` samt ihren Pfaden übernehmen; `var_paths` lässt
+/// sie aus.
+pub(super) const OWN_PATHS: &[&str] = &["JAVA_TOOL_OPTIONS", "SPRING_APPLICATION_JSON"];
 /// Variablen, die Startskripte an die JVM geben. Auch aus ihnen nimmt ocdeck die `-D`-Optionen.
 const SCRIPT_VARS: &[&str] = &["JAVA_OPTS", "JAVA_OPTIONS", "JAVA_OPTS_APPEND"];
 /// Optionen der JVM, die mit `--` beginnen. Sie sind keine Spring-Properties.
@@ -32,14 +35,14 @@ impl Draft<'_> {
     pub(super) fn option_words(&self) -> Vec<String> {
         let mut words: Vec<String> = Vec::new();
         for name in JVM_VARS.iter().chain(SCRIPT_VARS) {
-            if let Some(value) = self.pod.get(*name) {
+            if let Some(value) = self.in_pod.get(*name) {
                 words.extend(split_words(value));
             }
         }
         let container = self.inputs.container;
         for part in list(container, "/command").chain(list(container, "/args")) {
             if let Some(s) = part.as_str() {
-                let s = expand(s, |name| self.pod.get(name).map(String::as_str));
+                let s = expand(s, |name| self.in_pod.get(name).map(String::as_str));
                 // `sh -c "java … --a=b"`: Ein Argument mit Leerzeichen ist ein Skript.
                 if s.contains(char::is_whitespace) {
                     words.extend(split_words(&s));
@@ -77,7 +80,6 @@ impl Draft<'_> {
         }
         if !quoted.is_empty() {
             self.set("JAVA_TOOL_OPTIONS", quoted.join(" "), "-D-Optionen aus dem Pod");
-            self.rewritten.insert("JAVA_TOOL_OPTIONS");
         }
         // JAVA_TOOL_OPTIONS selbst zeigt den Wert im Pod daneben; die anderen sagen, wo ihr Rest bleibt.
         for v in removed {
@@ -91,7 +93,8 @@ impl Draft<'_> {
     }
 
     /// Spring-Properties aus `SPRING_APPLICATION_JSON` und den Argumenten, Wert für Wert mit den
-    /// Pfaden auf dem Rechner. Ohne Argumente bleibt ein JSON, das sich nicht lesen lässt, wie es ist.
+    /// Pfaden auf dem Rechner. Ohne Argumente bleibt ein JSON, das sich nicht lesen lässt, wie es ist;
+    /// damit startet Spring ohnehin nicht.
     pub(super) fn spring_json(&mut self, words: &[String]) {
         let spring: Vec<(String, String)> = words.iter().filter_map(|w| spring_arg(w)).collect();
         let existing = self.vars.get("SPRING_APPLICATION_JSON").map(|v| v.value.clone());
@@ -131,12 +134,14 @@ impl Draft<'_> {
         if !same {
             self.set("SPRING_APPLICATION_JSON", json.to_string(), "Programm-Argumente des Pods");
         }
-        self.rewritten.insert("SPRING_APPLICATION_JSON");
     }
 
     /// Die Namen von Kafka löst der Agent von ocdeck auf (siehe `hosts.rs`); die JVM lädt ihn über
     /// `JAVA_TOOL_OPTIONS`.
     pub(super) fn kafka_agent(&mut self, run_paths: &RunPaths) {
+        if self.forwards.hosts.is_empty() {
+            return;
+        }
         let option = format!("-javaagent:{}={}", disk::slash_path(&run_paths.agent_jar()), disk::slash_path(&run_paths.hosts_list()));
         let word = quote_word(&option).unwrap_or(option);
         match self.vars.get_mut("JAVA_TOOL_OPTIONS") {
@@ -221,7 +226,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::local::tests::{fixture, plan_of, run, skipped, value, var, with_env};
+    use crate::local::tests::{b64, fixture, plan_of, run, skipped, value, var, with_env};
 
     #[test]
     fn java_options_keep_only_system_properties_and_arguments_go_to_spring() {
@@ -248,6 +253,20 @@ mod tests {
         assert!(built.changed && built.pod_value.is_none(), "im Pod gab es JAVA_TOOL_OPTIONS nicht: {built:?}");
         assert_eq!(skipped(&p, "_JAVA_OPTIONS"), Some("die -D-Optionen stehen in JAVA_TOOL_OPTIONS, der Rest gilt nur im Pod"));
         assert_eq!(skipped(&p, "JDK_JAVA_OPTIONS"), Some("JVM-Optionen gelten nur im Pod"));
+    }
+
+    #[test]
+    fn spring_json_that_does_not_parse_stays_as_it_is() {
+        // Der Pfad liegt unter einem Mount; `var_paths` schriebe ihn um.
+        let raw = r#"{"ssl.key": "/certs/key.pem""#;
+        let mut workload = with_env(json!([{"name": "SPRING_APPLICATION_JSON", "value": raw}]));
+        workload["spec"]["template"]["spec"]["containers"][0]["volumeMounts"] = json!([{"name": "certs", "mountPath": "/certs"}]);
+        workload["spec"]["template"]["spec"]["volumes"] = json!([{"name": "certs", "secret": {"secretName": "certs"}}]);
+        let secrets = HashMap::from([("certs".to_string(), json!({"data": {"key.pem": b64("KEY")}}))]);
+        let p = plan_of(&workload, &secrets);
+        let json = var(&p, "SPRING_APPLICATION_JSON").unwrap();
+        assert_eq!(json.value, raw);
+        assert!(!json.changed);
     }
 
     #[test]
