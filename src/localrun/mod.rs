@@ -32,10 +32,7 @@ use crate::{
     local::{HostRoute, Link},
     oc::now_ms,
     ports, rework,
-    takeover::{
-        self,
-        tunnel::{self, Pool},
-    },
+    takeover::{self, tunnel::Pool},
     Error, ErrorKind,
 };
 use setup::{compute, write, Computed};
@@ -309,14 +306,14 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
     let (patch, old) = takeover::start_patch(&computed.workload, &user, now_ms())?;
     let stopped_only = old.ports.is_empty();
     // Vor dem Patch: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
-    let tunnel = ports::free()?;
+    let tunnel_port = ports::free()?;
     if let Some(patch) = patch {
         if !stopped_only {
             takeover::put_configmap(&app.oc, w, &computed.workload, &computed.paths.dir).await?;
         }
         rework::apply(&app.oc, w, &patch).await?;
     }
-    let ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
+    let app_ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
     let forward_id = format!("{}|tunnel", w.key());
     let mut pool = None;
     if !stopped_only {
@@ -326,20 +323,20 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
             namespace: w.namespace.clone(),
             target: w.target(),
             remote_port: old.tunnel,
-            local_port: tunnel,
+            local_port: tunnel_port,
             host: None,
             choose: takeover::is_relay_pod,
             drain: true,
         });
         let state = Arc::new(Pool::default());
-        let task = tunnel::spawn_pool(tunnel, ports.iter().copied().collect(), state.clone());
+        let task = takeover::tunnel::spawn_pool(tunnel_port, app_ports.iter().copied().collect(), state.clone());
         pool = Some((state, task));
     }
-    let ready_local = ports.iter().find(|(p, _)| *p == old.ready).map(|(_, l)| *l);
+    let ready_local = app_ports.iter().find(|(p, _)| *p == old.ready).map(|(_, l)| *l);
     let redirect = Redirect {
         phase: Phase::Starting,
         stopped_only,
-        ports,
+        ports: app_ports,
         forward_id,
         user: old.user.clone(),
         since_ms: old.since,
