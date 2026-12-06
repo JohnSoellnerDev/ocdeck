@@ -5,8 +5,8 @@
   import { Busy } from './feedback.svelte';
   import type { Tone } from './format';
   import Info from './Info.svelte';
-  import { forwardState, isProtected, loadLocalRuns, localRun, localSetupId, ui } from './state.svelte';
-  import type { WorkloadInfo } from './types';
+  import { isProtected, loadLocalRuns, localForward, localRun, localSetupId, ui } from './state.svelte';
+  import type { LocalRun, WorkloadInfo } from './types';
 
   let {
     w,
@@ -25,7 +25,8 @@
   /** `label`: der Zustand in wenigen Worten, `detail`: Ports oder Zeit, `hint`: die Erklärung hinter ⓘ. */
   type Line = { tone: Exclude<Tone, 'off'>; label: string; detail: string | null; hint: string | null };
 
-  const linksUp = $derived(run ? run.links.filter((l) => forwardState('local', l.forward_id)?.state === 'active').length : 0);
+  const isUp = (l: LocalRun['links'][number]) => localForward(l)?.state === 'active';
+  const linksUp = $derived(run ? run.links.filter(isUp).length : 0);
 
   const line = $derived.by((): Line => {
     const r = run?.redirect;
@@ -93,7 +94,7 @@
       <Info label="Forwards zu den Diensten">
         <ul class="lslist plain">
           {#each run.links as l (l.forward_id)}
-            {@const up = forwardState('local', l.forward_id)?.state === 'active'}
+            {@const up = isUp(l)}
             <li><span class="dot {up ? 'ok' : 'warn'}"></span><code>{l.service}:{l.port} → localhost:{l.local_port}</code></li>
           {/each}
         </ul>
