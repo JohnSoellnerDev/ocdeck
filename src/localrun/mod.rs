@@ -14,7 +14,7 @@ mod setup;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    net::{SocketAddrV4, TcpListener},
+    net::SocketAddrV4,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -27,7 +27,7 @@ use crate::{
     app::{duration_from_env, App},
     cluster, debug,
     events::Event,
-    forward::Extra,
+    forward::{free_port, Extra},
     hosts::{self, Target},
     kube::{self, WorkloadRef},
     local::{self, HostRoute, Link},
@@ -165,10 +165,6 @@ impl Runs {
 
 fn link_forward_id(context: &str, link: &Link) -> String {
     format!("{context}|{}|{}:{}", link.namespace, link.target(), link.port)
-}
-
-fn free_port() -> Result<u16, Error> {
-    TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::io(format!("Kein freier lokaler Port: {e}")))
 }
 
 /// Öffnet und schließt die Adressen für die Namen von Kafka, wie es die lokalen Starts brauchen.

@@ -22,7 +22,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    net::TcpListener,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -39,7 +38,7 @@ use tokio::{
 
 use crate::{
     events::Event,
-    forward::{Extra, ForwardManager, Key, States},
+    forward::{self, Extra, ForwardManager, Key, States},
     kube::{self, list, text, PodContainer, WorkloadRef},
     oc::Oc,
     profiles::valid_resource_name,
@@ -99,13 +98,6 @@ fn is_ours(option: &str) -> bool {
 /// Hat der Container den Agenten von ocdeck, auch in der Form bis 0.6.0?
 pub fn has_agent(container: &Value) -> bool {
     matches!(tool_options(container), ToolOptions::Value(v) if v.split_whitespace().any(is_ours))
-}
-
-/// Kommt der Pod als Ziel des Forwards in Frage? Er muss den Agenten haben und sein Container mit
-/// dem Agenten laufen; bereit muss er nicht sein: Mit `suspend=y` wird er das erst, wenn der
-/// Debugger verbunden ist.
-pub fn is_target(pod: &Value) -> bool {
-    kube::is_running(pod) && kube::containers(pod).any(|c| !c.init && has_agent(c.spec) && c.running())
 }
 
 /// Der Wert mit dem Agenten. `Ok(None)`: Er steht schon so drin.
@@ -369,8 +361,9 @@ impl Sessions {
     pub fn connect(&self, forwards: &ForwardManager, settings: &SettingsStore, w: &WorkloadRef) -> Result<Session, Error> {
         let (id, target) = (w.key(), w.target());
         let key: Key = (FORWARD_PROFILE.into(), id.clone());
-        // Der Forward zeigt auf den jüngsten Pod mit Agent, auch wenn der noch nicht bereit ist.
-        let to_agent = |local_port: u16| Extra { context: &w.context, namespace: &w.namespace, target: &target, remote_port: REMOTE_PORT, local_port, choose: is_target, drain: false };
+        // Der Forward zeigt auf den jüngsten Pod, in dem der Agent läuft. Bereit muss er nicht sein:
+        // Mit `suspend=y` wird er das erst, wenn der Debugger verbunden ist.
+        let to_agent = |local_port: u16| Extra { context: &w.context, namespace: &w.namespace, target: &target, remote_port: REMOTE_PORT, local_port, choose: |pod| kube::runs_container(pod, has_agent), drain: false };
         let mut open = self.open.lock().unwrap();
         if let Some(entry) = open.get_mut(&id) {
             // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
@@ -387,10 +380,7 @@ impl Sessions {
                 s.debug_ports.insert(id.clone(), port);
             })?;
         }
-        let tunnel = TcpListener::bind(("127.0.0.1", 0))
-            .and_then(|l| l.local_addr())
-            .map_err(|e| Error::io(format!("Kein freier lokaler Port: {e}")))?
-            .port();
+        let tunnel = forward::free_port()?;
         let session = Session {
             workload: w.clone(),
             port,
@@ -758,6 +748,7 @@ mod tests {
         assert!(!list(&pod("-Xmx1g"), "/spec/containers").any(has_agent));
 
         // Ziel ist ein Pod mit laufendem Container samt Agent, auch wenn er nicht bereit ist.
+        let is_target = |pod: &Value| kube::runs_container(pod, has_agent);
         let mut waiting = pod(AGENT);
         waiting["status"] = json!({"phase": "Running", "conditions": [{"type": "Ready", "status": "False"}],
             "containerStatuses": [{"name": "proxy", "state": {"running": {}}}, {"name": "app", "state": {"running": {}}}]});

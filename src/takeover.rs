@@ -321,7 +321,7 @@ pub fn original_container(workload: &Value) -> Option<Value> {
 /// Läuft in diesem Pod der Weiterleiter? Bereit muss er nicht sein: Das wird er erst, wenn ocdeck
 /// verbunden ist und die lokale App antwortet.
 pub fn is_relay_pod(pod: &Value) -> bool {
-    kube::is_running(pod) && kube::containers(pod).any(|c| !c.init && runs_relay(c.spec) && c.running())
+    kube::runs_container(pod, runs_relay)
 }
 
 /// Warum der Weiterleiter in den Pods nicht startet, etwa weil das Image kein Java hat.
