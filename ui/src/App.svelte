@@ -13,11 +13,11 @@
     activeCount,
     checkLogin,
     isProtected,
-    login as signIn,
     profileRunning,
     profileTone,
     selectContext,
     selectProfile,
+    signIn,
     signingIn,
     start,
     ui,
@@ -27,7 +27,7 @@
 
   const selected = $derived(ui.profiles.find((p) => p.id === ui.selected) ?? null);
   const inExplorer = $derived(ui.view === 'explorer' && !ui.draft);
-  const login = $derived(ui.user ? 'ok' : ui.loginProblem ? 'err' : 'off');
+  const loginTone = $derived(ui.user ? 'ok' : ui.loginProblem ? 'err' : 'off');
 
   function onKey(e: KeyboardEvent) {
     if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
@@ -68,10 +68,10 @@
       {:else}
         <label
           class="ctx"
-          data-login={login}
+          data-login={loginTone}
           title={ui.user ? `Angemeldet als ${ui.user}` : (ui.loginProblem?.title ?? 'Anmeldung wird geprüft')}
         >
-          <span class="dot {login}"></span>
+          <span class="dot {loginTone}"></span>
           <select aria-label="Cluster" value={ui.context} onchange={(e) => selectContext(e.currentTarget.value)}>
             {#each ui.contexts as c (c.name)}
               <option value={c.name}>{c.name}</option>

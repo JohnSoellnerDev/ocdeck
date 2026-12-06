@@ -5,6 +5,7 @@ import type { Draft } from './draft';
 import { attempt, Busy, copyText, describe, errorText, notify, type Problem } from './feedback.svelte';
 import { STATE_TONE, type Tone } from './format';
 import { fileName, shareable, toFile, toLine } from './share';
+import { readText, writeText } from './stored';
 import type {
   CommandRecord,
   ContextInfo,
@@ -205,12 +206,7 @@ export async function start() {
     const [contexts, session] = await Promise.all([api.contexts(), api.session(), loadSynced()]);
     ui.version = session.version;
     ui.contexts = contexts.contexts;
-    let saved: string | null = null;
-    try {
-      saved = localStorage.getItem(CONTEXT_KEY);
-    } catch {
-      saved = null;
-    }
+    const saved = readText(CONTEXT_KEY);
     const preferred =
       ui.contexts.find((c) => c.name === saved) ?? ui.contexts.find((c) => c.current) ?? ui.contexts[0];
     ui.context = preferred?.name ?? '';
@@ -300,14 +296,10 @@ function onEvent(e: ServerEvent) {
   }
 }
 
-let everConnected = false;
-
 function onConnection(connected: boolean) {
-  const wasDown = !ui.connected;
   ui.connected = connected;
-  // Auch beim ersten Verbinden abgleichen: Was zwischen Laden und Verbinden geschah, kam nicht als Ereignis an.
-  if (connected && (wasDown || !everConnected)) void resync();
-  everConnected ||= connected;
+  // Was ohne Verbindung geschah, auch zwischen Laden und erstem Verbinden, kam nicht als Ereignis an.
+  if (connected) void resync();
 }
 
 export function selectContext(name: string) {
@@ -315,11 +307,7 @@ export function selectContext(name: string) {
   // Namespace und Pod gehören zum vorigen Cluster.
   ui.namespace = null;
   ui.pod = null;
-  try {
-    localStorage.setItem(CONTEXT_KEY, name);
-  } catch {
-    // Dann gilt die Wahl nur bis zum Neuladen.
-  }
+  writeText(CONTEXT_KEY, name);
   void checkLogin();
 }
 
@@ -344,7 +332,7 @@ export async function checkLogin() {
 export const signingIn = new Busy();
 
 /** Meldet über `oc login --web` neu an; oc öffnet dafür selbst den Browser. */
-export async function login() {
+export async function signIn() {
   if (await signingIn.run(() => api.login(ui.context))) await checkLogin();
 }
 
@@ -364,7 +352,7 @@ async function startProfile(id: string) {
 export const toggleProfile = (profile: Profile) =>
   profileRunning(profile) ? api.stopProfile(profile.id) : startProfile(profile.id);
 
-/** Der Properties-Block zum Kopieren; Platzhalter für Secrets füllt der Cluster. */
+/** Der Properties-Block zum Kopieren; Platzhalter für Secrets und ConfigMaps füllt der Cluster. */
 export async function copyProperties(profile: Profile) {
   if (!profile.needs_cluster) return copyText(profile.properties);
   await attempt(async () => copyText((await api.properties(profile.id)).text));
