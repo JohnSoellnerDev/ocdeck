@@ -98,6 +98,8 @@ class Program {
     this.child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     this.child.stdout.on('data', (d) => (this.log += d));
     this.child.stderr.on('data', (d) => (this.log += d));
+    // Ließ es sich nicht starten (etwa ohne java), steht das im Log, statt den Test abzubrechen.
+    this.child.on('error', (e) => (this.log += `${e}\n`));
   }
 
   get running() {
@@ -120,9 +122,9 @@ function launch(name, command, args, env) {
 }
 
 /** Startet ocdeck mit eigenem Konfigurationsordner und wartet, bis es antwortet. */
-async function startOcdeck({ port, configDir, env = {}, oc = OC }) {
+async function startOcdeck({ port, configDir, env = {}, ocPath = OC }) {
   // Meldungen gehen an /bin/true statt an den Desktop dessen, der die Tests laufen lässt.
-  const server = launch(`ocdeck auf Port ${port}`, BIN, ['--no-open', '--port', String(port), '--oc', oc, '--config-dir', configDir], {
+  const server = launch(`ocdeck auf Port ${port}`, BIN, ['--no-open', '--port', String(port), '--oc', ocPath, '--config-dir', configDir], {
     ...ENV,
     OCDECK_TOKEN: TOKEN,
     OCDECK_NOTIFY_CMD: '/bin/true',
@@ -146,7 +148,16 @@ function client(port) {
     });
     return { status: res.status, body: await res.json().catch(() => null) };
   }
-  return { request, api, get: (route) => api('GET', route) };
+  /** Führt `fn` im Schreibschutz des Übungs-Clusters aus; danach ist er wieder aus, auch wenn `fn` scheitert. */
+  async function whileProtected(fn) {
+    await api('PUT', '/settings', { protected_contexts: [CONTEXT] });
+    try {
+      return await fn();
+    } finally {
+      await api('PUT', '/settings', { protected_contexts: [] });
+    }
+  }
+  return { request, api, get: (route) => api('GET', route), whileProtected };
 }
 
 /** Die Prozesse dieses Benutzers mit ihren Argumenten und der Kennung des Testlaufs, aus dem sie stammen. */

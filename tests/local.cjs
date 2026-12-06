@@ -4,12 +4,12 @@
 //
 // Aufruf:  node tests/local.cjs   (nach dev/cluster-up.sh und einem Build; braucht java)
 
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { CONTEXT, ENV, OC, PORTS, check, client, httpGet, oc, ocProcesses, parseEnv, portOpen, run, sleep, startOcdeck, until, workDir } = require('./harness.cjs');
-const { appSource, createProject, prepareStep, startApp } = require('./checkout.cjs');
+const { CONTEXT, OC, PORTS, check, client, httpGet, oc, ocProcesses, parseEnv, portOpen, run, sleep, startOcdeck, until, workDir } = require('./harness.cjs');
+const { appSource, createProject, fromCluster, localMark, prepareStep, startApp } = require('./checkout.cjs');
 
 const PORT = PORTS.local;
 const NS = 'orders-dev';
@@ -19,9 +19,8 @@ const MGMT_PORT = 18381;
 /** Frist ohne lokale App, nach der ocdeck zurückholt (im Betrieb 10 Minuten). */
 const GONE_SECS = 20;
 
-const { api, get } = client(PORT);
+const { api, get, whileProtected } = client(PORT);
 const deploy = (name) => JSON.parse(oc('get', `deploy/${name}`, '-n', NS, '-o', 'json'));
-const mark = (name) => deploy(name).metadata.annotations?.['ocdeck/local-before'];
 const pods = (app) => JSON.parse(oc('get', 'pods', '-n', NS, '-l', `app=${app}`, '-o', 'json')).items.filter((p) => !p.metadata.deletionTimestamp);
 const ready = (p) => p.status.conditions?.some((c) => c.type === 'Ready' && c.status === 'True');
 const hasConfigMap = (name) => {
@@ -30,14 +29,6 @@ const hasConfigMap = (name) => {
     return true;
   } catch {
     return false;
-  }
-};
-/** Eine Anfrage aus dem Cluster heraus, von einem anderen Pod an den Service. */
-const inCluster = (route) => {
-  try {
-    return oc('exec', '-n', NS, 'deploy/shipping-api', '--', 'wget', '-qO-', '-T', '5', `http://checkout-api:8080${route}`).trim();
-  } catch {
-    return null;
   }
 };
 /** Spec ohne die Felder, die der Cluster bei jeder Änderung selbst setzt. */
@@ -52,7 +43,7 @@ async function cleanup() {
   // Was der Test im Cluster umgeleitet hat, auf jeden Fall zurückholen.
   for (const name of ['checkout-api', 'kitchen-worker']) {
     try {
-      if (mark(name)) await api('POST', '/local/restore', { context: CONTEXT, namespace: NS, target: `deployment/${name}` });
+      if (localMark(name)) await api('POST', '/local/restore', { context: CONTEXT, namespace: NS, target: `deployment/${name}` });
     } catch {
       // Ohne Server oder Cluster bleibt nur die Meldung.
     }
@@ -240,10 +231,10 @@ run(
     await api('POST', '/local/setup', { ...ref, project, intercept: true, ports });
     const pre2 = prepare.run();
     check('ocdeck local leitet um', pre2.status === 0 && pre2.stdout.includes('Anfragen aus dem Cluster kommen zu dir'), pre2.stdout + pre2.stderr);
-    const saved = JSON.parse(mark('checkout-api') || '{}');
+    const saved = JSON.parse(localMark('checkout-api') || '{}');
     check('Am Deployment steht, wer umgeleitet hat', saved.user === user && saved.ports?.join() === '8080,8081', JSON.stringify(saved));
     check('Die ConfigMap mit dem Weiterleiter liegt im Namespace', hasConfigMap('ocdeck-relay-checkout-api'));
-    check('Anfragen aus dem Cluster kommen bei der App auf dem Rechner an', !!(await until(() => inCluster('/') === 'checkout-lokal', 240000, 2000)), inCluster('/'));
+    check('Anfragen aus dem Cluster kommen bei der App auf dem Rechner an', !!(await until(() => fromCluster('/').answer === 'checkout-lokal', 240000, 2000)), JSON.stringify(fromCluster('/')));
     // Auch der alte Pod, der gerade beendet wird, muss weg sein: Er bekommt sonst noch Anfragen,
     // und die Übungs-App bricht sie beim Beenden ab (ohne Graceful Shutdown wie Spring Boot).
     const relay = await until(() => {
@@ -255,7 +246,7 @@ run(
     // Leer speichert der Cluster ohne `value`. Dass der Pod mit -XX:+UseG1GC der App überhaupt läuft, zeigt es auch.
     const relayTool = relayEnv.find((e) => e.name === 'JAVA_TOOL_OPTIONS');
     check('Der Weiterleiter erbt die JVM-Optionen der App nicht', !!relayTool && !relayTool.value && !relayTool.valueFrom, JSON.stringify(relayTool));
-    check('Mehrere Pfade kommen an', inCluster('/env/APP_NAME') === 'checkout-lokal' && inCluster('/env/SERVER_PORT') === String(APP_PORT));
+    check('Mehrere Pfade kommen an', fromCluster('/env/APP_NAME').answer === 'checkout-lokal' && fromCluster('/env/SERVER_PORT').answer === String(APP_PORT));
     const runOf = async () => (await get('/local')).body.runs.find((r) => r.id === 'checkout-api');
     check('ocdeck meldet die Umleitung als aktiv', !!(await until(async () => (await runOf())?.redirect?.phase === 'active', 20000, 500)), JSON.stringify(await runOf()));
     const listed = (await get(`/workloads?context=${CONTEXT}&namespace=${NS}`)).body.workloads.find((w) => w.name === 'checkout-api');
@@ -270,27 +261,27 @@ run(
     check('Ohne App ist der Pod nicht bereit', !!(await until(() => pods('checkout-api').every((p) => !ready(p)), 30000, 1000)));
     check('ocdeck sieht, dass die App fehlt', !!(await until(async () => (await runOf())?.redirect?.phase === 'waiting', 15000, 500)));
     app = startApp(mainJava, envFile);
-    check('Ist die App wieder da, kommen die Anfragen wieder an', !!(await until(() => inCluster('/') === 'checkout-lokal', 120000, 2000)));
+    check('Ist die App wieder da, kommen die Anfragen wieder an', !!(await until(() => fromCluster('/').answer === 'checkout-lokal', 120000, 2000)));
 
     check('… und ocdeck sieht sie', !!(await until(async () => (await runOf())?.redirect?.phase === 'active', 15000, 500)));
 
     // --- Ohne App holt ocdeck den Dienst nach der Frist zurück ---
     await stopApp();
     const gone = Date.now();
-    check('Nach der Frist läuft der Dienst wieder im Cluster', !!(await until(() => !mark('checkout-api'), (GONE_SECS + 60) * 1000, 2000)));
+    check('Nach der Frist läuft der Dienst wieder im Cluster', !!(await until(() => !localMark('checkout-api'), (GONE_SECS + 60) * 1000, 2000)));
     // Die Frist zählt ab dem letzten Lebenszeichen der App (Probe alle 2 s, Blick alle 3 s), nicht ab dem Beenden.
     check('… nicht vor der Frist', Date.now() - gone >= GONE_SECS * 1000 - 6000, `${Date.now() - gone} ms`);
     check('… mit Befehl, Probes und Volumes wie vorher', spec('checkout-api') === original);
     check('… ohne die ConfigMap des Weiterleiters', !!(await until(() => !hasConfigMap('ocdeck-relay-checkout-api'), 20000, 1000)));
     check('… und ocdeck zeigt es an', (await runOf())?.redirect === null);
-    check('Danach antwortet wieder der Pod im Cluster', !!(await until(() => inCluster('/') === 'checkout-api', 240000, 2000)));
+    check('Danach antwortet wieder der Pod im Cluster', !!(await until(() => fromCluster('/').answer === 'checkout-api', 240000, 2000)));
 
     // --- Zurück in den Cluster per Knopf ---
     app = startApp(mainJava, envFile);
     await until(() => portOpen(APP_PORT), 90000, 500);
     const again = await api('POST', '/local/checkout-api/prepare');
     check('Erneut umleiten', again.status === 200 && !!again.body.redirect, JSON.stringify(again.body).slice(0, 300));
-    check('… kommt an', !!(await until(() => inCluster('/') === 'checkout-lokal', 240000, 2000)));
+    check('… kommt an', !!(await until(() => fromCluster('/').answer === 'checkout-lokal', 240000, 2000)));
     // Während des Wechsels zurück bleibt die App erreichbar: Jede Anfrage kommt an, vom Rechner oder vom Pod.
     let gaps = 0;
     let calls = 0;
@@ -298,20 +289,19 @@ run(
     const failures = [];
     const prober = (async () => {
       while (probing) {
-        const r = spawnSync(OC, ['exec', '-n', NS, 'deploy/shipping-api', '--', 'wget', '-qO-', '-T', '5', 'http://checkout-api:8080/'], { env: ENV, encoding: 'utf8' });
-        const answer = r.status === 0 ? r.stdout.trim() : null;
+        const { answer, error } = fromCluster();
         calls += 1;
         if (answer !== 'checkout-lokal' && answer !== 'checkout-api') {
           gaps += 1;
-          failures.push(`${new Date().toISOString()} ${r.status} ${(r.stderr || r.stdout).trim().slice(0, 160)}`);
+          failures.push(`${new Date().toISOString()} ${(error ?? answer).slice(0, 160)}`);
         }
         await sleep(500);
       }
     })();
     const back = await api('POST', '/local/checkout-api/back');
-    check('„Zurück in den Cluster“ stellt alles wieder her', back.status === 200 && !mark('checkout-api') && spec('checkout-api') === original);
+    check('„Zurück in den Cluster“ stellt alles wieder her', back.status === 200 && !localMark('checkout-api') && spec('checkout-api') === original);
     check('… erst wechselt der Dienst, der Tunnel bleibt offen', (await runOf())?.redirect?.returning_ms > 0, JSON.stringify((await runOf())?.redirect));
-    check('… bis der Pod der App bereit ist', !!(await until(async () => (await runOf())?.redirect === null, 240000, 1000)) && inCluster('/') === 'checkout-api');
+    check('… bis der Pod der App bereit ist', !!(await until(async () => (await runOf())?.redirect === null, 240000, 1000)) && fromCluster('/').answer === 'checkout-api');
     probing = false;
     await prober;
     // Höchstens eine Anfrage ohne Antwort: So viel verliert im Übungs-Cluster auch ein gewöhnlicher
@@ -322,18 +312,18 @@ run(
 
     // --- Beim Beenden von ocdeck ---
     await api('POST', '/local/checkout-api/prepare');
-    check('Umgeleitet vor dem Beenden', !!mark('checkout-api'));
+    check('Umgeleitet vor dem Beenden', !!localMark('checkout-api'));
     await server.stop();
-    check('Beim Beenden holt ocdeck den Dienst zurück', !mark('checkout-api') && spec('checkout-api') === original && !hasConfigMap('ocdeck-relay-checkout-api'));
+    check('Beim Beenden holt ocdeck den Dienst zurück', !localMark('checkout-api') && spec('checkout-api') === original && !hasConfigMap('ocdeck-relay-checkout-api'));
     check('… und schließt die Forwards', ordersForwards() === 0);
     server = await startServer();
     await until(() => pods('checkout-api').length === 1 && ready(pods('checkout-api')[0]), 240000, 2000);
 
     // --- Ein anderer holt zurück ---
     await api('POST', '/local/checkout-api/prepare');
-    await until(() => !!mark('checkout-api'), 10000, 500);
+    await until(() => !!localMark('checkout-api'), 10000, 500);
     const restored = await api('POST', '/local/restore', ref);
-    check('„Zurückholen“ geht für jeden Dienst mit Umleitung', restored.status === 200 && !mark('checkout-api') && spec('checkout-api') === original);
+    check('„Zurückholen“ geht für jeden Dienst mit Umleitung', restored.status === 200 && !localMark('checkout-api') && spec('checkout-api') === original);
     await stopApp();
     await until(() => pods('checkout-api').length === 1 && ready(pods('checkout-api')[0]), 240000, 2000);
 
@@ -345,15 +335,15 @@ run(
     const wl = (await get(`/workloads?context=${CONTEXT}&namespace=${NS}`)).body.workloads.find((w) => w.name === 'kitchen-worker');
     check('… und die Liste sagt es', wl?.local?.stopped_only === true);
     await api('POST', `/local/${ws.body.id}/back`);
-    check('Zurück: wieder ein Pod', deploy('kitchen-worker').spec.replicas === 1 && !mark('kitchen-worker'));
+    check('Zurück: wieder ein Pod', deploy('kitchen-worker').spec.replicas === 1 && !localMark('kitchen-worker'));
 
     // --- Schreibschutz ---
-    await api('PUT', '/settings', { protected_contexts: [CONTEXT] });
-    const refused = await api('POST', '/local/setup', { ...ref, project, intercept: true, ports });
-    check('Im schreibgeschützten Cluster wird nicht umgeleitet', refused.status === 403);
-    const plain = await api('POST', '/local/setup', { ...ref, project, intercept: false, ports });
-    check('Lokal starten geht dort trotzdem', plain.status === 200);
-    await api('PUT', '/settings', { protected_contexts: [] });
+    await whileProtected(async () => {
+      const refused = await api('POST', '/local/setup', { ...ref, project, intercept: true, ports });
+      check('Im schreibgeschützten Cluster wird nicht umgeleitet', refused.status === 403);
+      const plain = await api('POST', '/local/setup', { ...ref, project, intercept: false, ports });
+      check('Lokal starten geht dort trotzdem', plain.status === 200);
+    });
 
     // --- Entfernen ---
     const removed = await api('DELETE', '/local/checkout-api');
