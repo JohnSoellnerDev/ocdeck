@@ -23,8 +23,6 @@
 
   const locked = $derived(isProtected(context));
   const tone = $derived(detail ? SEVERITY_TONE[detail.severity] : 'mut');
-  /** Ein Container, der läuft oder regulär fertig ist. Der Kern schickt den Zustand nur als Anzeigetext (src/cluster.rs). */
-  const calm = (state: string) => state === 'läuft' || state.startsWith('beendet: Completed');
 
   $effect(() => {
     const pod = name;
@@ -134,7 +132,7 @@
           {#if c.init}<span class="faint">init</span>{/if}
           <span class="faint ell" title={c.image}>{imageTag(c.image)}</span>
           <span class="sp"></span>
-          <span class={calm(c.state) ? 'mut' : 'warn'}>{c.state}</span>
+          <span class={c.severity === 'ok' ? 'mut' : 'warn'}>{c.state}</span>
         </div>
         {#if c.last}
           <div class="last">

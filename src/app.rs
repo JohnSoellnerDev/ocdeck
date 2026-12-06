@@ -53,7 +53,7 @@ impl App {
 
     /// Weist auf ein Problem hin: in der Oberfläche und, wenn eingeschaltet, als Mitteilung des Systems.
     pub fn alert(&self, text: String) {
-        let _ = self.events.send(Event::Notice { text: text.clone(), problem: true });
+        let _ = self.events.send(Event::Notice { text: text.clone() });
         if self.settings.get().notifications {
             notify::send("ocdeck", &text);
         }

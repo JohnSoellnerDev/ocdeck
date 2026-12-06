@@ -58,6 +58,8 @@ pub struct ContainerDetail {
     pub restarts: u64,
     /// Lesbarer Zustand, z. B. "läuft" oder "wartet: CrashLoopBackOff".
     pub state: String,
+    /// In Ordnung ist ein Container, der läuft oder regulär fertig ist.
+    pub severity: Severity,
     /// Wie der vorherige Lauf dieses Containers endete.
     pub last: Option<Termination>,
 }
@@ -201,15 +203,19 @@ fn termination(t: &Value) -> Termination {
     }
 }
 
-fn container_state(c: &Value) -> String {
+/// Der Zustand eines Containers zum Anzeigen und wie er eingefärbt wird. Wartet er oder ist er
+/// beendet, zählt der Grund wie der Zustand eines Pods (`Completed`, `CrashLoopBackOff` …).
+fn container_state(c: &Value) -> (String, Severity) {
     if c.pointer("/state/running").is_some() {
-        "läuft".into()
+        ("läuft".into(), Severity::Ok)
     } else if let Some(w) = c.pointer("/state/waiting") {
-        format!("wartet: {}", str_at(w, "/reason").unwrap_or("unbekannt"))
+        let reason = str_at(w, "/reason").unwrap_or("unbekannt");
+        (format!("wartet: {reason}"), severity(reason, false))
     } else if let Some(t) = c.pointer("/state/terminated") {
-        format!("beendet: {}", termination(t).reason)
+        let reason = termination(t).reason;
+        (format!("beendet: {reason}"), severity(&reason, false))
     } else {
-        "unbekannt".into()
+        ("unbekannt".into(), Severity::Warn)
     }
 }
 
@@ -217,14 +223,18 @@ fn container_state(c: &Value) -> String {
 /// gestartet sind.
 fn pod_detail(p: &Value) -> PodDetail {
     let containers = kube::containers(p)
-        .map(|c| ContainerDetail {
-            name: c.name.to_string(),
-            image: text(c.spec, "/image").unwrap_or_default(),
-            init: c.init,
-            ready: c.ready(),
-            restarts: c.status.and_then(|s| u64_at(s, "/restartCount")).unwrap_or(0),
-            state: c.status.map_or_else(|| "noch nicht gestartet".into(), container_state),
-            last: c.status.and_then(|s| s.pointer("/lastState/terminated")).map(termination),
+        .map(|c| {
+            let (state, severity) = c.status.map_or_else(|| ("noch nicht gestartet".into(), Severity::Warn), container_state);
+            ContainerDetail {
+                name: c.name.to_string(),
+                image: text(c.spec, "/image").unwrap_or_default(),
+                init: c.init,
+                ready: c.ready(),
+                restarts: c.status.and_then(|s| u64_at(s, "/restartCount")).unwrap_or(0),
+                state,
+                severity,
+                last: c.status.and_then(|s| s.pointer("/lastState/terminated")).map(termination),
+            }
         })
         .collect();
     PodDetail {
@@ -376,9 +386,11 @@ mod tests {
         assert_eq!(d.state, state("CrashLoopBackOff", Severity::Error, "0/1", 7));
         assert_eq!(d.node.as_deref(), Some("node-1"));
         assert_eq!(d.containers.len(), 2);
-        assert!(d.containers[0].init && d.containers[0].state == "beendet: Completed");
+        let migrate = &d.containers[0];
+        assert!(migrate.init);
+        assert_eq!((migrate.state.as_str(), migrate.severity), ("beendet: Completed", Severity::Ok));
         let worker = &d.containers[1];
-        assert_eq!(worker.state, "wartet: CrashLoopBackOff");
+        assert_eq!((worker.state.as_str(), worker.severity), ("wartet: CrashLoopBackOff", Severity::Error));
         let last = worker.last.as_ref().unwrap();
         assert_eq!((last.reason.as_str(), last.exit_code, last.message.as_deref()), ("Error", Some(1), Some("SMTP_HOST fehlt")));
     }
