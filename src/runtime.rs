@@ -15,7 +15,7 @@ use tokio::{
     net::TcpStream,
 };
 
-use crate::Error;
+use crate::{disk, Error};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Runtime {
@@ -36,23 +36,13 @@ fn file(dir: &Path) -> PathBuf {
 
 pub fn write(dir: &Path, runtime: &Runtime) -> Result<(), Error> {
     let path = file(dir);
-    let err = |e: io::Error| Error::io(format!("{} lässt sich nicht schreiben: {e}", path.display()));
-    fs::create_dir_all(dir).map_err(err)?;
     let text = serde_json::to_string(runtime).map_err(|e| Error::io(e.to_string()))?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
     // Auf Windows liegt der Ordner unter %APPDATA%, das nur der eigene Nutzer lesen darf.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    use std::io::Write;
-    options.open(&path).and_then(|mut f| f.write_all(text.as_bytes())).map_err(err)
+    disk::write_private(&path, text.as_bytes()).map_err(|e| Error::io(format!("{} lässt sich nicht schreiben: {e}", path.display())))
 }
 
 pub fn read(dir: &Path) -> Option<Runtime> {
-    serde_json::from_str(&fs::read_to_string(file(dir)).ok()?).ok()
+    disk::read_json(&file(dir)).ok().flatten()
 }
 
 /// Entfernt die Datei, aber nur wenn sie zu diesem Prozess gehört.
