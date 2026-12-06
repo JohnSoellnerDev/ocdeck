@@ -35,7 +35,12 @@ const MAX_SOURCE: u64 = 512 * 1024;
 
 /// Sucht die Hauptklasse (bevorzugt mit `@SpringBootApplication`) und ihr Modul. `hint` ist der
 /// Name des Dienstes; passt ein Kandidat dazu, gewinnt er.
-pub fn detect(project: &Path, hint: &str) -> Result<Project, Error> {
+pub async fn detect(project: PathBuf, hint: String) -> Result<Project, Error> {
+    // Das liest viele Dateien; die Laufzeit soll derweil anderes erledigen.
+    tokio::task::spawn_blocking(move || scan(&project, &hint)).await.map_err(|e| Error::io(e.to_string()))?
+}
+
+fn scan(project: &Path, hint: &str) -> Result<Project, Error> {
     if !project.is_dir() {
         return Err(Error::invalid(format!("{} ist kein Ordner.", project.display())));
     }
@@ -196,15 +201,16 @@ pub struct RunConfig<'a> {
     pub prepare: &'a str,
 }
 
+/// So heißt die „Application“-Konfiguration eines lokalen Starts in IntelliJ.
+pub fn app_name(id: &str) -> String {
+    format!("{id} (ocdeck)")
+}
+
+fn prepare_name(id: &str) -> String {
+    format!("ocdeck: {id} vorbereiten")
+}
+
 impl RunConfig<'_> {
-    pub fn app_name(&self) -> String {
-        format!("{} (ocdeck)", self.id)
-    }
-
-    pub fn prepare_name(&self) -> String {
-        format!("ocdeck: {} vorbereiten", self.id)
-    }
-
     /// Die „Application“-Konfiguration: erst bauen, dann vorbereiten, dann starten.
     pub fn application(&self) -> String {
         format!(
@@ -223,11 +229,11 @@ impl RunConfig<'_> {
   </configuration>
 </component>
 "#,
-            name = xml(&self.app_name()),
+            name = xml(&app_name(self.id)),
             main = xml(self.main_class),
             module = xml(self.module),
             env = xml(self.env_file),
-            prepare = xml(&self.prepare_name()),
+            prepare = xml(&prepare_name(self.id)),
         )
     }
 
@@ -253,7 +259,7 @@ impl RunConfig<'_> {
   </configuration>
 </component>
 "#,
-            name = xml(&self.prepare_name()),
+            name = xml(&prepare_name(self.id)),
             script = xml(self.prepare),
         )
     }
@@ -397,13 +403,13 @@ mod tests {
         put(&root, "billing/src/main/kotlin/com/example/billing/Billing.kt", "package com.example.billing\n\n@SpringBootApplication\nclass Billing\n\nfun main(args: Array<String>) {}\n");
         put(&root, "orders-api/target/classes/Copy.java", "@SpringBootApplication");
 
-        let found = detect(&root, "orders-api").unwrap();
+        let found = scan(&root, "orders-api").unwrap();
         assert_eq!(found.main_class, "com.example.orders.OrdersApplication");
         assert_eq!(found.module, "orders-api");
         // Ohne passenden Namen: alphabetisch.
-        assert_eq!(detect(&root, "gibt-es-nicht").unwrap().main_class, "com.example.billing.BillingKt");
+        assert_eq!(scan(&root, "gibt-es-nicht").unwrap().main_class, "com.example.billing.BillingKt");
         // Gibt es Klassen mit Spring, zählt eine mit bloßem `main` nicht.
-        assert_eq!(detect(&root, "tool").unwrap().main_class, "com.example.billing.BillingKt");
+        assert_eq!(scan(&root, "tool").unwrap().main_class, "com.example.billing.BillingKt");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -413,7 +419,7 @@ mod tests {
         put(&root, ".idea/modules.xml", r#"<modules><module fileurl="file://$PROJECT_DIR$/svc/svc-renamed.iml" filepath="$PROJECT_DIR$/svc/svc-renamed.iml" /></modules>"#);
         put(&root, "svc/pom.xml", "<project><artifactId>svc</artifactId></project>");
         put(&root, "svc/src/main/java/a/App.java", "package a;\n@SpringBootApplication class App {}");
-        assert_eq!(detect(&root, "").unwrap().module, "svc-renamed");
+        assert_eq!(scan(&root, "").unwrap().module, "svc-renamed");
         fs::remove_dir_all(root).unwrap();
     }
 

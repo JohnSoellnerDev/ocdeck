@@ -1,19 +1,20 @@
 //! Lokale Starts zur Laufzeit: Env-Datei schreiben, Forwards zu den Diensten öffnen, auf Wunsch den
 //! Verkehr aus dem Cluster umleiten und wieder zurückholen.
 //!
-//! Ein lokaler Start ist in den Einstellungen gemerkt (`settings::LocalSetup`), mit einer Kennung
-//! wie `orders-api`. `ocdeck local orders-api` (der Schritt vor dem Start in IntelliJ) ruft
-//! `prepare` auf. Die Forwards laufen unter dem Profil `local`, das nicht für den nächsten Start
-//! gemerkt wird.
+//! Ein lokaler Start ist in den Einstellungen gemerkt (`settings::LocalSetup`, eingerichtet in
+//! `setup`), mit einer Kennung wie `orders-api`. `ocdeck local orders-api` (der Schritt vor dem
+//! Start in IntelliJ) ruft `prepare` auf. Die Forwards laufen unter dem Profil `local`, das nicht
+//! für den nächsten Start gemerkt wird.
 //!
 //! Antwortet die lokale App beim Umleiten zehn Minuten lang nicht, holt ocdeck den Dienst von
 //! selbst zurück in den Cluster; beim Beenden von ocdeck ebenso. Sonst bliebe der Dienst für alle
 //! im Namespace unerreichbar.
 
+mod setup;
+
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     net::{SocketAddrV4, TcpListener},
-    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -24,18 +25,19 @@ use tokio::{net::TcpStream, task::JoinHandle};
 
 use crate::{
     app::{duration_from_env, App},
-    cluster, debug, disk,
+    cluster, debug,
     events::Event,
     forward::Extra,
     hosts::{self, Target},
-    intellij,
     kube::{self, WorkloadRef},
     local::{self, HostRoute, Link},
     oc::now_ms,
-    settings::LocalSetup,
     takeover::{self, Pool},
     Error, ErrorKind,
 };
+use setup::{compute, write};
+
+pub use setup::{preview, remove, save, valid_id, Choice, Preview, Saved};
 
 /// Profil der Forwards von lokalen Starts beim `ForwardManager`.
 pub const FORWARD_PROFILE: &str = "local";
@@ -43,8 +45,6 @@ pub const FORWARD_PROFILE: &str = "local";
 const WATCH: Duration = Duration::from_secs(3);
 /// Jeder so vielte Blick prüft auch den Workload im Cluster.
 const CLUSTER_EVERY: u32 = 5;
-/// Erster lokaler Port für Forwards zu Diensten.
-const FIRST_LINK_PORT: u16 = 15000;
 
 /// So lange hält ocdeck den Tunnel beim Zurückwechseln höchstens offen.
 const RETURN_WAIT: Duration = Duration::from_secs(300);
@@ -163,147 +163,12 @@ impl Runs {
     }
 }
 
-/// Eine Kennung für einen neuen lokalen Start: der Name des Workloads, bei Bedarf mit Namespace.
-pub fn new_id(setups: &BTreeMap<String, LocalSetup>, w: &WorkloadRef) -> String {
-    if let Some((id, _)) = setups.iter().find(|(_, s)| s.workload().as_ref() == Some(w)) {
-        return id.clone();
-    }
-    let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>();
-    let base = clean(&w.name);
-    let mut candidates = vec![base.clone(), format!("{base}-{}", clean(&w.namespace))];
-    candidates.extend((2..100).map(|n| format!("{base}-{n}")));
-    candidates.into_iter().find(|c| !setups.contains_key(c)).unwrap_or(base)
-}
-
-/// Die Kennung landet in Dateinamen (Env-Datei, eigener Ordner) und in Run-Konfigurationen.
-pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 120 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
 fn link_forward_id(context: &str, link: &Link) -> String {
     format!("{context}|{}|{}:{}", link.namespace, link.target(), link.port)
 }
 
 fn free_port() -> Result<u16, Error> {
     TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::io(format!("Kein freier lokaler Port: {e}")))
-}
-
-/// Pfad der Env-Datei eines lokalen Starts.
-pub fn env_path(config_dir: &Path, id: &str) -> PathBuf {
-    config_dir.join("local").join(format!("{id}.env"))
-}
-
-/// Ergebnis der Berechnung mit den Pfaden, unter denen es landet.
-pub struct Computed {
-    pub plan: local::Plan,
-    pub workload: Value,
-    pub env_file: PathBuf,
-    pub files_dir: PathBuf,
-}
-
-/// Holt alles aus dem Cluster und rechnet den lokalen Start aus. Neue lokale Ports für Dienste
-/// werden gemerkt, damit die Adressen über die Starts hinweg gleich bleiben.
-pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16, u16>) -> Result<Computed, Error> {
-    let (oc, context, namespace) = (&app.oc, w.context.as_str(), w.namespace.as_str());
-    let workload = w.get(oc).await?;
-    let container = takeover::original_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
-    let (configmap_names, secret_names) = local::sources(&workload, &container);
-    let get = |kind: &'static str, name: String| async move {
-        let object = kube::get_json(oc, context, namespace, &[kind, &name]).await.ok()?;
-        Some((name, object))
-    };
-    let configmaps: HashMap<String, Value> =
-        futures_util::future::join_all(configmap_names.into_iter().map(|n| get("configmap", n))).await.into_iter().flatten().collect();
-    let secrets: HashMap<String, Value> =
-        futures_util::future::join_all(secret_names.into_iter().map(|n| get("secret", n))).await.into_iter().flatten().collect();
-    let mut services: HashMap<(String, String), Value> = HashMap::new();
-    if let Ok(list) = kube::get_json(oc, context, namespace, &["services"]).await {
-        for svc in kube::items(&list) {
-            if let Some(name) = kube::text(svc, "/metadata/name") {
-                services.insert((namespace.to_string(), name), svc.clone());
-            }
-        }
-    }
-
-    let files_dir = local::dir_of(&app.config_dir, id).join("files");
-    let files_text = local::slash_path(&files_dir);
-    let mut known = app.settings.get().local_ports;
-    let mut taken: Vec<u16> = known.values().copied().collect();
-    taken.extend(ports.values().copied());
-    taken.extend(app.store.list().iter().flat_map(|p| p.forwards.iter().map(|f| f.local_port)));
-    let mut added: BTreeMap<String, u16> = BTreeMap::new();
-    let mut alloc = |ns: &str, svc: &str, port: u16| -> u16 {
-        let key = format!("{context}|{ns}|{svc}:{port}");
-        if let Some(p) = known.get(&key) {
-            return *p;
-        }
-        let p = (FIRST_LINK_PORT..u16::MAX)
-            .find(|p| !taken.contains(p) && TcpListener::bind(("127.0.0.1", *p)).is_ok())
-            .unwrap_or(FIRST_LINK_PORT);
-        taken.push(p);
-        known.insert(key.clone(), p);
-        added.insert(key, p);
-        p
-    };
-    // Bis zu drei Durchgänge: Was der Plan noch braucht, holt ocdeck nach und rechnet neu. Erst mit
-    // den Services aus anderen Namespaces erkennt der Plan Kafka dort, erst mit dessen Pods stehen
-    // die Wege zu den einzelnen Brokern.
-    let mut pods: HashMap<(String, String), Vec<Value>> = HashMap::new();
-    let mut tried: HashSet<(String, String)> = HashSet::new();
-    let mut plan;
-    let mut round = 0;
-    loop {
-        let inputs = local::Inputs {
-            namespace,
-            workload: &workload,
-            container: &container,
-            configmaps: &configmaps,
-            secrets: &secrets,
-            services: &services,
-            pods: &pods,
-        };
-        plan = local::plan(&inputs, &files_text, ports, &mut alloc);
-        round += 1;
-        let missing: Vec<(String, String)> = plan.unknown_services.iter().filter(|k| !tried.contains(*k)).cloned().collect();
-        let want_pods: Vec<(String, String)> = plan.wants_pods.iter().filter(|k| !pods.contains_key(*k)).cloned().collect();
-        if round >= 3 || (missing.is_empty() && want_pods.is_empty()) {
-            break;
-        }
-        for (svc_ns, name) in missing {
-            tried.insert((svc_ns.clone(), name.clone()));
-            if let Ok(service) = kube::get_json(oc, context, &svc_ns, &["service", &name]).await {
-                services.insert((svc_ns, name), service);
-            }
-        }
-        for key in want_pods {
-            // Ohne die Pods fehlen nur die Wege zu den einzelnen Brokern; der Plan kommt ohne sie aus.
-            let found = match services.get(&key) {
-                Some(service) => kube::pods_of(oc, context, &key.0, service).await.unwrap_or_default(),
-                None => Vec::new(),
-            };
-            pods.insert(key, found);
-        }
-    }
-    if !added.is_empty() {
-        let _ = app.settings.update(|s| s.local_ports.extend(added));
-    }
-    Ok(Computed { plan, workload, env_file: env_path(&app.config_dir, id), files_dir })
-}
-
-/// Schreibt Env-Datei und Dateien aus dem Pod.
-pub fn write(computed: &Computed, w: &WorkloadRef) -> Result<(), Error> {
-    let (target, namespace, context) = (w.target(), &w.namespace, &w.context);
-    let header = format!(
-        "ocdeck: {target} in {namespace} ({context})\nVon ocdeck geschrieben und bei jedem Start neu erzeugt. Änderungen gehen verloren.\nNur für dich lesbar: Sie enthält Werte aus Secrets."
-    );
-    let err = |e: std::io::Error| Error::io(format!("Die Dateien für den lokalen Start lassen sich nicht schreiben: {e}"));
-    disk::write_private(&computed.env_file, local::env_file(&header, &computed.plan.vars).as_bytes()).map_err(err)?;
-    if !computed.plan.hosts.is_empty() {
-        let (jar, list) = local::agent_paths(&local::slash_path(&computed.files_dir));
-        disk::write_private(Path::new(&jar), &hosts::agent_jar()).map_err(err)?;
-        disk::write_private(Path::new(&list), hosts::hosts_file(&computed.plan.hosts, hosts::distinct_loopback()).as_bytes()).map_err(err)?;
-    }
-    local::write_files(&computed.files_dir, &computed.plan.files).map_err(err)
 }
 
 /// Öffnet und schließt die Adressen für die Namen von Kafka, wie es die lokalen Starts brauchen.
@@ -317,48 +182,6 @@ fn sync_routers(app: &App) -> Vec<String> {
         }
     }
     app.local.routers.sync(wanted)
-}
-
-/// Der Befehl, den IntelliJ vor dem Start ausführt.
-pub fn prepare_command(app: &App, id: &str) -> Result<String, Error> {
-    let exe = cli_path().ok_or_else(|| Error::invalid("Für IntelliJ braucht es den Befehl ocdeck (cargo install …); er ist nicht zu finden."))?;
-    let mut parts = vec![intellij::shell_word(&exe.display().to_string())];
-    parts.push("--config-dir".into());
-    parts.push(intellij::shell_word(&app.config_dir.display().to_string()));
-    if let Some(oc) = resolve_program(app.oc.bin()) {
-        parts.push("--oc".into());
-        parts.push(intellij::shell_word(&oc.display().to_string()));
-    }
-    parts.push("local".into());
-    parts.push(intellij::shell_word(id));
-    Ok(parts.join(" "))
-}
-
-/// Das Kommandozeilenprogramm `ocdeck`: dieses Programm, außer es ist die Fenster-Hülle.
-fn cli_path() -> Option<PathBuf> {
-    let me = std::env::current_exe().ok();
-    let is_cli = me.as_ref().is_some_and(|p| {
-        let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        stem == "ocdeck" && !p.to_string_lossy().contains(".app/Contents/")
-    });
-    if is_cli {
-        return me;
-    }
-    resolve_program("ocdeck").or_else(|| dirs::home_dir().map(|h| h.join(".cargo/bin/ocdeck")).filter(|p| p.is_file()))
-}
-
-/// Ein Programm als absoluter Pfad: wie angegeben, falls es einer ist, sonst über PATH. Links bleiben
-/// stehen: Ihr Ziel kann mit einem Update wechseln (etwa bei Homebrew), und der Pfad landet in der
-/// Run-Konfiguration.
-fn resolve_program(name: &str) -> Option<PathBuf> {
-    let given = Path::new(name);
-    if given.components().count() > 1 {
-        return std::path::absolute(given).ok().filter(|p| p.is_file());
-    }
-    let exts: &[&str] = if cfg!(windows) { &["", ".exe"] } else { &[""] };
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|dir| exts.iter().map(move |e| dir.join(format!("{name}{e}"))))
-        .find(|p| p.is_file())
 }
 
 /// Vorbereiten vor dem Start: Werte frisch holen, Forwards öffnen, auf Wunsch umleiten.
@@ -600,9 +423,20 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
     }
 }
 
+/// Holt einen umgeleiteten Dienst zurück in den Cluster, egal wer ihn umgeleitet hat.
+pub async fn restore(app: &Arc<App>, w: &WorkloadRef) -> Result<(), Error> {
+    let mine = app.local.list().into_iter().find(|r| &r.workload == w && r.redirect.is_some());
+    match mine {
+        Some(run) => back(app, &run.id).await?,
+        None => restore_workload(app, w, None).await?,
+    }
+    let _ = app.events.send(Event::Local);
+    Ok(())
+}
+
 /// Holt einen Workload zurück in den Cluster (siehe `takeover::restore`) und meldet, was danach
 /// noch fehlt.
-pub async fn restore_workload(app: &App, w: &WorkloadRef, expected: Option<(&str, u64)>) -> Result<(), Error> {
+async fn restore_workload(app: &App, w: &WorkloadRef, expected: Option<(&str, u64)>) -> Result<(), Error> {
     if let Some(problem) = takeover::restore(&app.oc, w, expected).await? {
         app.alert(problem);
     }
@@ -721,41 +555,4 @@ pub async fn shutdown(app: &Arc<App>) {
     let ids: Vec<String> = app.local.list().into_iter().filter(|r| r.redirect.is_some()).map(|r| r.id).collect();
     let backs = ids.iter().map(|id| tokio::time::timeout(Duration::from_secs(15), back(app, id)));
     futures_util::future::join_all(backs).await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn setup(context: &str, namespace: &str, target: &str) -> LocalSetup {
-        LocalSetup { context: context.into(), namespace: namespace.into(), target: target.into(), ..LocalSetup::default() }
-    }
-
-    #[test]
-    fn ids_are_short_and_unique() {
-        let orders_api = |context: &str| WorkloadRef::parse(context, "orders", "deployment/orders-api").unwrap();
-        let mut setups = BTreeMap::new();
-        assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api");
-        setups.insert("orders-api".to_string(), setup("dev", "orders", "deployment/orders-api"));
-        assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api", "derselbe Workload behält seine Kennung");
-        assert_eq!(new_id(&setups, &orders_api("test")), "orders-api-orders");
-        setups.insert("orders-api-orders".to_string(), setup("test", "orders", "deployment/orders-api"));
-        assert_eq!(new_id(&setups, &orders_api("prod")), "orders-api-2");
-        assert!(valid_id("orders-api-2") && !valid_id("../x") && !valid_id(""));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_given_program_keeps_its_links() {
-        let dir = std::env::temp_dir().join(format!("ocdeck-program-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(dir.join("Cellar/1.0")).unwrap();
-        std::fs::write(dir.join("Cellar/1.0/oc"), "").unwrap();
-        std::os::unix::fs::symlink(dir.join("Cellar/1.0/oc"), dir.join("oc")).unwrap();
-        let linked = dir.join("oc");
-        let found = resolve_program(&linked.display().to_string());
-        let missing = resolve_program(&dir.join("kein-oc").display().to_string());
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(found, Some(linked));
-        assert_eq!(missing, None);
-    }
 }

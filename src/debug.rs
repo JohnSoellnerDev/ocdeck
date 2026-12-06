@@ -44,7 +44,7 @@ use crate::{
     oc::Oc,
     profiles::valid_resource_name,
     settings::SettingsStore,
-    Error,
+    takeover, Error,
 };
 
 /// Port des Agenten im Pod.
@@ -77,14 +77,14 @@ pub const FORWARD_PROFILE: &str = "debug";
 
 /// Wie `JAVA_TOOL_OPTIONS` in einem Container gesetzt ist.
 #[derive(Debug, PartialEq)]
-pub enum ToolOptions {
+enum ToolOptions {
     Unset,
     Value(String),
     /// Aus einer ConfigMap oder einem Secret (`valueFrom`). Daran ändert ocdeck nichts.
     FromSource,
 }
 
-pub fn tool_options(container: &Value) -> ToolOptions {
+fn tool_options(container: &Value) -> ToolOptions {
     match kube::named(container, "/env", VAR) {
         None => ToolOptions::Unset,
         Some(e) if e.get("valueFrom").is_some() => ToolOptions::FromSource,
@@ -109,7 +109,7 @@ pub fn is_target(pod: &Value) -> bool {
 }
 
 /// Der Wert mit dem Agenten. `Ok(None)`: Er steht schon so drin.
-pub fn with_agent(current: &ToolOptions) -> Result<Option<String>, Error> {
+fn with_agent(current: &ToolOptions) -> Result<Option<String>, Error> {
     let value = match current {
         ToolOptions::FromSource => {
             return Err(Error::invalid(format!("{VAR} kommt in diesem Container aus einer ConfigMap oder einem Secret. ocdeck ändert es dort nicht.")))
@@ -127,7 +127,7 @@ pub fn with_agent(current: &ToolOptions) -> Result<Option<String>, Error> {
 }
 
 /// Der Wert ohne den Agenten. `None`: nichts zu tun; `Some(None)`: die Variable entfernen.
-pub fn without_agent(current: &ToolOptions) -> Option<Option<String>> {
+fn without_agent(current: &ToolOptions) -> Option<Option<String>> {
     let ToolOptions::Value(v) = current else { return None };
     if !v.split_whitespace().any(is_ours) {
         return None;
@@ -154,10 +154,45 @@ pub fn before(workload: &Value) -> Option<Before> {
     serde_json::from_str(kube::annotation(workload, MARK)?).ok()
 }
 
+/// Debuggt ocdeck gerade im Workload? Auch ohne Annotation, wenn ocdeck bis 0.6.0 den Agenten
+/// eingeschaltet hat.
+pub fn is_active(workload: &Value) -> bool {
+    before(workload).is_some() || list(workload, "/spec/template/spec/containers").any(has_agent)
+}
+
+/// Schaltet den Agenten im Workload ein; seine Pods starten dabei neu, die JVM wartet auf den Debugger.
+pub async fn enable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
+    let workload = w.get(oc).await?;
+    if takeover::before(&workload).is_some() {
+        return Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
+    }
+    let container = kube::app_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
+    let current = tool_options(container);
+    if current == ToolOptions::Unset {
+        let pods = kube::ready_pods(oc, &w.context, &w.namespace, &workload).await.unwrap_or_default();
+        if set_elsewhere(oc, w, container, pods.first()).await {
+            return Err(Error::invalid(
+                "JAVA_TOOL_OPTIONS kommt im Container aus dem Image oder über envFrom. Ein eigener Wert würde ihn verdecken, deshalb ändert ocdeck nichts.",
+            ));
+        }
+    }
+    let options = with_agent(&current)?;
+    apply(oc, w, &start_patch(&workload, container, options.as_deref())).await
+}
+
+/// Nimmt den Agenten heraus und stellt den Stand von vor dem Debuggen wieder her; die Pods starten
+/// dabei neu.
+pub async fn disable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
+    match stop_patch(&w.get(oc).await?) {
+        Some(patch) => apply(oc, w, &patch).await,
+        None => Ok(()),
+    }
+}
+
 /// Der Patch (Strategic Merge) zum Einschalten: Agent in `JAVA_TOOL_OPTIONS` (`options`, falls
 /// er noch fehlt), ohne Liveness- und Startup-Probe, ein Pod, und der alte Stand in der Annotation.
 /// Steht die Annotation schon da, bleibt sie: Sie hält den Stand von vor dem ersten Einschalten.
-pub fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Value {
+fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Value {
     let name = text(container, "/name").unwrap_or_default();
     let replicas = kube::u64_at(workload, "/spec/replicas");
     let mut c = json!({"name": name, "livenessProbe": null, "startupProbe": null});
@@ -184,7 +219,7 @@ pub fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -
 /// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. Heißt der vermerkte
 /// Container inzwischen anders, gilt der mit dem Agenten; gibt es auch den nicht mehr, kommen
 /// trotzdem Anzahl und Annotation zurück. `None`: nichts zu tun.
-pub fn stop_patch(workload: &Value) -> Option<Value> {
+fn stop_patch(workload: &Value) -> Option<Value> {
     let old = before(workload);
     let named = old.as_ref().and_then(|b| kube::named(workload, "/spec/template/spec/containers", &b.container));
     let container = named.or_else(|| list(workload, "/spec/template/spec/containers").find(|c| has_agent(c)));
@@ -220,7 +255,7 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
 /// Secret über `envFrom` oder aus dem Image? Gefragt wird zuerst der laufende Pod selbst; geht das
 /// nicht (kein `printenv` im Image, kein Recht auf `oc exec`), werden die Quellen von `envFrom`
 /// durchgesehen. Was im Image steht, bleibt dann unbemerkt.
-pub async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<&Value>) -> bool {
+async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<&Value>) -> bool {
     let name = text(container, "/name").unwrap_or_default();
     if let Some(pod) = pod.and_then(|p| text(p, "/metadata/name")).filter(|_| valid_resource_name(&name)) {
         let target = PodContainer { context: w.context.clone(), namespace: w.namespace.clone(), pod, container: Some(name) };

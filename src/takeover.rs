@@ -177,7 +177,7 @@ fn java_of(container: &Value) -> &str {
 /// Der Patch (Strategic Merge) zum Umleiten und der alte Stand. `Ok(None)` als Patch: Es ist
 /// schon von diesem Nutzer umgeleitet.
 pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Value>, Before), Error> {
-    if crate::debug::before(workload).is_some() || list(workload, "/spec/template/spec/containers").any(crate::debug::has_agent) {
+    if crate::debug::is_active(workload) {
         return Err(Error::invalid("Im Dienst läuft gerade der Debugger. Erst das Debuggen beenden."));
     }
     if let Some(b) = before(workload) {

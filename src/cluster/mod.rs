@@ -6,6 +6,8 @@ mod diagnose;
 mod network;
 mod pods;
 
+use std::{collections::HashMap, sync::Mutex, time::Duration};
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -16,9 +18,12 @@ use crate::{
 };
 use diagnose::Diagnosis;
 
-pub use config::{configmaps, secret, secrets};
+pub use config::{configmaps, secret, secrets, SecretValue};
 pub use network::{outside, routes, services};
-pub use pods::{pod_report, pods, Severity};
+pub use pods::{pod_report, pods, PodReport, Severity};
+
+/// So lange darf die Anmeldung im Browser dauern.
+const LOGIN_WAIT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct ContextInfo {
@@ -112,28 +117,63 @@ pub async fn contexts(oc: &Oc) -> Result<Vec<ContextInfo>, Error> {
     Ok(parse_contexts(&kube::parse(&oc.run(&Oc::args(None, &["config", "view", "-o", "json"])).await?)?))
 }
 
+/// Startet `oc login --web` am Server des Kontexts. oc öffnet selbst den Browser und wartet, bis die
+/// Anmeldung fertig ist.
+pub async fn login(oc: &Oc, context: &str) -> Result<(), Error> {
+    let server = contexts(oc)
+        .await?
+        .into_iter()
+        .find(|c| c.name == context)
+        .map(|c| c.server)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::invalid("Für diesen Cluster steht keine Adresse in der kubeconfig."))?;
+    oc.run_within(LOGIN_WAIT, &Oc::args(None, &["login", "--web", &format!("--server={server}")])).await.map(|_| ())
+}
+
 /// Name des angemeldeten Nutzers; dient zugleich als Prüfung, ob die Anmeldung noch gilt.
 pub async fn whoami(oc: &Oc, context: &str) -> Result<String, Error> {
     let out = oc.run(&Oc::args(Some(context), &["auth", "whoami", "-o", "jsonpath={.status.userInfo.username}"])).await?;
     Ok(out.trim().to_string())
 }
 
-/// Liefert die Projekte (OpenShift) oder ersatzweise die Namespaces.
-/// `openshift` ist der bekannte Stand aus einem früheren Aufruf; die Rückgabe enthält den neuen.
-pub async fn namespaces(
-    oc: &Oc,
-    context: &str,
-    openshift: Option<bool>,
-) -> Result<(Vec<NamespaceInfo>, bool), Error> {
-    if openshift != Some(false) {
-        match oc.run(&Oc::args(Some(context), &["get", "projects.project.openshift.io", "-o", "json"])).await {
-            Ok(json) => return Ok((parse_namespaces(&kube::parse(&json)?), true)),
+/// Je Kontext, ob der Cluster OpenShift ist. Das zeigt sich erst beim Lesen der Namespaces.
+#[derive(Default)]
+pub struct OpenShift(Mutex<HashMap<String, bool>>);
+
+impl OpenShift {
+    pub fn is(&self, context: &str) -> bool {
+        self.known(context) == Some(true)
+    }
+
+    fn known(&self, context: &str) -> Option<bool> {
+        self.0.lock().unwrap().get(context).copied()
+    }
+
+    fn remember(&self, context: &str, openshift: bool) {
+        self.0.lock().unwrap().insert(context.to_string(), openshift);
+    }
+}
+
+/// Liefert die Projekte (OpenShift) oder ersatzweise die Namespaces, dazu ob der Cluster OpenShift
+/// ist. Das merkt sich `openshift`; ohne OpenShift fragt ocdeck danach nicht mehr nach Projekten.
+pub async fn namespaces(oc: &Oc, openshift: &OpenShift, context: &str) -> Result<(Vec<NamespaceInfo>, bool), Error> {
+    let list = |kind: &'static str| async move {
+        let json = oc.run(&Oc::args(Some(context), &["get", kind, "-o", "json"])).await?;
+        Ok::<_, Error>(parse_namespaces(&kube::parse(&json)?))
+    };
+    if openshift.known(context) != Some(false) {
+        match list("projects.project.openshift.io").await {
+            Ok(projects) => {
+                openshift.remember(context, true);
+                return Ok((projects, true));
+            }
             Err(e) if e.kind == ErrorKind::UnknownResource => {}
             Err(e) => return Err(e),
         }
     }
-    let json = oc.run(&Oc::args(Some(context), &["get", "namespaces", "-o", "json"])).await?;
-    Ok((parse_namespaces(&kube::parse(&json)?), false))
+    let namespaces = list("namespaces").await?;
+    openshift.remember(context, false);
+    Ok((namespaces, false))
 }
 
 /// Deployments und StatefulSets, auf OpenShift zusätzlich DeploymentConfigs.

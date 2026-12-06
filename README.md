@@ -629,7 +629,8 @@ Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
 - `src/debug.rs` schaltet den Debug-Agenten ein und verbindet die wartende IDE mit ihm.
 - `src/actuator.rs` liest und setzt Log-Level über Spring Boot Actuator und gibt `/loggers` frei.
 - `src/local.rs` rechnet die Konfiguration eines Deployments für den Rechner um,
-  `src/intellij.rs` schreibt die Run-Konfigurationen, `src/localrun.rs` hält die lokalen Starts.
+  `src/intellij.rs` schreibt die Run-Konfigurationen, `src/localrun/` richtet die lokalen Starts
+  ein (`setup.rs`) und hält sie.
 - `src/takeover.rs` leitet die Anfragen aus dem Cluster um; `relay/OcdeckRelay.java` ist der
   Weiterleiter im Pod. Nach einer Änderung neu übersetzen:
   `javac --release 8 -d relay relay/OcdeckRelay.java` (die Prüfung in GitHub Actions vergleicht).
@@ -637,7 +638,9 @@ Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
   einer Änderung neu übersetzen: `javac --release 8 -d agent agent/OcdeckHosts.java` und
   `javac --release 18 -cp agent -d agent agent/OcdeckResolver.java`.
 - `src/watch.rs` und `src/notify.rs` melden Probleme.
-- `src/server.rs` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token).
+- `src/server/` ist die lokale Schnittstelle (nur 127.0.0.1, mit Token); `mod.rs` hält die Routen
+  und die Zugangsprüfungen, die übrigen Dateien die Handler je Bereich.
+- `src/app.rs` ist der gemeinsame Zustand, den die Schnittstelle und die Überwachung teilen.
 - `src/runtime.rs` und `src/main.rs` sind die Befehlszeile.
 - `ui/` ist die Oberfläche (Svelte); ihr Build wird in das Programm eingebettet.
 - `app/` ist die Fenster-Hülle (Tauri).
