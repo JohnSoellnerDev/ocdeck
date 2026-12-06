@@ -537,7 +537,9 @@ run(async () => {
       return text;
     };
     check('Diagnose: fehlendes Secret', (await whyOf('invoice-service')).includes('Das Secret „invoice-db“ fehlt.'));
-    check('Diagnose: zu wenig Speicher', (await whyOf('pdf-renderer')).includes('am Limit von 16Mi beendet (OOMKilled)'));
+    // Ohne OOMKilled vom Cluster (siehe api.cjs) steht der Speicher als Vermutung da.
+    const memory = await whyOf('pdf-renderer');
+    check('Diagnose: zu wenig Speicher', /am Limit von 16Mi beendet \(OOMKilled\)|Vermutlich zu wenig Speicher: Am Limit von 16Mi/.test(memory), memory);
     check('Diagnose: Image gibt es nicht', (await whyOf('report-export')).includes('Das Image „hashicorp/http-echo:9.9.9“ gibt es nicht.'));
     const liveness = await whyOf('audit-log', true);
     check('Diagnose: Liveness-Probe mit Hinweis', liveness.includes('Die Liveness-Probe (GET /health auf Port 8080) schlägt fehl') && liveness.includes('startupProbe'), liveness);

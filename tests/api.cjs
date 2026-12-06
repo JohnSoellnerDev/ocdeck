@@ -116,11 +116,17 @@ run(
       detail.diagnosis?.cause === 'Der Container „worker“ stürzt ab (Exit-Code 1).' && detail.diagnosis.logs?.container === 'worker',
       JSON.stringify(detail.diagnosis),
     );
+    // Welcher Lauf die Zeilen hat, sagt die Diagnose wie in der Oberfläche: Ist der Container gerade beendet,
+    // der aktuelle, sonst der vor dem Neustart. Die Läufe davor räumt der Cluster weg.
+    let tail = null;
     const tailOk = await until(async () => {
-      const r = await get('/logs/tail' + scope({ name: crashPod, container: 'worker', previous: 'true' }));
+      const logs = (await get('/pod' + scope({ name: crashPod }))).body?.diagnosis?.logs;
+      if (!logs) return false;
+      const r = await get('/logs/tail' + scope({ name: crashPod, container: logs.container, previous: String(logs.previous) }));
+      tail = { logs, body: r.body };
       return r.status === 200 && r.body.lines.some((l) => l.includes('SMTP_HOST'));
     }, 15000, 1000);
-    check('Die letzten Zeilen des abgestürzten Laufs kommen einzeln', !!tailOk);
+    check('Die letzten Zeilen des abgestürzten Laufs kommen einzeln', !!tailOk, JSON.stringify(tail));
     check('Ohne Container gibt es keine Zeilen', (await get('/logs/tail' + scope({ name: crashPod }))).status === 400);
 
     const workloads = (await get('/workloads' + scope())).body.workloads;
@@ -572,17 +578,21 @@ run(
       return pod ? (await get('/pod' + ordersScope({ name: pod }))).body?.diagnosis : null;
     };
     const diagnoses = {
-      'invoice-service': (c) => c === 'Das Secret „invoice-db“ fehlt.',
-      'pdf-renderer': (c) => c === 'Zu wenig Speicher: Der Container „app“ wurde am Limit von 16Mi beendet (OOMKilled).',
-      'search-indexer': (c) => c === 'Die Readiness-Probe (GET /ready auf Port 8081) schlägt fehl: Verbindung abgelehnt.',
-      'audit-log': (c) => c === 'Die Liveness-Probe (GET /health auf Port 8080) schlägt fehl: Verbindung abgelehnt.',
-      'mail-relay': (c) => c === 'Kein Node hat genug Speicher frei: Der Pod fordert 64Gi Speicher an.',
-      'report-export': (c) => c === 'Das Image „hashicorp/http-echo:9.9.9“ gibt es nicht.',
+      'invoice-service': (d) => d.cause === 'Das Secret „invoice-db“ fehlt.',
+      // Der Cluster meldet das Ende am Limit nicht immer als OOMKilled, manchmal nur mit Exit-Code 137;
+      // dann vermutet die Diagnose den Speicher.
+      'pdf-renderer': (d) =>
+        d.cause === 'Zu wenig Speicher: Der Container „app“ wurde am Limit von 16Mi beendet (OOMKilled).' ||
+        (d.cause === 'Der Container „app“ wurde hart beendet (Exit-Code 137).' && !!d.hint?.startsWith('Vermutlich zu wenig Speicher: Am Limit von 16Mi')),
+      'search-indexer': (d) => d.cause === 'Die Readiness-Probe (GET /ready auf Port 8081) schlägt fehl: Verbindung abgelehnt.',
+      'audit-log': (d) => d.cause === 'Die Liveness-Probe (GET /health auf Port 8080) schlägt fehl: Verbindung abgelehnt.',
+      'mail-relay': (d) => d.cause === 'Kein Node hat genug Speicher frei: Der Pod fordert 64Gi Speicher an.',
+      'report-export': (d) => d.cause === 'Das Image „hashicorp/http-echo:9.9.9“ gibt es nicht.',
     };
     for (const [app, ok] of Object.entries(diagnoses)) {
       let last = null;
       // Die Pods brauchen einen Moment, bis sie in ihrem Fehler angekommen sind.
-      const found = await until(async () => ok((last = await diagnosisOf(app))?.cause ?? ''), 90000, 2000);
+      const found = await until(async () => ok((last = await diagnosisOf(app)) ?? {}), 90000, 2000);
       check(`Diagnose: ${app}`, !!found, JSON.stringify(last));
     }
     const ordersWorkloads = (await get('/workloads' + ordersScope())).body.workloads;
