@@ -39,9 +39,11 @@ pub(super) struct Forwards<'a> {
     local_port: &'a mut dyn FnMut(&str, &str, u16) -> u16,
     /// Je Forward die Variablen, deren Adressen über ihn gehen.
     pub(super) links: BTreeMap<Link, BTreeSet<String>>,
-    /// Adressen von Kafka mit den Variablen, in denen sie stehen; sie bleiben stehen und bekommen
-    /// Routen (siehe `route_kafka`).
-    kafka: BTreeMap<KafkaUse, BTreeSet<String>>,
+    /// Adressen von Kafka; sie bleiben stehen und bekommen Routen (siehe `route_kafka`).
+    kafka: BTreeSet<KafkaUse>,
+    /// Adressen, die stehen bleiben, als (Host, Port), mit den Variablen, die sie nennen. Liegt eine
+    /// Route darauf, nutzen diese Variablen deren Forward.
+    kept: BTreeMap<(String, u16), BTreeSet<String>>,
     /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel; `route_kafka` legt sie an.
     pub(super) hosts: Vec<HostRoute>,
     pub(super) missing: Missing,
@@ -54,7 +56,8 @@ impl<'a> Forwards<'a> {
             services: inputs.services,
             local_port,
             links: BTreeMap::new(),
-            kafka: BTreeMap::new(),
+            kafka: BTreeSet::new(),
+            kept: BTreeMap::new(),
             hosts: Vec::new(),
             missing: Missing::default(),
         }
@@ -103,16 +106,17 @@ impl<'a> Forwards<'a> {
             }
             let len = s[i..].find(|ch: char| !is_host_char(ch)).unwrap_or(s.len() - i);
             let host = &s[i..i + len];
-            let port: Option<u16> = s[i + len..].strip_prefix(':').and_then(|r| {
-                let digits: String = r.chars().take_while(char::is_ascii_digit).collect();
-                digits.parse().ok()
-            });
+            let digits = s[i + len..].strip_prefix(':').map_or("", |r| &r[..r.find(|ch: char| !ch.is_ascii_digit()).unwrap_or(r.len())]);
+            let port: Option<u16> = digits.parse().ok();
             match self.local_address(host, port, &s[..i], var) {
                 Some(local) => {
                     out.push_str(&format!("localhost:{local}"));
-                    i += len + port.map_or(0, |p| 1 + p.to_string().len());
+                    i += len + if port.is_some() { 1 + digits.len() } else { 0 };
                 }
                 None => {
+                    if let (Some(var), Some(port)) = (var, port) {
+                        self.kept.entry((host.trim_end_matches('.').to_string(), port)).or_default().insert(var.to_string());
+                    }
                     out.push_str(host);
                     i += len;
                 }
@@ -142,8 +146,7 @@ impl<'a> Forwards<'a> {
         };
         let wanted = port.or(default).filter(|p| ports.contains(p))?;
         if port.is_some_and(|p| p >= FIRST_UNPRIVILEGED_PORT) && is_kafka(var.unwrap_or_default(), before, &service.name) {
-            let host = host.to_ascii_lowercase();
-            self.kafka.entry(KafkaUse { namespace: service.namespace, service: service.name, port: wanted, host }).or_default().extend(var.map(str::to_string));
+            self.kafka.insert(KafkaUse { namespace: service.namespace, service: service.name, port: wanted, host: host.to_ascii_lowercase() });
             return None;
         }
         Some(self.forward(&service.namespace, &service.name, wanted, None, var).local_port)
@@ -153,11 +156,12 @@ impl<'a> Forwards<'a> {
     /// Broker dahinter. Kafka nennt dem Client nach dem ersten Kontakt die Broker mit ihrem Namen im
     /// Cluster (`kafka-0.kafka-brokers.ns.svc`); das sind die Pods mit `hostname` und `subdomain`
     /// (StatefulSet mit Headless-Service), also gehen alle üblichen Schreibweisen dieser Namen an sie.
+    /// Den Forward hinter einer Route nutzen die Variablen, die Host und Port der Route nennen.
     fn route_kafka(&mut self, pods: &HashMap<(String, String), Vec<Value>>) {
         let services = self.services;
         let mut routes: BTreeSet<HostRoute> = BTreeSet::new();
-        for (u, vars) in std::mem::take(&mut self.kafka) {
-            let link = self.forward(&u.namespace, &u.service, u.port, None, vars.iter().map(String::as_str));
+        for u in std::mem::take(&mut self.kafka) {
+            let link = self.forward(&u.namespace, &u.service, u.port, None, []);
             routes.insert(HostRoute { host: u.host.clone(), port: u.port, link });
             let key = (u.namespace.clone(), u.service.clone());
             let Some(pods) = pods.get(&key) else {
@@ -175,6 +179,11 @@ impl<'a> Forwards<'a> {
                 for host in [format!("{hostname}.{sub}"), format!("{hostname}.{sub}.{ns}"), format!("{hostname}.{sub}.{ns}.svc"), format!("{hostname}.{sub}.{ns}.svc.cluster.local")] {
                     routes.insert(HostRoute { host: host.to_ascii_lowercase(), port, link: link.clone() });
                 }
+            }
+        }
+        for r in &routes {
+            if let Some(vars) = self.kept.get(&(r.host.clone(), r.port)) {
+                self.links.entry(r.link.clone()).or_default().extend(vars.iter().cloned());
             }
         }
         self.hosts = routes.into_iter().collect();
@@ -354,7 +363,8 @@ mod tests {
             {"name": "SPRING_KAFKA_BOOTSTRAP_SERVERS", "value": "kafka-bootstrap.shop.svc:9093"},
             {"name": "JAVA_TOOL_OPTIONS", "value": "-Dkafka.enabled=1 -Ddb.address=postgres:5432"},
             {"name": "UI_URL", "value": "http://kafka-ui:8080/"},
-            {"name": "OTHER_BROKERS", "value": "SSL://kafka-bootstrap:9093"}
+            {"name": "OTHER_BROKERS", "value": "SSL://kafka-bootstrap:9093"},
+            {"name": "KAFKA_DIRECT", "value": "kafka-0.kafka-brokers.shop.svc:9443"}
         ]));
         let p = kafka_plan(&workload, &services, &pods);
         // Der Name bleibt, auch mit Schema von Kafka; eine URL und eine andere Adresse daneben gehen auf localhost.
@@ -362,6 +372,7 @@ mod tests {
         assert_eq!(bootstrap.value, "kafka-bootstrap.shop.svc:9093");
         assert!(!bootstrap.changed);
         assert_eq!(value(&p, "OTHER_BROKERS"), "SSL://kafka-bootstrap:9093");
+        assert_eq!(value(&p, "KAFKA_DIRECT"), "kafka-0.kafka-brokers.shop.svc:9443");
         assert!(value(&p, "UI_URL").starts_with("http://localhost:"), "{}", value(&p, "UI_URL"));
         let jto = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
         assert!(jto.value.contains("-Ddb.address=localhost:"), "{}", jto.value);
@@ -381,9 +392,12 @@ mod tests {
         }
         assert!(p.links.keys().any(|l| l.pod.as_deref() == Some("kafka-0") && l.port == 9443 && l.service == "kafka-brokers"));
         assert!(p.missing.pods.is_empty());
-        // Die Variablen nennen den Service von Kafka, die Broker nennt erst Kafka selbst.
+        // Einen Forward nutzen die Variablen, die Host und Port seiner Route nennen: den zum Service und
+        // den zu einem Broker.
         assert_eq!(users(&p, "kafka-bootstrap"), BTreeSet::from(["OTHER_BROKERS", "SPRING_KAFKA_BOOTSTRAP_SERVERS"]));
-        assert!(users(&p, "kafka-brokers").is_empty());
+        let broker = |pod: &str| p.links.iter().find(|(l, _)| l.pod.as_deref() == Some(pod)).map(|(_, vars)| vars.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(broker("kafka-0"), Some(vec!["KAFKA_DIRECT"]));
+        assert_eq!(broker("kafka-1"), Some(vec![]));
         assert_eq!(users(&p, "postgres"), BTreeSet::from(["JAVA_TOOL_OPTIONS"]));
     }
 
@@ -396,6 +410,13 @@ mod tests {
         // Im Pod gab es JAVA_TOOL_OPTIONS nicht: neu.
         let jto = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
         assert!(jto.changed && jto.pod_value.is_none(), "{jto:?}");
+    }
+
+    #[test]
+    fn a_port_with_a_leading_zero_is_replaced_whole() {
+        let (workload, services, pods) = kafka_inputs(json!([{"name": "DB_URL", "value": "jdbc:postgresql://postgres:05432/app"}]));
+        let p = kafka_plan(&workload, &services, &pods);
+        assert_eq!(value(&p, "DB_URL"), format!("jdbc:postgresql://localhost:{}/app", link(&p, "postgres").local_port));
     }
 
     #[test]
