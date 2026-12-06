@@ -204,7 +204,8 @@ fn termination(t: &Value) -> Termination {
 }
 
 /// Der Zustand eines Containers zum Anzeigen und wie er eingefärbt wird. Wartet er oder ist er
-/// beendet, zählt der Grund wie der Zustand eines Pods (`Completed`, `CrashLoopBackOff` …).
+/// beendet, zählt der Grund wie der Zustand eines Pods (`Completed`, `CrashLoopBackOff` …); `Running`
+/// kommt als Grund nicht vor, ob alle bereit sind, spielt also keine Rolle.
 fn container_state(c: &Value) -> (String, Severity) {
     if c.pointer("/state/running").is_some() {
         ("läuft".into(), Severity::Ok)
