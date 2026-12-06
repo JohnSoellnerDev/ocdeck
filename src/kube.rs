@@ -3,8 +3,9 @@
 //!
 //! Das ist die unterste Schicht für alles, was ocdeck im Cluster tut; sie braucht selbst nur `oc`.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
+use base64::Engine;
 use serde::{ser::SerializeStruct, Serialize, Serializer};
 use serde_json::Value;
 
@@ -91,6 +92,29 @@ pub fn text_pairs(v: &Value, pointer: &str) -> Vec<(String, String)> {
         .into_iter()
         .flatten()
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+        .collect()
+}
+
+/// Die Einträge eines Secrets als Bytes. Der API-Server nimmt unter `data` nur gültiges Base64 an;
+/// ein Wert, der sich trotzdem nicht dekodieren lässt, zählt wie ein fehlender Schlüssel.
+pub fn secret_data(secret: &Value) -> BTreeMap<String, Vec<u8>> {
+    base64_entries(secret, "/data")
+}
+
+/// Die Einträge einer ConfigMap als Bytes: `data` ist Text, `binaryData` Base64 wie bei `secret_data`.
+pub fn configmap_data(configmap: &Value) -> BTreeMap<String, Vec<u8>> {
+    let mut out = base64_entries(configmap, "/binaryData");
+    out.extend(text_pairs(configmap, "/data").into_iter().map(|(k, v)| (k, v.into_bytes())));
+    out
+}
+
+fn base64_entries(v: &Value, pointer: &str) -> BTreeMap<String, Vec<u8>> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    v.pointer(pointer)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), b64.decode(v.as_str()?).ok()?)))
         .collect()
 }
 
@@ -426,6 +450,21 @@ pub async fn outside(oc: &Oc, context: &str, namespace: &str, pod: &Value, port:
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn secrets_and_configmaps_are_read_as_bytes() {
+        let secret = json!({"data": {"password": "czNjcjN0", "keystore": "//79/A==", "kaputt": "nicht base64!"}});
+        let data = secret_data(&secret);
+        assert_eq!(data.get("password").map(Vec::as_slice), Some(&b"s3cr3t"[..]));
+        assert_eq!(data.get("keystore").map(Vec::as_slice), Some(&[0xff, 0xfe, 0xfd, 0xfc][..]));
+        assert!(!data.contains_key("kaputt"), "ein unlesbarer Wert zählt wie ein fehlender Schlüssel");
+
+        let configmap = json!({"data": {"LEVEL": "INFO"}, "binaryData": {"logo.png": "iVBO", "kaputt": "%%"}});
+        let data = configmap_data(&configmap);
+        assert_eq!(data.keys().collect::<Vec<_>>(), vec!["LEVEL", "logo.png"]);
+        assert_eq!(data["LEVEL"], b"INFO");
+        assert_eq!(data["logo.png"], [0x89, 0x50, 0x4e]);
+    }
 
     #[test]
     fn workloads_and_services_select_their_pods() {

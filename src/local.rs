@@ -18,7 +18,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use base64::Engine;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -713,29 +712,7 @@ fn configmap_entries(cm: &Value) -> Vec<(String, String)> {
 
 /// Einträge eines Secrets; `None`, wenn der Wert kein Text ist.
 fn secret_entries(secret: &Value) -> Vec<(String, Option<String>)> {
-    secret_bytes(secret).into_iter().map(|(k, v)| (k, String::from_utf8(v).ok())).collect()
-}
-
-fn secret_bytes(secret: &Value) -> Vec<(String, Vec<u8>)> {
-    let b64 = base64::engine::general_purpose::STANDARD;
-    secret
-        .get("data")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(k, v)| Some((k.clone(), b64.decode(v.as_str()?).ok()?)))
-        .collect()
-}
-
-fn configmap_bytes(cm: &Value) -> Vec<(String, Vec<u8>)> {
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let mut out: Vec<(String, Vec<u8>)> = configmap_entries(cm).into_iter().map(|(k, v)| (k, v.into_bytes())).collect();
-    for (k, v) in cm.get("binaryData").and_then(Value::as_object).into_iter().flatten() {
-        if let Some(bytes) = v.as_str().and_then(|s| b64.decode(s).ok()) {
-            out.push((k.clone(), bytes));
-        }
-    }
-    out
+    kube::secret_data(secret).into_iter().map(|(k, v)| (k, String::from_utf8(v).ok())).collect()
 }
 
 /// `$(NAME)` wie Kubernetes: durch eine vorher gesetzte Variable ersetzt, sonst unverändert;
@@ -839,7 +816,7 @@ fn mounted_files(inputs: &Inputs, notes: &mut Vec<Note>) -> (Vec<LocalFile>, Vec
         // (Datei im Volume, Inhalt, geheim)
         let mut entries: Vec<(String, Vec<u8>, bool)> = Vec::new();
         let mut known = false;
-        let mut add = |items: Option<&Value>, data: Vec<(String, Vec<u8>)>, secret: bool| {
+        let mut add = |items: Option<&Value>, data: BTreeMap<String, Vec<u8>>, secret: bool| {
             let items: Vec<&Value> = items.and_then(Value::as_array).into_iter().flatten().collect();
             for (key, bytes) in data {
                 if items.is_empty() {
@@ -852,14 +829,14 @@ fn mounted_files(inputs: &Inputs, notes: &mut Vec<Note>) -> (Vec<LocalFile>, Vec
         if let Some(name) = text(volume, "/configMap/name") {
             known = true;
             match inputs.configmaps.get(&name) {
-                Some(cm) => add(volume.pointer("/configMap/items"), configmap_bytes(cm), false),
+                Some(cm) => add(volume.pointer("/configMap/items"), kube::configmap_data(cm), false),
                 None => note(notes, mount_path.clone(), format!("ConfigMap {name} fehlt oder ist nicht lesbar")),
             }
         }
         if let Some(name) = text(volume, "/secret/secretName") {
             known = true;
             match inputs.secrets.get(&name) {
-                Some(s) => add(volume.pointer("/secret/items"), secret_bytes(s), true),
+                Some(s) => add(volume.pointer("/secret/items"), kube::secret_data(s), true),
                 None => note(notes, mount_path.clone(), format!("Secret {name} fehlt oder ist nicht lesbar")),
             }
         }
@@ -867,13 +844,13 @@ fn mounted_files(inputs: &Inputs, notes: &mut Vec<Note>) -> (Vec<LocalFile>, Vec
             if let Some(name) = text(source, "/configMap/name") {
                 known = true;
                 if let Some(cm) = inputs.configmaps.get(&name) {
-                    add(source.pointer("/configMap/items"), configmap_bytes(cm), false);
+                    add(source.pointer("/configMap/items"), kube::configmap_data(cm), false);
                 }
             }
             if let Some(name) = text(source, "/secret/name") {
                 known = true;
                 if let Some(s) = inputs.secrets.get(&name) {
-                    add(source.pointer("/secret/items"), secret_bytes(s), true);
+                    add(source.pointer("/secret/items"), kube::secret_data(s), true);
                 }
             }
         }
@@ -1295,6 +1272,7 @@ pub fn short_path(p: &Path, home: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
     use serde_json::json;
 
     fn b64(s: &str) -> String {
