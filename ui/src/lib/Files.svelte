@@ -10,6 +10,7 @@
   import { ancestors, baseName, join, parent } from './filepath';
   import FolderView from './FolderView.svelte';
   import Icon from './Icon.svelte';
+  import { Newest } from './latest';
   import Modal from './Modal.svelte';
   import { isProtected, type PodSession } from './state.svelte';
   import type { FileEntry, Listing } from './types';
@@ -39,9 +40,8 @@
   /** Was nach einer Rückfrage zu ungespeicherten Änderungen geschehen soll. */
   let pending = $state<(() => void) | null>(null);
   let jump = $state('');
-  // Zählt jeden Neubeginn (anderer Container, erneuter Versuch); eine Antwort, die danach noch kommt,
-  // gehört zum alten Stand und fällt weg.
-  let generation = 0;
+  // Jeder Neubeginn (anderer Container, erneuter Versuch) sagt den vorigen ab.
+  const beginRequest = new Newest();
 
   const uploads = new Uploads((at, dir) => {
     // Ein Upload in einen Container, der nicht mehr gezeigt wird, ändert am Baum nichts.
@@ -79,34 +79,37 @@
   }
 
   /** Beginnt im Arbeitsverzeichnis des Containers, mit dem Weg dorthin aufgeklappt. */
-  async function begin() {
-    const mine = ++generation;
+  function begin() {
     dirs = {};
     open = {};
     loading = {};
     problem = null;
     starting = true;
     selection = { path: '/', dir: true };
-    try {
-      const r = await files.list(target, ['.', '/']);
-      if (mine !== generation) return;
-      const [work, root] = r.listings;
-      dirs['/'] = root;
-      dirs[work.path] = work;
-      const chain = ancestors(work.path);
-      const missing = chain.filter((p) => !dirs[p]);
-      if (missing.length > 0) await load(missing);
-      if (mine !== generation) return;
-      for (const p of chain) open[p] = true;
-      selection = { path: work.path, dir: true };
-    } catch (e) {
-      if (mine === generation) problem = errorText(e);
-    } finally {
-      if (mine === generation) starting = false;
-    }
+    void beginRequest.run(
+      async () => {
+        const [work, root] = (await files.list(target, ['.', '/'])).listings;
+        // Die Ordner dazwischen legt `read` ab. Einen Fehler dabei meldet es selbst; der Baum bleibt dann dort leer.
+        await load(ancestors(work.path).filter((p) => p !== '/' && p !== work.path));
+        return { work, root };
+      },
+      ({ work, root }) => {
+        dirs['/'] = root;
+        dirs[work.path] = work;
+        for (const p of ancestors(work.path)) open[p] = true;
+        selection = { path: work.path, dir: true };
+        starting = false;
+      },
+      {
+        fail: (e) => {
+          problem = errorText(e);
+          starting = false;
+        },
+      },
+    );
   }
 
-  void begin();
+  begin();
 
   /** Fragt nach, bevor ungespeicherte Änderungen verloren gingen. */
   function guard(action: () => void) {
@@ -236,7 +239,7 @@
     select.value = container;
     guard(() => {
       container = next;
-      void begin();
+      begin();
     });
   }
 </script>
