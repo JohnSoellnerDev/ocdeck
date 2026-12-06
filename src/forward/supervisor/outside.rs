@@ -398,6 +398,7 @@ async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use tokio::io::AsyncReadExt;
 
     #[test]
