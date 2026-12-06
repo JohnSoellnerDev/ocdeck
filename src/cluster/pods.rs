@@ -157,8 +157,17 @@ fn pod_state(pod: &Value) -> PodState {
 }
 
 fn severity(status: &str, all_ready: bool) -> Severity {
-    match status {
-        "Running" if all_ready => Severity::Ok,
+    if status == "Running" && all_ready {
+        Severity::Ok
+    } else {
+        reason_severity(status)
+    }
+}
+
+/// Wie ein Zustand oder Grund (`Completed`, `CrashLoopBackOff` …) eingefärbt wird, ohne zu wissen,
+/// ob alle Container bereit sind.
+fn reason_severity(reason: &str) -> Severity {
+    match reason {
         "Completed" | "Succeeded" => Severity::Ok,
         "Running" | "Pending" | "ContainerCreating" | "PodInitializing" | "Terminating" | "NotReady" => Severity::Warn,
         // Init:0/1 wartet nur auf die Init-Container; Init:Error und Init:CrashLoopBackOff sind Fehler.
@@ -203,18 +212,16 @@ fn termination(t: &Value) -> Termination {
     }
 }
 
-/// Der Zustand eines Containers zum Anzeigen und wie er eingefärbt wird. Wartet er oder ist er
-/// beendet, zählt der Grund wie der Zustand eines Pods (`Completed`, `CrashLoopBackOff` …); `Running`
-/// kommt als Grund nicht vor, ob alle bereit sind, spielt also keine Rolle.
+/// Der Zustand eines Containers zum Anzeigen und wie er eingefärbt wird.
 fn container_state(c: &Value) -> (String, Severity) {
     if c.pointer("/state/running").is_some() {
         ("läuft".into(), Severity::Ok)
     } else if let Some(w) = c.pointer("/state/waiting") {
         let reason = str_at(w, "/reason").unwrap_or("unbekannt");
-        (format!("wartet: {reason}"), severity(reason, false))
+        (format!("wartet: {reason}"), reason_severity(reason))
     } else if let Some(t) = c.pointer("/state/terminated") {
         let reason = termination(t).reason;
-        (format!("beendet: {reason}"), severity(&reason, false))
+        (format!("beendet: {reason}"), reason_severity(&reason))
     } else {
         ("unbekannt".into(), Severity::Warn)
     }
