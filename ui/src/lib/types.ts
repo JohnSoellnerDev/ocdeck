@@ -1,4 +1,21 @@
-// Spiegelt die JSON-Formen, die der Kern (src/) über die lokale Schnittstelle schickt.
+// Spiegelt die JSON-Formen, die Kern (src/) und Oberfläche über die lokale Schnittstelle austauschen.
+
+/** Die Art eines Fehlers, den der Kern meldet (`ErrorKind` in src/error.rs). */
+export type ErrorKind =
+  | 'not_installed'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'unreachable'
+  | 'unknown_resource'
+  | 'not_found'
+  | 'no_pod'
+  | 'conflict'
+  | 'other'
+  | 'invalid'
+  | 'token'
+  | 'protected'
+  | 'missing'
+  | 'io';
 
 export type ContextInfo = {
   name: string;
@@ -32,7 +49,9 @@ export type ContainerDetail = {
   init: boolean;
   ready: boolean;
   restarts: number;
+  /** Zum Anzeigen, z. B. „läuft“ oder „wartet: CrashLoopBackOff“; `severity` sagt, ob das in Ordnung ist. */
   state: string;
+  severity: Severity;
   last: Termination | null;
 };
 
@@ -66,7 +85,7 @@ export type WorkloadInfo = {
   replicas: number;
   ready: number;
   images: string[];
-  /** Läuft der Debug-Agent von ocdeck in den Pods? */
+  /** Steht der Debug-Agent von ocdeck im Pod-Template? Die laufenden Pods können noch die alten sein. */
   debug: boolean;
   /** Hat ocdeck `/actuator/loggers` freigegeben? */
   loggers_exposed: boolean;
@@ -155,12 +174,15 @@ export type LocalRun = {
   target: string;
   env_file: string;
   links: (LocalLink & { forward_id: string })[];
+  hosts: LocalHost[];
   redirect: {
     phase: 'starting' | 'waiting' | 'active';
     /** [Port im Pod, Port auf dem Rechner] */
     ports: [number, number][];
     stopped_only: boolean;
     forward_id: string;
+    /** Wer umgeleitet hat. */
+    user: string;
     since_ms: number;
     app_seen_ms: number | null;
     served: number;
@@ -222,7 +244,7 @@ export type Profile = {
   context: string;
   namespace: string;
   forwards: Forward[];
-  /** Block für die application.properties; Platzhalter für Secrets stehen noch darin. */
+  /** Block für die application.properties; Platzhalter für Secrets und ConfigMaps stehen noch darin. */
   properties: string;
   /** Datei, in die der Block beim Start geschrieben wird (leer = keine). */
   properties_file: string;
@@ -298,5 +320,5 @@ export type ServerEvent =
   | { type: 'settings' }
   | { type: 'debug' }
   | { type: 'local' }
-  | { type: 'notice'; data: { text: string; problem: boolean } }
+  | { type: 'notice'; data: { text: string } }
   | { type: 'resync' };

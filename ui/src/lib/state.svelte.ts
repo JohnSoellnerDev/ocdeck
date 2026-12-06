@@ -274,7 +274,7 @@ function onEvent(e: ServerEvent) {
       recordCommand(e.data);
       break;
     case 'notice':
-      notify(e.data.text, e.data.problem ? 'err' : 'ok');
+      notify(e.data.text, 'err');
       break;
     case 'settings':
       void loadSettings().catch(() => {});

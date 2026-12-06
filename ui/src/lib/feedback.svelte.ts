@@ -2,7 +2,7 @@
 
 import { ApiError } from './api';
 
-export type Problem = { kind: string; title: string; detail: string | null };
+export type Problem = { kind: ApiError['kind']; title: string; detail: string | null };
 
 type Toast = { text: string; tone: 'ok' | 'err' };
 

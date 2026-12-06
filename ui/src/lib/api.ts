@@ -9,6 +9,7 @@ import type {
   ContextInfo,
   DebugSession,
   Diagnosis,
+  ErrorKind,
   EventInfo,
   FileContent,
   ForwardStatus,
@@ -63,9 +64,10 @@ export function initToken(): boolean {
   return token !== '';
 }
 
+/** `offline`: ocdeck antwortet gar nicht. */
 export class ApiError extends Error {
-  kind: string;
-  constructor(kind: string, message: string) {
+  kind: ErrorKind | 'offline';
+  constructor(kind: ApiError['kind'], message: string) {
     super(message);
     this.kind = kind;
   }

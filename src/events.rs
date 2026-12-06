@@ -19,8 +19,8 @@ pub enum Event {
     Debug,
     /// Ein lokaler Start hat sich geändert, etwa weil die App auf dem Rechner jetzt antwortet.
     Local,
-    /// Kurzer Hinweis für den Nutzer, z. B. dass ein Forward dauerhaft unterbrochen ist.
-    Notice { text: String, problem: bool },
+    /// Ein Problem, das der Nutzer erfahren soll, z. B. dass ein Forward dauerhaft unterbrochen ist.
+    Notice { text: String },
     /// Die Oberfläche war zu langsam und hat Ereignisse verpasst; sie lädt alles neu. Das geht nicht
     /// an alle, sondern nur an die eine Verbindung, die zurückgefallen ist (siehe `server`).
     Resync,
