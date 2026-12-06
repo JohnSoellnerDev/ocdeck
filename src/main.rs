@@ -122,8 +122,8 @@ async fn serve(options: &Options, open_browser: bool) -> Result<(), Error> {
     result
 }
 
-/// Liefert das laufende ocdeck oder startet eines im Hintergrund, für eine Aktion, deren Antwort
-/// die Befehlszeile liest.
+/// Liefert das laufende ocdeck oder startet eines im Hintergrund. Ein ocdeck anderer Version lehnt
+/// es ab: `up` und `local` lösen etwas aus und lesen die Antwort erst danach.
 async fn ensure_running(options: &Options) -> Result<Runtime, Error> {
     let dir = &options.config_dir;
     if let Some(rt) = runtime::running(dir).await {

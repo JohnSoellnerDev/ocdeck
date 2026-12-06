@@ -807,13 +807,22 @@ run(
     check('ocdeck up ohne laufendes ocdeck startet eines im Hintergrund', dUp.status === 0 && (await httpGet(API_PORT)) === 'payment-api in payments-dev', dUp.stdout + dUp.stderr);
     const dStatus = cli(daemonDir, ['status'], PORTS.apiBackground);
     check('Das Hintergrund-ocdeck bleibt nach dem Aufruf bestehen', /localhost:18181\s+aktiv/.test(dStatus.stdout), dStatus.stdout);
-    // Eine andere Version im Hintergrund, hier nur in runtime.json vorgetäuscht; beenden muss sie sich trotzdem lassen.
+    // Eine andere Version im Hintergrund, hier nur in runtime.json vorgetäuscht: Lesen und Stoppen
+    // gehen weiter, nur up lehnt sie ab, bevor es etwas auslöst.
     const runtimeFile = path.join(daemonDir, 'runtime.json');
-    fs.writeFileSync(runtimeFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(runtimeFile, 'utf8')), version: '0.0.1' }));
-    const dOther = cli(daemonDir, ['up', 'SIT payments'], PORTS.apiBackground);
-    check('Läuft eine andere Version, nennt ocdeck up den Ausweg, bevor es etwas auslöst', dOther.status !== 0 && /läuft ocdeck 0\.0\.1, .*`ocdeck quit`/.test(dOther.stderr), dOther.stderr);
+    const ownRuntime = fs.readFileSync(runtimeFile, 'utf8');
+    fs.writeFileSync(runtimeFile, JSON.stringify({ ...JSON.parse(ownRuntime), version: '0.0.1' }));
     const dOtherStatus = cli(daemonDir, ['status'], PORTS.apiBackground);
     check('ocdeck status zeigt auch bei einer anderen Version, was es lesen kann', /localhost:18181\s+aktiv/.test(dOtherStatus.stdout), dOtherStatus.stdout + dOtherStatus.stderr);
+    const dDown = cli(daemonDir, ['down', 'SIT payments'], PORTS.apiBackground);
+    const downClean = await until(async () => paymentForwards() === 0, 5000);
+    check('ocdeck down stoppt auch bei einer anderen Version', dDown.status === 0 && !!downClean, dDown.stdout + dDown.stderr);
+    const dOther = cli(daemonDir, ['up', 'SIT payments'], PORTS.apiBackground);
+    const startedAnyway = await until(async () => paymentForwards() > 0, 2000);
+    check('Läuft eine andere Version, nennt ocdeck up den Ausweg und startet nichts', dOther.status !== 0 && /läuft ocdeck 0\.0\.1, .*`ocdeck quit`/.test(dOther.stderr) && !startedAnyway, dOther.stderr);
+    fs.writeFileSync(runtimeFile, ownRuntime);
+    const dUpAgain = cli(daemonDir, ['up', 'SIT payments'], PORTS.apiBackground);
+    check('Dieselbe Version nimmt ocdeck up wieder an', dUpAgain.status === 0, dUpAgain.stdout + dUpAgain.stderr);
     const dQuit = cli(daemonDir, ['quit'], PORTS.apiBackground);
     const quitClean = await until(async () => !(await portOpen(API_PORT)) && paymentForwards() === 0, 5000);
     check('ocdeck quit beendet es samt Forwards', dQuit.status === 0 && !!quitClean, dQuit.stdout + dQuit.stderr);
