@@ -1,67 +1,15 @@
 //! Der Container, wie er im Pod läuft: seine Variablen aus `env` und `envFrom`, Angaben über den Pod
 //! und die Dateien aus ConfigMap- und Secret-Volumes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
 use super::{
     paths::{safe_path, Mount},
-    Inputs, LocalFile, Origin, Report, Var,
+    Inputs, LocalFile, Missing, Origin, Report, Var,
 };
 use crate::kube::{self, is_true, list, str_at, text};
-
-/// Die ConfigMaps und Secrets, die der Container braucht.
-pub fn sources(workload: &Value, container: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut configmaps = BTreeSet::new();
-    let mut secrets = BTreeSet::new();
-    for e in list(container, "/env") {
-        if let Some(n) = text(e, "/valueFrom/configMapKeyRef/name") {
-            configmaps.insert(n);
-        }
-        if let Some(n) = text(e, "/valueFrom/secretKeyRef/name") {
-            secrets.insert(n);
-        }
-    }
-    for e in list(container, "/envFrom") {
-        if let Some(n) = text(e, "/configMapRef/name") {
-            configmaps.insert(n);
-        }
-        if let Some(n) = text(e, "/secretRef/name") {
-            secrets.insert(n);
-        }
-    }
-    for MountedVolume { volume, .. } in mounted_volumes(workload, container) {
-        if let Some(n) = text(volume, "/configMap/name") {
-            configmaps.insert(n);
-        }
-        if let Some(n) = text(volume, "/secret/secretName") {
-            secrets.insert(n);
-        }
-        for s in list(volume, "/projected/sources") {
-            if let Some(n) = text(s, "/configMap/name") {
-                configmaps.insert(n);
-            }
-            if let Some(n) = text(s, "/secret/name") {
-                secrets.insert(n);
-            }
-        }
-    }
-    (configmaps, secrets)
-}
-
-/// Ein Volume des Pods, das der Container einbindet.
-struct MountedVolume<'a> {
-    /// Der Eintrag in `volumeMounts`.
-    mount: &'a Value,
-    volume: &'a Value,
-}
-
-fn mounted_volumes<'a>(workload: &'a Value, container: &'a Value) -> Vec<MountedVolume<'a>> {
-    list(container, "/volumeMounts")
-        .filter_map(|mount| Some(MountedVolume { mount, volume: kube::named(workload, "/spec/template/spec/volumes", str_at(mount, "/name")?)? }))
-        .collect()
-}
 
 fn put(vars: &mut BTreeMap<String, Var>, var: Var) {
     vars.insert(var.name.clone(), var);
@@ -74,7 +22,7 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
         let prefix = text(source, "/prefix").unwrap_or_default();
         let optional = |kind: &str| is_true(source, &format!("/{kind}/optional"));
         if let Some(name) = text(source, "/configMapRef/name") {
-            match inputs.configmaps.get(&name) {
+            match inputs.configmap(&name, &mut report.missing) {
                 Some(cm) => {
                     for (k, v) in kube::text_pairs(cm, "/data") {
                         put(&mut vars, Var::new(format!("{prefix}{k}"), v, Origin::ConfigMap { name: name.clone() }));
@@ -85,7 +33,7 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
             }
         }
         if let Some(name) = text(source, "/secretRef/name") {
-            match inputs.secrets.get(&name) {
+            match inputs.secret(&name, &mut report.missing) {
                 Some(secret) => {
                     for (k, v) in secret_texts(secret) {
                         match v {
@@ -102,12 +50,12 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
     for e in list(inputs.container, "/env") {
         let Some(name) = text(e, "/name") else { continue };
         if let Some(raw) = str_at(e, "/value") {
-            let value = expand(raw, |n| vars.get(n).map(|v| v.value.as_str()));
-            put(&mut vars, Var::new(name, value, Origin::Workload));
+            let (value, secret) = expand(raw, &vars);
+            put(&mut vars, Var { secret, ..Var::new(name, value, Origin::Workload) });
         } else if e.get("valueFrom").is_none() {
             put(&mut vars, Var::new(name, "", Origin::Workload));
         } else {
-            match value_from(inputs, &name, e) {
+            match value_from(inputs, &name, e, &mut report.missing) {
                 Ok(Some(var)) => put(&mut vars, var),
                 Ok(None) => {}
                 Err(why) => report.skip(name, why),
@@ -118,11 +66,11 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
 }
 
 /// Die Variable `name` mit dem Wert aus `valueFrom`. `Ok(None)`: optional und nicht vorhanden.
-fn value_from(inputs: &Inputs, name: &str, e: &Value) -> Result<Option<Var>, String> {
+fn value_from(inputs: &Inputs, name: &str, e: &Value, missing: &mut Missing) -> Result<Option<Var>, String> {
     let from = &e["valueFrom"];
     let optional = |kind: &str| is_true(from, &format!("/{kind}/optional"));
     if let (Some(cm), Some(key)) = (text(from, "/configMapKeyRef/name"), text(from, "/configMapKeyRef/key")) {
-        let found = inputs.configmaps.get(&cm).and_then(|c| kube::text_pairs(c, "/data").into_iter().find(|(k, _)| *k == key));
+        let found = inputs.configmap(&cm, missing).and_then(|c| kube::text_pairs(c, "/data").into_iter().find(|(k, _)| *k == key));
         return match found {
             Some((_, v)) => Ok(Some(Var::new(name, v, Origin::ConfigMap { name: cm }))),
             None if optional("configMapKeyRef") => Ok(None),
@@ -130,7 +78,7 @@ fn value_from(inputs: &Inputs, name: &str, e: &Value) -> Result<Option<Var>, Str
         };
     }
     if let (Some(secret), Some(key)) = (text(from, "/secretKeyRef/name"), text(from, "/secretKeyRef/key")) {
-        let found = inputs.secrets.get(&secret).and_then(|s| secret_texts(s).remove(&key));
+        let found = inputs.secret(&secret, missing).and_then(|s| secret_texts(s).remove(&key));
         return match found {
             Some(Some(v)) => Ok(Some(Var::new(name, v, Origin::Secret { name: secret }))),
             Some(None) => Err(format!("binär, aus Secret {secret}/{key}")),
@@ -220,9 +168,10 @@ fn quantity(s: &str) -> Option<f64> {
 }
 
 /// `$(NAME)` wie Kubernetes: durch eine vorher gesetzte Variable ersetzt, sonst unverändert;
-/// `$$` steht für ein `$`.
-pub(super) fn expand<'v>(s: &str, defined: impl Fn(&str) -> Option<&'v str>) -> String {
+/// `$$` steht für ein `$`. Der zweite Wert sagt, ob dabei eine geheime Variable eingesetzt wurde.
+pub(super) fn expand(s: &str, defined: &BTreeMap<String, Var>) -> (String, bool) {
     let mut out = String::with_capacity(s.len());
+    let mut secret = false;
     let mut rest = s;
     while let Some(pos) = rest.find('$') {
         out.push_str(&rest[..pos]);
@@ -231,8 +180,11 @@ pub(super) fn expand<'v>(s: &str, defined: impl Fn(&str) -> Option<&'v str>) -> 
             out.push('$');
             rest = &after[2..];
         } else if let Some(end) = after.strip_prefix("$(").and_then(|r| r.find(')')) {
-            match defined(&after[2..2 + end]) {
-                Some(v) => out.push_str(v),
+            match defined.get(&after[2..2 + end]) {
+                Some(v) => {
+                    out.push_str(&v.value);
+                    secret |= v.secret;
+                }
                 None => out.push_str(&after[..3 + end]),
             }
             rest = &after[3 + end..];
@@ -242,7 +194,7 @@ pub(super) fn expand<'v>(s: &str, defined: impl Fn(&str) -> Option<&'v str>) -> 
         }
     }
     out.push_str(rest);
-    out
+    (out, secret)
 }
 
 /// Eine Datei in einem Volume, unter ihrem Pfad im Volume.
@@ -256,10 +208,10 @@ struct VolumeFile {
 pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalFile>, Vec<Mount>) {
     let mut files = Vec::new();
     let mut mounts = Vec::new();
-    for MountedVolume { mount, volume } in mounted_volumes(inputs.workload, inputs.container) {
-        let Some(mount_path) = text(mount, "/mountPath").map(|p| p.trim_end_matches('/').to_string()).filter(|p| safe_path(p)) else {
-            continue;
-        };
+    for mount in list(inputs.container, "/volumeMounts") {
+        let volume = str_at(mount, "/name").and_then(|name| kube::named(inputs.workload, "/spec/template/spec/volumes", name));
+        let mount_path = text(mount, "/mountPath").map(|p| p.trim_end_matches('/').to_string()).filter(|p| safe_path(p));
+        let (Some(volume), Some(mount_path)) = (volume, mount_path) else { continue };
         let mut entries: Vec<VolumeFile> = Vec::new();
         let mut known = false;
         let mut add = |items: Option<&Value>, data: BTreeMap<String, Vec<u8>>, secret: bool| {
@@ -272,31 +224,24 @@ pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalF
                 }
             }
         };
-        if let Some(name) = text(volume, "/configMap/name") {
-            known = true;
-            match inputs.configmaps.get(&name) {
-                Some(cm) => add(volume.pointer("/configMap/items"), kube::configmap_data(cm), false),
-                None => report.note(mount_path.clone(), format!("ConfigMap {name} fehlt oder ist nicht lesbar")),
-            }
-        }
-        if let Some(name) = text(volume, "/secret/secretName") {
-            known = true;
-            match inputs.secrets.get(&name) {
-                Some(s) => add(volume.pointer("/secret/items"), kube::secret_data(s), true),
-                None => report.note(mount_path.clone(), format!("Secret {name} fehlt oder ist nicht lesbar")),
-            }
-        }
-        for source in list(volume, "/projected/sources") {
+        // Das Volume selbst oder die Quellen eines projected Volumes; den Namen des Secrets nennen sie
+        // unter verschiedenen Schlüsseln.
+        let sources = std::iter::once((volume, "/secret/secretName")).chain(list(volume, "/projected/sources").map(|s| (s, "/secret/name")));
+        for (source, secret_name) in sources {
             if let Some(name) = text(source, "/configMap/name") {
                 known = true;
-                if let Some(cm) = inputs.configmaps.get(&name) {
-                    add(source.pointer("/configMap/items"), kube::configmap_data(cm), false);
+                match inputs.configmap(&name, &mut report.missing) {
+                    Some(cm) => add(source.pointer("/configMap/items"), kube::configmap_data(cm), false),
+                    None if is_true(source, "/configMap/optional") => {}
+                    None => report.note(mount_path.clone(), format!("ConfigMap {name} fehlt oder ist nicht lesbar")),
                 }
             }
-            if let Some(name) = text(source, "/secret/name") {
+            if let Some(name) = text(source, secret_name) {
                 known = true;
-                if let Some(s) = inputs.secrets.get(&name) {
-                    add(source.pointer("/secret/items"), kube::secret_data(s), true);
+                match inputs.secret(&name, &mut report.missing) {
+                    Some(s) => add(source.pointer("/secret/items"), kube::secret_data(s), true),
+                    None if is_true(source, "/secret/optional") => {}
+                    None => report.note(mount_path.clone(), format!("Secret {name} fehlt oder ist nicht lesbar")),
                 }
             }
         }
@@ -327,15 +272,23 @@ pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalF
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
+
+    use serde_json::json;
 
     use super::*;
-    use crate::local::tests::fixture;
+    use crate::local::tests::{b64, fixture, plan_of, with_env};
 
     #[test]
     fn expansion_follows_kubernetes() {
-        let defined = HashMap::from([("A".to_string(), "1".to_string())]);
-        assert_eq!(expand("$(A)-$(B)-$$(A)-$$-$x-$(", |n| defined.get(n).map(String::as_str)), "1-$(B)-$(A)-$-$x-$(");
+        let defined = BTreeMap::from([
+            ("A".to_string(), Var::new("A", "1", Origin::Workload)),
+            ("S".to_string(), Var::new("S", "geheim", Origin::Secret { name: "s".into() })),
+        ]);
+        assert_eq!(expand("$(A)-$(B)-$$(A)-$$-$x-$(", &defined), ("1-$(B)-$(A)-$-$x-$(".to_string(), false));
+        // Was eine geheime Variable einsetzt, ist selbst geheim; `$$(S)` setzt nichts ein.
+        assert_eq!(expand("pw=$(S)", &defined), ("pw=geheim".to_string(), true));
+        assert_eq!(expand("$$(S)", &defined), ("$(S)".to_string(), false));
     }
 
     #[test]
@@ -345,10 +298,30 @@ mod tests {
     }
 
     #[test]
-    fn needed_sources_are_listed() {
-        let f = fixture();
-        let (cms, secrets) = sources(&f.workload, f.container());
-        assert_eq!(cms.into_iter().collect::<Vec<_>>(), vec!["checkout-config", "checkout-files", "missing-optional"]);
-        assert_eq!(secrets.into_iter().collect::<Vec<_>>(), vec!["certs", "checkout-secrets", "db"]);
+    fn configmaps_and_secrets_the_plan_lacks_are_missing() {
+        let p = plan_of(&fixture().workload, &HashMap::new());
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+        assert_eq!(p.missing.configmaps, names(&["checkout-config", "checkout-files", "missing-optional"]));
+        assert_eq!(p.missing.secrets, names(&["certs", "checkout-secrets", "db"]));
+    }
+
+    #[test]
+    fn a_projected_volume_notes_a_source_it_lacks() {
+        let mut workload = with_env(json!([]));
+        let spec = &mut workload["spec"]["template"]["spec"];
+        spec["containers"][0]["volumeMounts"] = json!([{"name": "all", "mountPath": "/all"}]);
+        spec["volumes"] = json!([{"name": "all", "projected": {"sources": [
+            {"configMap": {"name": "extra"}},
+            {"configMap": {"name": "vielleicht", "optional": true}},
+            {"secret": {"name": "da"}},
+            {"serviceAccountToken": {"path": "token"}}
+        ]}}]);
+        let secrets = HashMap::from([("da".to_string(), json!({"data": {"x": b64("1")}}))]);
+        let p = plan_of(&workload, &secrets);
+        assert_eq!(p.files.iter().map(|f| f.pod_path.as_str()).collect::<Vec<_>>(), vec!["/all/x"]);
+        // Eine optionale Quelle darf fehlen.
+        let notes: Vec<&str> = p.notes.iter().filter(|n| n.about == "/all").map(|n| n.text.as_str()).collect();
+        assert_eq!(notes, vec!["ConfigMap extra fehlt oder ist nicht lesbar"]);
+        assert!(p.missing.configmaps.contains("extra") && p.missing.secrets.is_empty());
     }
 }

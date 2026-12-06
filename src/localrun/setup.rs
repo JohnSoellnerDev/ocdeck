@@ -2,12 +2,13 @@
 //! die Vorschau für die Oberfläche und die Run-Konfigurationen für IntelliJ.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::TcpListener,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+use futures_util::future::join_all;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -17,7 +18,7 @@ use crate::{
     events::Event,
     hosts, intellij,
     kube::{self, WorkloadRef},
-    local::{self, HostRoute, Link, LocalFile, Note, RunPaths, Skipped, Var},
+    local::{self, HostRoute, Link, LocalFile, Missing, Note, RunPaths, Skipped, Var},
     settings::LocalSetup,
     takeover, Error,
 };
@@ -25,9 +26,10 @@ use crate::{
 /// Erster lokaler Port für Forwards zu Diensten.
 const FIRST_LINK_PORT: u16 = 15000;
 /// So oft rechnet `compute` den Plan höchstens: Was er noch braucht, holt ocdeck nach und rechnet neu.
-/// Erst mit den Services aus anderen Namespaces erkennt der Plan Kafka dort, erst mit dessen Pods
-/// stehen die Wege zu den einzelnen Brokern.
-const PLAN_ROUNDS: u32 = 3;
+/// Erst mit den ConfigMaps und Secrets stehen alle Werte da, erst mit den Services aus anderen
+/// Namespaces erkennt der Plan Kafka dort, erst mit dessen Pods stehen die Wege zu den einzelnen
+/// Brokern.
+const PLAN_ROUNDS: u32 = 4;
 /// So stehen Werte aus Secrets in der Vorschau.
 const HIDDEN: &str = "••••••";
 
@@ -60,67 +62,102 @@ pub struct Computed {
 /// Holt alles aus dem Cluster und rechnet den lokalen Start aus. Neue lokale Ports für Dienste
 /// werden gemerkt, damit die Adressen über die Starts hinweg gleich bleiben.
 pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16, u16>) -> Result<Computed, Error> {
-    let (oc, context, namespace) = (&app.oc, w.context(), w.namespace());
-    let workload = w.get(oc).await?;
+    let workload = w.get(&app.oc).await?;
     let container = takeover::original_container(&workload)?;
-    let (configmap_names, secret_names) = local::sources(&workload, &container);
-    let get = |kind: &'static str, name: String| async move {
-        let object = kube::get_json(oc, context, namespace, &[kind, &name]).await.ok()?;
-        Some((name, object))
-    };
-    let configmaps: HashMap<String, Value> =
-        futures_util::future::join_all(configmap_names.into_iter().map(|n| get("configmap", n))).await.into_iter().flatten().collect();
-    let secrets: HashMap<String, Value> =
-        futures_util::future::join_all(secret_names.into_iter().map(|n| get("secret", n))).await.into_iter().flatten().collect();
-    let mut services: HashMap<(String, String), Value> = HashMap::new();
-    if let Ok(list) = kube::get_json(oc, context, namespace, &["services"]).await {
-        for svc in kube::items(&list) {
-            if let Some(name) = kube::text(svc, "/metadata/name") {
-                services.insert((namespace.to_string(), name), svc.clone());
-            }
-        }
-    }
-
+    let mut fetched = Fetched::new(app, w).await;
     let paths = RunPaths::new(&app.config_dir, id);
-    let mut book = PortBook::new(app, context, ports);
-    let mut pods: HashMap<(String, String), Vec<Value>> = HashMap::new();
-    let mut tried: HashSet<(String, String)> = HashSet::new();
-    let mut plan;
+    let mut book = PortBook::new(app, w.context(), ports);
     let mut round = 0;
-    loop {
+    let plan = loop {
         let inputs = local::Inputs {
-            namespace,
+            namespace: w.namespace(),
             workload: &workload,
             container: &container,
-            configmaps: &configmaps,
-            secrets: &secrets,
-            services: &services,
-            pods: &pods,
+            configmaps: &fetched.configmaps,
+            secrets: &fetched.secrets,
+            services: &fetched.services,
+            pods: &fetched.pods,
         };
-        plan = local::plan(&inputs, &paths, ports, &mut |ns: &str, target: &str, port: u16| book.port(ns, target, port));
+        let plan = local::plan(&inputs, &paths, ports, &mut |ns: &str, target: &str, port: u16| book.port(ns, target, port));
         round += 1;
-        let missing: Vec<(String, String)> = plan.missing.services.iter().filter(|k| !tried.contains(*k)).cloned().collect();
-        let want_pods: Vec<(String, String)> = plan.missing.pods.iter().filter(|k| !pods.contains_key(*k)).cloned().collect();
-        if round >= PLAN_ROUNDS || (missing.is_empty() && want_pods.is_empty()) {
-            break;
+        if round >= PLAN_ROUNDS || !fetched.fetch(app, w, &plan.missing).await {
+            break plan;
         }
-        for (svc_ns, name) in missing {
-            tried.insert((svc_ns.clone(), name.clone()));
-            if let Ok(service) = kube::get_json(oc, context, &svc_ns, &["service", &name]).await {
-                services.insert((svc_ns, name), service);
+    };
+    book.save(app, plan.links.keys());
+    Ok(Computed { plan, workload, container, paths })
+}
+
+/// Was `compute` für den Plan aus dem Cluster geholt hat (siehe `local::Inputs`).
+struct Fetched {
+    configmaps: HashMap<String, Value>,
+    secrets: HashMap<String, Value>,
+    services: HashMap<(String, String), Value>,
+    pods: HashMap<(String, String), Vec<Value>>,
+    /// Was ocdeck schon angefragt hat: Was sich nicht holen ließ, fragt es kein zweites Mal an.
+    asked: Missing,
+}
+
+impl Fetched {
+    /// Anfangs nur die Services im Namespace des Workloads.
+    async fn new(app: &App, w: &WorkloadRef) -> Self {
+        let namespace = w.namespace();
+        let mut services = HashMap::new();
+        if let Ok(list) = kube::get_json(&app.oc, w.context(), namespace, &["services"]).await {
+            for svc in kube::items(&list) {
+                if let Some(name) = kube::text(svc, "/metadata/name") {
+                    services.insert((namespace.to_string(), name), svc.clone());
+                }
             }
         }
-        for key in want_pods {
+        Fetched { configmaps: HashMap::new(), secrets: HashMap::new(), services, pods: HashMap::new(), asked: Missing::default() }
+    }
+
+    /// Holt alles zugleich, was dem Plan fehlt und noch nicht angefragt war. `false`: Es gab nichts
+    /// Neues zu holen.
+    async fn fetch(&mut self, app: &App, w: &WorkloadRef, missing: &Missing) -> bool {
+        let configmaps = not_asked(&missing.configmaps, &mut self.asked.configmaps);
+        let secrets = not_asked(&missing.secrets, &mut self.asked.secrets);
+        let services = not_asked(&missing.services, &mut self.asked.services);
+        let pods = not_asked(&missing.pods, &mut self.asked.pods);
+        if configmaps.is_empty() && secrets.is_empty() && services.is_empty() && pods.is_empty() {
+            return false;
+        }
+        let (oc, context, namespace) = (&app.oc, w.context(), w.namespace());
+        let in_namespace = |kind: &'static str, name: String| async move {
+            let object = kube::get_json(oc, context, namespace, &[kind, &name]).await.ok()?;
+            Some((name, object))
+        };
+        let service = |(ns, name): (String, String)| async move {
+            let object = kube::get_json(oc, context, &ns, &["service", &name]).await.ok()?;
+            Some(((ns, name), object))
+        };
+        let known = &self.services;
+        let pods_behind = |key: (String, String)| async move {
             // Ohne die Pods fehlen nur die Wege zu den einzelnen Brokern; der Plan kommt ohne sie aus.
-            let found = match services.get(&key) {
+            let found = match known.get(&key) {
                 Some(service) => kube::pods_of(oc, context, &key.0, service).await.unwrap_or_default(),
                 None => Vec::new(),
             };
-            pods.insert(key, found);
-        }
+            (key, found)
+        };
+        let (configmaps, secrets, services, pods) = tokio::join!(
+            join_all(configmaps.into_iter().map(|name| in_namespace("configmap", name))),
+            join_all(secrets.into_iter().map(|name| in_namespace("secret", name))),
+            join_all(services.into_iter().map(service)),
+            join_all(pods.into_iter().map(pods_behind)),
+        );
+        self.configmaps.extend(configmaps.into_iter().flatten());
+        self.secrets.extend(secrets.into_iter().flatten());
+        self.services.extend(services.into_iter().flatten());
+        self.pods.extend(pods);
+        true
     }
-    book.save(app, plan.links.keys());
-    Ok(Computed { plan, workload, container, paths })
+}
+
+/// Was aus `missing` noch nicht in `asked` steht; es kommt dort dazu.
+fn not_asked<T: Ord + Clone>(missing: &BTreeSet<T>, asked: &mut BTreeSet<T>) -> Vec<T> {
+    missing.iter().filter(|key| asked.insert((*key).clone())).cloned().collect()
 }
 
 /// Die Kennung des Forwards zu einem Dienst über Cluster und Namespace hinweg; `target` wie
@@ -197,7 +234,8 @@ pub fn write(computed: &Computed, w: &WorkloadRef) -> Result<(), Error> {
     paths.write_files(&plan.files)
 }
 
-/// Was ein lokaler Start übernähme, für die Oberfläche. Werte aus Secrets sind verdeckt.
+/// Was ein lokaler Start übernähme, für die Oberfläche. Werte aus Secrets sind verdeckt; die Ziele der
+/// Forwards und die Namen von Kafka stehen da, auch wenn ein Secret sie nennt.
 #[derive(Serialize)]
 pub struct Preview {
     id: String,

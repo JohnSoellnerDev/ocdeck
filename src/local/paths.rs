@@ -153,7 +153,7 @@ impl Draft<'_> {
             let (out, missing) = self.copies.rewrite(&v.value);
             match missing.first() {
                 Some(path) => {
-                    self.report.skip(name.clone(), missing_file(path));
+                    self.report.skip(name.clone(), missing_file(path, v.secret));
                     false
                 }
                 None => {
@@ -174,9 +174,15 @@ impl Draft<'_> {
             if config && !missing.is_empty() {
                 out = comment_out(&out, &missing);
             }
-            for path in &missing {
-                let note = if config { format!("Zeile mit {path} auskommentiert, die Datei fehlt auf dem Rechner") } else { format!("verweist auf {path}, das auf dem Rechner fehlt") };
+            // Die Pfade aus einer Datei aus einem Secret nennt der Hinweis nicht.
+            if f.secret && !missing.is_empty() {
+                let note = if config { "Zeilen mit Dateien, die auf dem Rechner fehlen, sind auskommentiert" } else { "verweist auf Dateien, die auf dem Rechner fehlen" };
                 self.report.note(f.pod_path.clone(), note);
+            } else {
+                for path in &missing {
+                    let note = if config { format!("Zeile mit {path} auskommentiert, die Datei fehlt auf dem Rechner") } else { format!("verweist auf {path}, das auf dem Rechner fehlt") };
+                    self.report.note(f.pod_path.clone(), note);
+                }
             }
             if out != text {
                 f.content = out.into_bytes();
@@ -204,8 +210,13 @@ impl Draft<'_> {
     }
 }
 
-pub(super) fn missing_file(path: &str) -> String {
-    format!("Datei {path} fehlt auf dem Rechner")
+/// Warum ocdeck etwas mit `path` nicht übernimmt; ein Pfad aus einem Secret bleibt ungenannt.
+pub(super) fn missing_file(path: &str, secret: bool) -> String {
+    if secret {
+        "eine Datei daraus fehlt auf dem Rechner".to_string()
+    } else {
+        format!("Datei {path} fehlt auf dem Rechner")
+    }
 }
 
 /// Ein absoluter Pfad im Pod, der unter dem Datei-Ordner bleibt, auch auf Windows: ohne `..`,

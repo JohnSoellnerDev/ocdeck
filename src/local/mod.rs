@@ -28,7 +28,6 @@ use paths::Copies;
 
 pub use jvm::JVM_VARS;
 pub use paths::RunPaths;
-pub use pod::sources;
 
 /// Variablen, die auf dem Rechner etwas anderes bedeuten als im Pod; ocdeck übernimmt sie nicht.
 /// Die Variablen der JVM behandelt `jvm_options`.
@@ -43,6 +42,8 @@ pub struct Var {
     pub name: String,
     pub value: String,
     pub origin: Origin,
+    /// Im Wert oder im Wert im Pod steckt ein Wert aus einem Secret, auch über `$(NAME)`, eine Option
+    /// der JVM oder ein Spring-Argument; die Vorschau verdeckt beide.
     pub secret: bool,
     /// ocdeck hat den Wert für den Rechner angepasst (Adressen, Pfade, Ports, Optionen) oder die
     /// Variable selbst angelegt; dann fehlt `pod_value`.
@@ -53,7 +54,9 @@ pub struct Var {
 }
 
 impl Var {
-    /// Eine Variable, wie ein Schritt sie anlegt; `changed` und `pod_value` setzt erst `Draft::finish`.
+    /// Eine Variable, wie ein Schritt sie anlegt: geheim, wenn sie aus einem Secret kommt; übernimmt
+    /// ihr Wert sonst etwas aus einem Secret, trägt der Schritt das nach. `changed` und `pod_value`
+    /// setzt erst `Draft::finish`.
     fn new(name: impl Into<String>, value: impl Into<String>, origin: Origin) -> Self {
         let secret = matches!(origin, Origin::Secret { .. });
         Var { name: name.into(), value: value.into(), origin, secret, changed: false, pod_value: None }
@@ -143,13 +146,35 @@ pub struct Inputs<'a> {
     pub workload: &'a Value,
     /// Der Container, wie er ohne Umleitung aussieht (Befehl und Argumente der App).
     pub container: &'a Value,
-    /// Gefundene ConfigMaps und Secrets nach Name (JSON von `oc get`).
+    /// Gefundene ConfigMaps und Secrets nach Name (JSON von `oc get`); was fehlt, nennt
+    /// `Plan::missing`.
     pub configmaps: &'a HashMap<String, Value>,
     pub secrets: &'a HashMap<String, Value>,
     /// Bekannte Services als (Namespace, Name).
     pub services: &'a HashMap<(String, String), Value>,
     /// Pods hinter einem Service (Namespace, Name), für die Broker von Kafka.
     pub pods: &'a HashMap<(String, String), Vec<Value>>,
+}
+
+impl Inputs<'_> {
+    /// Die ConfigMap `name`; fehlt sie, merkt `missing` sie zum Nachholen.
+    fn configmap(&self, name: &str, missing: &mut Missing) -> Option<&Value> {
+        lookup(self.configmaps, name, &mut missing.configmaps)
+    }
+
+    /// Das Secret `name`; fehlt es, merkt `missing` es zum Nachholen.
+    fn secret(&self, name: &str, missing: &mut Missing) -> Option<&Value> {
+        lookup(self.secrets, name, &mut missing.secrets)
+    }
+}
+
+/// `name` aus `objects`; fehlt es dort, kommt es in `missing`.
+fn lookup<'v>(objects: &'v HashMap<String, Value>, name: &str, missing: &mut BTreeSet<String>) -> Option<&'v Value> {
+    let object = objects.get(name);
+    if object.is_none() {
+        missing.insert(name.to_string());
+    }
+    object
 }
 
 /// Der lokale Start, wie `plan` ihn ausrechnet.
@@ -172,17 +197,21 @@ pub struct Plan {
 /// Was ocdeck für den Plan noch aus dem Cluster holen kann, um dann neu zu rechnen.
 #[derive(Debug, Default)]
 pub struct Missing {
+    /// ConfigMaps und Secrets im Namespace des Workloads, die `Inputs` fehlen.
+    pub configmaps: BTreeSet<String>,
+    pub secrets: BTreeSet<String>,
     /// Services in anderen Namespaces, auf die etwas zeigt und die `Inputs::services` fehlen.
     pub services: BTreeSet<(String, String)>,
     /// Services von Kafka, deren Pods `Inputs::pods` fehlen.
     pub pods: BTreeSet<(String, String)>,
 }
 
-/// Was ocdeck zum Plan meldet.
+/// Was ocdeck zum Plan meldet, samt dem, was es dafür noch aus dem Cluster holen kann.
 #[derive(Default)]
 struct Report {
     skipped: Vec<Skipped>,
     notes: Vec<Note>,
+    missing: Missing,
 }
 
 impl Report {
@@ -199,8 +228,9 @@ impl Report {
 /// Themas (`jvm`, `paths`, `addresses`).
 struct Draft<'a> {
     inputs: &'a Inputs<'a>,
-    /// Die Werte wie im Pod: für `$(NAME)` in Befehl und Argumenten und um Angepasstes daneben zu zeigen.
-    in_pod: HashMap<String, String>,
+    /// Die Variablen wie im Pod: für `$(NAME)` in Befehl und Argumenten, um Angepasstes daneben zu
+    /// zeigen und für eine Variable, die `set` nach dem Entfernen wieder setzt.
+    in_pod: BTreeMap<String, Var>,
     vars: BTreeMap<String, Var>,
     files: Vec<LocalFile>,
     copies: Copies,
@@ -239,21 +269,24 @@ impl<'a> Draft<'a> {
     fn read(inputs: &'a Inputs<'a>, files_dir: &str, local_port: &'a mut dyn FnMut(&str, &str, u16) -> u16) -> Self {
         let mut report = Report::default();
         let vars = pod::env_vars(inputs, &mut report);
-        let in_pod = vars.values().map(|v| (v.name.clone(), v.value.clone())).collect();
+        let in_pod = vars.clone();
         let (files, mounts) = pod::mounted_files(inputs, &mut report);
         let copies = Copies::new(files_dir, mounts, &files);
         let forwards = Forwards::new(inputs, local_port);
         Draft { inputs, in_pod, vars, files, copies, forwards, report }
     }
 
-    /// Setzt eine Variable; gibt es sie noch nicht, legt ocdeck sie an, `why` sagt wofür.
-    fn set(&mut self, name: &str, value: String, why: &'static str) {
-        match self.vars.get_mut(name) {
-            Some(v) => v.value = value,
-            None => {
-                self.vars.insert(name.to_string(), Var::new(name, value, Origin::Ocdeck { why }));
-            }
-        }
+    /// Setzt eine Variable. Hat ein Schritt sie entfernt, kommt sie zurück, wie sie im Pod war (Herkunft,
+    /// geheim), denn ihr Wert im Pod steht daneben. Gab es sie im Pod nicht, legt ocdeck sie an; `why`
+    /// sagt wofür.
+    fn set(&mut self, name: &str, value: String, why: &'static str) -> &mut Var {
+        let in_pod = &self.in_pod;
+        let var = self.vars.entry(name.to_string()).or_insert_with(|| match in_pod.get(name) {
+            Some(before) => before.clone(),
+            None => Var::new(name, "", Origin::Ocdeck { why }),
+        });
+        var.value = value;
+        var
     }
 
     fn drop_machine_vars(&mut self) {
@@ -301,12 +334,12 @@ impl<'a> Draft<'a> {
         let vars = vars
             .into_values()
             .map(|mut v| {
-                v.pod_value = in_pod.get(&v.name).filter(|before| **before != v.value).cloned();
+                v.pod_value = in_pod.get(&v.name).map(|before| &before.value).filter(|before| **before != v.value).cloned();
                 v.changed = v.pod_value.is_some() || !in_pod.contains_key(&v.name);
                 v
             })
             .collect();
-        Plan { vars, files, links: forwards.links, hosts: forwards.hosts, skipped: report.skipped, notes: report.notes, missing: forwards.missing }
+        Plan { vars, files, links: forwards.links, hosts: forwards.hosts, skipped: report.skipped, notes: report.notes, missing: report.missing }
     }
 }
 
@@ -501,6 +534,91 @@ mod tests {
         assert!(!p.skipped.iter().any(|s| s.reason.contains("missing-optional")));
         let names: Vec<&str> = p.vars.iter().map(|v| v.name.as_str()).collect();
         assert!(names.is_sorted(), "{names:?}");
+    }
+
+    #[test]
+    fn values_from_secrets_stay_secret_wherever_they_go() {
+        let secrets = HashMap::from([
+            ("db".to_string(), json!({"data": {"password": b64("geheim"), "java-opts": b64("-Xmx1g -Dtrust=/etc/certs/trust.jks")}})),
+            ("certs".to_string(), json!({"data": {"trust.jks": b64("TRUST")}})),
+        ]);
+        let plan_for = |env: Value, command: Value, args: Value| {
+            let mut workload = with_env(env);
+            let spec = &mut workload["spec"]["template"]["spec"];
+            spec["containers"][0]["command"] = command;
+            spec["containers"][0]["args"] = args;
+            spec["containers"][0]["volumeMounts"] = json!([{"name": "certs", "mountPath": "/etc/certs"}]);
+            spec["volumes"] = json!([{"name": "certs", "secret": {"secretName": "certs"}}]);
+            plan_of(&workload, &secrets)
+        };
+        let secret = |p: &Plan, name: &str| var(p, name).unwrap_or_else(|| panic!("{name} fehlt")).secret;
+        let password = json!({"name": "DB_PASSWORD", "valueFrom": {"secretKeyRef": {"name": "db", "key": "password"}}});
+        let java = json!(["java", "-Dplain=1", "-jar", "app.jar"]);
+
+        // Über `$(NAME)`, auch über mehrere Variablen hinweg; `$$(NAME)` setzt nichts ein.
+        let env = json!([password, {"name": "URL", "value": "postgres://app:$(DB_PASSWORD)@db/app"},
+            {"name": "COPY", "value": "$(URL)"}, {"name": "PLAIN", "value": "$$(DB_PASSWORD)"}]);
+        let p = plan_for(env, json!([]), json!([]));
+        assert!(secret(&p, "URL") && secret(&p, "COPY") && !secret(&p, "PLAIN"));
+
+        // Eine -D-Option aus einem Secret, deren Pfad ocdeck umgeschrieben hat.
+        let p = plan_for(json!([{"name": "JAVA_OPTS", "valueFrom": {"secretKeyRef": {"name": "db", "key": "java-opts"}}}]), java.clone(), json!([]));
+        assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dtrust=/l/files/etc/certs/trust.jks -Dplain=1");
+        assert!(secret(&p, "JAVA_TOOL_OPTIONS"));
+
+        // Eine -D-Option im Skript von `sh -c`.
+        let p = plan_for(json!([password]), json!(["sh", "-c"]), json!(["exec java -Dpw=$(DB_PASSWORD) -jar app.jar"]));
+        assert!(secret(&p, "JAVA_TOOL_OPTIONS"));
+
+        // Ein Spring-Argument; die -D-Option daneben kommt aus keinem Secret.
+        let p = plan_for(json!([password]), java, json!(["--spring.datasource.password=$(DB_PASSWORD)"]));
+        assert!(secret(&p, "SPRING_APPLICATION_JSON") && !secret(&p, "JAVA_TOOL_OPTIONS"));
+    }
+
+    #[test]
+    fn paths_from_secrets_stay_out_of_reasons_and_notes() {
+        let mut workload = with_env(json!([
+            {"name": "STORE", "valueFrom": {"secretKeyRef": {"name": "env", "key": "store"}}},
+            {"name": "PLAIN_STORE", "value": "/etc/tls/offen.jks"},
+            {"name": "JAVA_OPTS", "valueFrom": {"secretKeyRef": {"name": "env", "key": "opts"}}}
+        ]));
+        let spec = &mut workload["spec"]["template"]["spec"];
+        spec["containers"][0]["args"] = json!(["--server.ssl.key-store=$(STORE)"]);
+        spec["containers"][0]["volumeMounts"] = json!([{"name": "config", "mountPath": "/config"}, {"name": "tls", "mountPath": "/etc/tls"}]);
+        spec["volumes"] = json!([{"name": "config", "secret": {"secretName": "files"}}, {"name": "tls", "secret": {"secretName": "unlesbar"}}]);
+        let secrets = HashMap::from([
+            ("env".to_string(), json!({"data": {"store": b64("/etc/tls/geheim.jks"), "opts": b64("-Dtrust=/etc/tls/geheim.jks")}})),
+            ("files".to_string(), json!({"data": {"application.yml": b64("store: /etc/tls/geheim.jks\n")}})),
+        ]);
+        let p = plan_of(&workload, &secrets);
+        let shown = format!("{:?} {:?}", p.skipped, p.notes);
+        assert!(!shown.contains("geheim"), "{shown}");
+        for name in ["STORE", "-Dtrust", "server.ssl.key-store"] {
+            assert_eq!(skipped(&p, name), Some("eine Datei daraus fehlt auf dem Rechner"), "{name}");
+        }
+        assert_eq!(skipped(&p, "PLAIN_STORE"), Some("Datei /etc/tls/offen.jks fehlt auf dem Rechner"));
+        let note = p.notes.iter().find(|n| n.about == "/config/application.yml").unwrap();
+        assert_eq!(note.text, "Zeilen mit Dateien, die auf dem Rechner fehlen, sind auskommentiert");
+    }
+
+    #[test]
+    fn a_variable_ocdeck_sets_again_stays_the_one_from_the_pod() {
+        // `var_paths` lässt die Variable aus dem Secret weg (ihre Datei ist nicht lesbar),
+        // `spring_locations` setzt sie wieder.
+        let mut workload = with_env(json!([]));
+        let spec = &mut workload["spec"]["template"]["spec"];
+        spec["containers"][0]["envFrom"] = json!([{"secretRef": {"name": "env"}}]);
+        spec["containers"][0]["volumeMounts"] = json!([{"name": "config", "mountPath": "/config"}, {"name": "tls", "mountPath": "/etc/tls"}]);
+        spec["volumes"] = json!([{"name": "config", "secret": {"secretName": "files"}}, {"name": "tls", "secret": {"secretName": "unlesbar"}}]);
+        let secrets = HashMap::from([
+            ("env".to_string(), json!({"data": {"SPRING_CONFIG_ADDITIONAL_LOCATION": b64("file:/etc/tls/extra.yml")}})),
+            ("files".to_string(), json!({"data": {"application.yml": b64("x: 1")}})),
+        ]);
+        let p = plan_of(&workload, &secrets);
+        let v = var(&p, "SPRING_CONFIG_ADDITIONAL_LOCATION").unwrap();
+        assert_eq!(v.value, "optional:file:/l/files/config/");
+        assert_eq!(v.pod_value.as_deref(), Some("file:/etc/tls/extra.yml"));
+        assert!(v.secret && v.origin == Origin::Secret { name: "env".into() }, "{v:?}");
     }
 
     #[test]
