@@ -41,6 +41,7 @@ use crate::{
     rework::{self, Remembered},
     Error,
 };
+
 /// Diese Variablen liest jede JVM, also auch die des Weiterleiters. Ein anderer GC oder ein Agent der
 /// App brächte ihn zum Absturz; während der Umleitung stehen sie deshalb leer im Container.
 const JVM_VARS: &[&str] = &["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"];
@@ -248,9 +249,9 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
     Ok((Some(patch), old))
 }
 
-/// Der Patch zum Zurückholen: alles wie vorher, Annotation weg. Gibt es den Container mit dem
-/// Weiterleiter nicht mehr, kommen trotzdem Anzahl, Volume und Annotation zurück. `None`: Es ist
-/// nicht umgeleitet.
+/// Der Patch zum Zurückholen: alles wie vorher, Annotation weg. Findet sich weder der gemerkte
+/// Container noch einer mit dem Weiterleiter, kommen trotzdem Anzahl, Volume und Annotation zurück.
+/// `None`: Es ist nicht umgeleitet.
 pub fn stop_patch(workload: &Value) -> Option<Value> {
     let old = Before::of(workload)?;
     let mut patch = json!({"spec": {}});
