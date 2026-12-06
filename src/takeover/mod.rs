@@ -173,7 +173,7 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
         }
         return Ok((None, b));
     }
-    let container = kube::app_container(workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
+    let container = kube::app_container(workload)?;
     let name = text(container, "/name").unwrap_or_default();
     let replicas = u64_at(workload, "/spec/replicas").or(Some(1));
     let ports = app_ports(container);
@@ -288,10 +288,10 @@ fn original_env(old: &Before) -> Vec<Value> {
 }
 
 /// Der Container, wie er ohne Umleitung aussieht: Befehl, Argumente und Variablen der JVM aus der Annotation.
-pub fn original_container(workload: &Value) -> Option<Value> {
+pub fn original_container(workload: &Value) -> Result<Value, Error> {
     let mut container = kube::app_container(workload)?.clone();
-    if let Some(old) = Before::of(workload).filter(|b| !b.ports.is_empty()) {
-        let obj = container.as_object_mut()?;
+    let old = Before::of(workload).filter(|b| !b.ports.is_empty());
+    if let (Some(old), Some(obj)) = (old, container.as_object_mut()) {
         for (key, value) in [("command", old.command), ("args", old.args)] {
             match value {
                 Some(v) => obj.insert(key.into(), v),
@@ -306,7 +306,7 @@ pub fn original_container(workload: &Value) -> Option<Value> {
             env.extend(old.env.iter().cloned());
         }
     }
-    Some(container)
+    Ok(container)
 }
 
 /// Läuft in diesem Pod der Weiterleiter? Bereit muss er nicht sein: Das wird er erst, wenn ocdeck
@@ -344,14 +344,14 @@ pub async fn put_configmap(oc: &Oc, w: &WorkloadRef, workload: &Value, scratch: 
     crate::disk::write_private(&file, configmap(workload).to_string().as_bytes())
         .map_err(|e| Error::io(format!("{} lässt sich nicht schreiben: {e}", file.display())))?;
     let path = file.display().to_string();
-    let result = oc.run(&Oc::in_namespace(&w.context, &w.namespace, &["apply"], &["-f", &path])).await;
+    let result = oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["apply"], &["-f", &path])).await;
     let _ = std::fs::remove_file(&file);
     result.map(|_| ())
 }
 
 pub async fn delete_configmap(oc: &Oc, w: &WorkloadRef) {
-    let name = configmap_name(&w.name);
-    let _ = oc.run(&Oc::in_namespace(&w.context, &w.namespace, &["delete", "configmap", &name], &["--ignore-not-found", "--wait=false"])).await;
+    let name = configmap_name(w.name());
+    let _ = oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["delete", "configmap", &name], &["--ignore-not-found", "--wait=false"])).await;
 }
 
 /// Holt einen Workload zurück in den Cluster: Patch und ConfigMap. Mit `expected` (Nutzer,
@@ -370,11 +370,11 @@ pub async fn restore(oc: &Oc, w: &WorkloadRef, expected: Option<(&str, u64)>) ->
     delete_configmap(oc, w).await;
     // Ein StatefulSet ersetzt einen Pod, der nicht bereit ist, nicht von selbst durch das alte
     // Template; der Weiterleiter ist ohne ocdeck nie bereit. Also seine Pods löschen.
-    if w.kind == WorkloadKind::StatefulSet && !old.ports.is_empty() {
+    if w.kind() == WorkloadKind::StatefulSet && !old.ports.is_empty() {
         if let Err(e) = delete_relay_pods(oc, w, &workload).await {
             return Ok(Some(format!(
                 "{} ist zurück im Cluster, aber die Pods mit dem Weiterleiter ließen sich nicht löschen; das StatefulSet ersetzt sie nicht von selbst. {}",
-                w.name, e.message
+                w.name(), e.message
             )));
         }
     }
@@ -383,10 +383,10 @@ pub async fn restore(oc: &Oc, w: &WorkloadRef, expected: Option<(&str, u64)>) ->
 
 /// Löscht alle Pods mit dem Weiterleiter, auch wenn einer scheitert; der Fehler ist der erste.
 async fn delete_relay_pods(oc: &Oc, w: &WorkloadRef, workload: &Value) -> Result<(), Error> {
-    let pods = kube::pods_of(oc, &w.context, &w.namespace, workload).await?;
+    let pods = w.pods(oc, workload).await?;
     let mut result = Ok(());
     for name in pods.iter().filter(|p| carries_relay(p)).filter_map(|p| str_at(p, "/metadata/name")) {
-        let deleted = oc.run(&Oc::in_namespace(&w.context, &w.namespace, &["delete", "pod", name], &["--ignore-not-found", "--wait=false"])).await;
+        let deleted = oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["delete", "pod", name], &["--ignore-not-found", "--wait=false"])).await;
         result = result.and(deleted.map(|_| ()));
     }
     result
@@ -596,7 +596,7 @@ mod tests {
         std::fs::write(&fake_oc, script).unwrap();
         std::fs::set_permissions(&fake_oc, std::fs::Permissions::from_mode(0o755)).unwrap();
         let oc = Oc::new(fake_oc.display().to_string(), tokio::sync::broadcast::channel(16).0);
-        let orders = WorkloadRef { context: "dev".into(), namespace: "shop".into(), kind: WorkloadKind::StatefulSet, name: "orders-api".into() };
+        let orders = WorkloadRef::new("dev", "shop", "statefulset/orders-api").unwrap();
         let returned = restore(&oc, &orders, None).await;
         let deleted = std::fs::read_to_string(dir.join("deleted")).unwrap_or_default();
         assert!(deleted.contains("orders-api-0") && deleted.contains("orders-api-1"), "{deleted}");

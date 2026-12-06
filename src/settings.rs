@@ -140,7 +140,7 @@ mod tests {
 
         let store = SettingsStore::load(&dir).unwrap();
         let local = store.get().local;
-        assert_eq!(local["orders-api"].workload, WorkloadRef::parse("dev", "shop", "deployment/orders-api").unwrap());
+        assert_eq!(local["orders-api"].workload, WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap());
         assert_eq!(local["orders-api"].ports, BTreeMap::from([(8080, 18080)]));
         assert_eq!(serde_json::to_value(&local["orders-api"]).unwrap(), full);
         assert_eq!((local["billing"].workload.target(), local["billing"].project.as_str()), ("deployment/billing".to_string(), ""));

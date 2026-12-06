@@ -287,7 +287,7 @@ async fn local(options: &Options, id: &str, stop: bool, timeout: Duration) -> Re
     let run = rt.prepare_local(id).await?;
     let keys: Vec<Key> = run.links.iter().map(LinkState::key).collect();
     let states = wait_for_forwards(&rt, &keys, timeout).await?;
-    println!("{} in {}: Start auf diesem Rechner", run.workload.target(), run.workload.namespace);
+    println!("{} in {}: Start auf diesem Rechner", run.workload.target(), run.workload.namespace());
     println!("  Env-Datei: {}", run.env_file);
     for state in &run.links {
         let link = &state.link;

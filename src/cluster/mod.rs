@@ -196,7 +196,7 @@ pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool)
 /// Startet die Pods eines Workloads neu. DeploymentConfigs kennen kein `restart`; dort löst ein
 /// neuer Rollout dasselbe aus.
 pub async fn restart(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
-    let action = if w.kind == WorkloadKind::DeploymentConfig { "latest" } else { "restart" };
+    let action = if w.kind() == WorkloadKind::DeploymentConfig { "latest" } else { "restart" };
     oc.run(&w.args(&["rollout", action], &[])).await.map(|_| ())
 }
 

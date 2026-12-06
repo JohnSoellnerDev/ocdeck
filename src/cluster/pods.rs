@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::diagnose::{self, Diagnosis};
 use crate::{
-    kube::{self, condition, i64_at, is_true, items, list, str_at, text, u64_at},
+    kube::{self, condition, i64_at, is_true, items, list, str_at, text, u64_at, PodContainer},
     oc::Oc,
     Error,
 };
@@ -279,27 +279,27 @@ pub async fn pods(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<PodInfo
 }
 
 /// Löscht einen Pod. Auf sein Ende wartet ocdeck nicht: Das kann bis zum Ablauf der Gnadenfrist dauern.
-pub async fn delete_pod(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<(), Error> {
-    oc.run(&Oc::in_namespace(context, namespace, &["delete", "pod", name], &["--wait=false"])).await.map(|_| ())
+pub async fn delete_pod(oc: &Oc, pod: &PodContainer) -> Result<(), Error> {
+    oc.run(&Oc::in_namespace(pod.context(), pod.namespace(), &["delete", "pod", pod.pod()], &["--wait=false"])).await.map(|_| ())
 }
 
 /// Details, Ereignisse und Diagnose eines Pods. Lassen sich die Ereignisse nicht lesen (etwa ohne
 /// Recht dazu), bleibt deren Liste leer.
-pub async fn pod_report(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<PodReport, Error> {
-    let raw = kube::get_json(oc, context, namespace, &["pod", name]).await?;
-    let events = pod_events(oc, context, namespace, name, str_at(&raw, "/metadata/uid")).await.unwrap_or_default();
+pub async fn pod_report(oc: &Oc, pod: &PodContainer) -> Result<PodReport, Error> {
+    let raw = kube::get_json(oc, pod.context(), pod.namespace(), &["pod", pod.pod()]).await?;
+    let events = pod_events(oc, pod, str_at(&raw, "/metadata/uid")).await.unwrap_or_default();
     Ok(PodReport { pod: pod_detail(&raw), diagnosis: diagnose::pod(&raw, &events), events })
 }
 
 /// Ereignisse eines Pods. Mit `uid` nur die dieses Pods, nicht die eines gleichnamigen Vorgängers
 /// (StatefulSet-Pods heißen nach einem Neustart wieder gleich).
-async fn pod_events(oc: &Oc, context: &str, namespace: &str, name: &str, uid: Option<&str>) -> Result<Vec<EventInfo>, Error> {
-    let mut field = format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={name}");
+async fn pod_events(oc: &Oc, pod: &PodContainer, uid: Option<&str>) -> Result<Vec<EventInfo>, Error> {
+    let mut field = format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={}", pod.pod());
     // Die UID steht im Field-Selector: Ein Komma oder `=` darin hängte eine weitere Bedingung an.
     if let Some(uid) = uid.filter(|u| !u.is_empty() && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
         field.push_str(&format!(",involvedObject.uid={uid}"));
     }
-    Ok(parse_events(&kube::get_json(oc, context, namespace, &["events", &field]).await?))
+    Ok(parse_events(&kube::get_json(oc, pod.context(), pod.namespace(), &["events", &field]).await?))
 }
 
 #[cfg(test)]

@@ -37,8 +37,8 @@ pub fn new_id(setups: &BTreeMap<String, LocalSetup>, w: &WorkloadRef) -> String 
         return id.clone();
     }
     let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>();
-    let base = clean(&w.name);
-    let mut candidates = vec![base.clone(), format!("{base}-{}", clean(&w.namespace))];
+    let base = clean(w.name());
+    let mut candidates = vec![base.clone(), format!("{base}-{}", clean(w.namespace()))];
     candidates.extend((2..100).map(|n| format!("{base}-{n}")));
     candidates.into_iter().find(|c| !setups.contains_key(c)).unwrap_or(base)
 }
@@ -60,9 +60,9 @@ pub struct Computed {
 /// Holt alles aus dem Cluster und rechnet den lokalen Start aus. Neue lokale Ports für Dienste
 /// werden gemerkt, damit die Adressen über die Starts hinweg gleich bleiben.
 pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16, u16>) -> Result<Computed, Error> {
-    let (oc, context, namespace) = (&app.oc, w.context.as_str(), w.namespace.as_str());
+    let (oc, context, namespace) = (&app.oc, w.context(), w.namespace());
     let workload = w.get(oc).await?;
-    let container = takeover::original_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
+    let container = takeover::original_container(&workload)?;
     let (configmap_names, secret_names) = local::sources(&workload, &container);
     let get = |kind: &'static str, name: String| async move {
         let object = kube::get_json(oc, context, namespace, &[kind, &name]).await.ok()?;
@@ -168,7 +168,7 @@ impl<'a> PortBook<'a> {
 
 /// Schreibt Env-Datei und Dateien aus dem Pod.
 pub fn write(computed: &Computed, w: &WorkloadRef) -> Result<(), Error> {
-    let (target, namespace, context) = (w.target(), &w.namespace, &w.context);
+    let (target, namespace, context) = (w.target(), w.namespace(), w.context());
     let header = format!(
         "ocdeck: {target} in {namespace} ({context})\nVon ocdeck geschrieben und bei jedem Start neu erzeugt. Änderungen gehen verloren.\nNur für dich lesbar: Sie enthält Werte aus Secrets."
     );
@@ -271,7 +271,7 @@ pub async fn preview(app: &App, w: &WorkloadRef, ports: BTreeMap<u16, u16>) -> R
         ports: app_ports,
         redirected: takeover::mark(&workload),
         debug: debug::is_active(&workload),
-        protected: app.settings.is_protected(&w.context),
+        protected: app.settings.is_protected(w.context()),
         projects: intellij::recent_projects(),
         env_file: disk::slash_path(&paths.env_file),
         dir: Folder::new(&paths.dir),
@@ -307,7 +307,7 @@ pub struct Saved {
 /// Run-Konfigurationen für IntelliJ.
 pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, Error> {
     if choice.intercept {
-        app.settings.ensure_writable(&w.context)?;
+        app.settings.ensure_writable(w.context())?;
     }
     if choice.ports.iter().any(|(p, l)| *p == 0 || *l == 0) {
         return Err(Error::invalid("Ungültiger Port."));
@@ -331,7 +331,7 @@ pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, E
             return Err(Error::invalid("Den Projektordner gibt es nicht."));
         }
         if setup.main_class.is_empty() || setup.module.is_empty() {
-            let found = intellij::detect(project.clone(), w.name.clone()).await?;
+            let found = intellij::detect(project.clone(), w.name().to_string()).await?;
             if setup.main_class.is_empty() {
                 setup.main_class = found.main_class;
             }
@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn ids_are_short_and_unique() {
-        let orders_api = |context: &str| WorkloadRef::parse(context, "orders", "deployment/orders-api").unwrap();
+        let orders_api = |context: &str| WorkloadRef::new(context, "orders", "deployment/orders-api").unwrap();
         let mut setups = BTreeMap::new();
         assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api");
         setups.insert("orders-api".to_string(), setup(orders_api("dev")));

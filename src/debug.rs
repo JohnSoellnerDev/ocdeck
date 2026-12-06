@@ -39,10 +39,9 @@ use tokio::{
 use crate::{
     events::Event,
     forward::{ForwardManager, Key, Owner, Spec, States},
-    kube::{self, list, text, PodContainer, WorkloadRef},
+    kube::{self, list, str_at, text, valid_resource_name, WorkloadRef},
     oc::Oc,
     ports,
-    profiles::valid_resource_name,
     rework::{self, Remembered},
     settings::SettingsStore,
     Error,
@@ -162,10 +161,10 @@ pub async fn enable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
     if kube::annotation(&workload, rework::REDIRECT).is_some() {
         return Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
     }
-    let container = kube::app_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
+    let container = kube::app_container(&workload)?;
     let current = tool_options(container);
     if current == ToolOptions::Unset {
-        let pods = kube::ready_pods(oc, &w.context, &w.namespace, &workload).await.unwrap_or_default();
+        let pods = w.ready_pods(oc, &workload).await.unwrap_or_default();
         if set_elsewhere(oc, w, container, pods.first()).await {
             return Err(Error::invalid(
                 "JAVA_TOOL_OPTIONS kommt im Container aus dem Image oder über envFrom. Ein eigener Wert würde ihn verdecken, deshalb ändert ocdeck nichts.",
@@ -245,9 +244,8 @@ fn stop_patch(workload: &Value) -> Option<Value> {
 /// nicht (kein `printenv` im Image, kein Recht auf `oc exec`), werden die Quellen von `envFrom`
 /// durchgesehen. Was im Image steht, bleibt dann unbemerkt.
 async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<&Value>) -> bool {
-    let name = text(container, "/name").unwrap_or_default();
-    if let Some(pod) = pod.and_then(|p| text(p, "/metadata/name")).filter(|_| valid_resource_name(&name)) {
-        let target = PodContainer { context: w.context.clone(), namespace: w.namespace.clone(), pod, container: Some(name) };
+    let name = str_at(container, "/name").unwrap_or_default();
+    if let Some(target) = pod.and_then(|pod| w.pod(pod, Some(name)).ok()) {
         match oc.run(&target.exec(&[], &["printenv", VAR])).await {
             Ok(value) => return !value.trim().is_empty(),
             // printenv endet mit 1, wenn es die Variable nicht gibt.
@@ -257,7 +255,7 @@ async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<
         }
     }
     for source in list(container, "/envFrom") {
-        let Some(key) = VAR.strip_prefix(kube::str_at(source, "/prefix").unwrap_or_default()) else { continue };
+        let Some(key) = VAR.strip_prefix(str_at(source, "/prefix").unwrap_or_default()) else { continue };
         let (kind, source_name) = match (text(source, "/configMapRef/name"), text(source, "/secretRef/name")) {
             (Some(n), _) => ("configmap", n),
             (None, Some(n)) => ("secret", n),
@@ -269,7 +267,7 @@ async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<
         }
         // Nur die Schlüssel; Werte aus Secrets braucht es dafür nicht.
         let keys = r#"go-template={{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}"#;
-        if let Ok(out) = oc.run(&Oc::in_namespace(&w.context, &w.namespace, &["get", kind, &source_name], &["-o", keys])).await {
+        if let Ok(out) = oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["get", kind, &source_name], &["-o", keys])).await {
             if out.lines().any(|l| l.trim() == key) {
                 return true;
             }
@@ -339,8 +337,8 @@ impl Sessions {
         let key = Key::new(Owner::Debug, &id);
         let to_agent = |local_port: u16| Spec {
             key: key.clone(),
-            context: w.context.clone(),
-            namespace: w.namespace.clone(),
+            context: w.context().to_string(),
+            namespace: w.namespace().to_string(),
             target: w.target(),
             remote_port: REMOTE_PORT,
             local_port,

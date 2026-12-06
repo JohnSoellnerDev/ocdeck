@@ -44,10 +44,9 @@ impl Supervisor {
         if !valid_host(host) {
             return Ended::Hopeless(format!("„{host}“ ist keine gültige Adresse"));
         }
-        let Some(pod) = self.pod.clone() else {
+        let Some(in_pod) = self.pod.clone() else {
             return Ended::Hopeless(format!("Für {} ließ sich kein Pod bestimmen, über den die Verbindung laufen kann", self.spec.target));
         };
-        let in_pod = PodContainer { context: self.spec.context.clone(), namespace: self.spec.namespace.clone(), pod, container: None };
         let tool = match self.probe(&in_pod, host).await {
             Ok(tool) => tool,
             Err(ended) => return ended,
@@ -60,7 +59,7 @@ impl Supervisor {
                     Ok(Err(e)) => return e.into(),
                     Err(ended) => return ended,
                 };
-                let ended = self.port_forward(&format!("pod/{}", in_pod.pod), listener.port, Some(&mut listener)).await;
+                let ended = self.port_forward(&in_pod.target(), listener.port, Some(&mut listener)).await;
                 listener.stop().await;
                 ended
             }
@@ -70,7 +69,7 @@ impl Supervisor {
 
     /// Fragt den Pod, womit er die Adresse erreicht, und ob sie von dort aus antwortet.
     async fn probe(&mut self, pod: &PodContainer, host: &str) -> Result<Tool, Ended> {
-        let (name, address) = (&pod.pod, format!("{host}:{}", self.spec.remote_port));
+        let (name, address) = (pod.pod(), format!("{host}:{}", self.spec.remote_port));
         let args = pod.exec(&[], &["sh", "-c", &probe_script(host, self.spec.remote_port)]);
         let output = match self.halt.interruptible(self.shared.oc.run_within(PROBE_TIMEOUT, &args)).await? {
             Ok(output) => output,
