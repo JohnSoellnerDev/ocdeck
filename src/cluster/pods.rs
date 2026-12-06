@@ -239,7 +239,7 @@ fn pod_detail(p: &Value) -> PodDetail {
                 restarts: c.status.and_then(|s| u64_at(s, "/restartCount")).unwrap_or(0),
                 state,
                 severity,
-                last: c.state_at("/lastState/terminated").map(termination),
+                last: c.status_at("/lastState/terminated").map(termination),
             }
         })
         .collect();

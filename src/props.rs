@@ -142,7 +142,7 @@ pub async fn write(oc: &Oc, profile: &Profile) -> Result<PathBuf, Error> {
 /// Schreibt den Block in die Datei. Eine vorhandene Datei wird nur ersetzt, wenn sie von ocdeck stammt.
 fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Result<PathBuf, Error> {
     let target = expand_path(path)?;
-    let err = |e: io::Error| Error::io(format!("{} lässt sich nicht schreiben: {e}", target.display()));
+    let err = |e: io::Error| disk::cannot_write(&target, e);
     match fs::File::open(&target) {
         Ok(existing) => {
             let mut first = String::new();

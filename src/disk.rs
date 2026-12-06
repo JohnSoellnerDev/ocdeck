@@ -32,28 +32,33 @@ pub fn replace(path: &Path, content: &[u8], private: bool) -> Result<(), Error> 
     }
     #[cfg(not(unix))]
     let _ = private;
-    options.open(&tmp).and_then(|mut file| file.write_all(content)).and_then(|()| fs::rename(&tmp, path)).map_err(|e| cannot_write(path, e))
+    let write = || -> io::Result<()> {
+        options.open(&tmp)?.write_all(content)?;
+        fs::rename(&tmp, path)
+    };
+    write().map_err(|e| cannot_write(path, e))
 }
 
-fn cannot_write(path: &Path, e: impl Display) -> Error {
+pub fn cannot_write(path: &Path, e: impl Display) -> Error {
     Error::io(format!("{} lässt sich nicht schreiben: {e}", path.display()))
 }
 
-/// Wie `replace`, legt aber den Ordner der Datei an, falls er fehlt.
-fn write_in_dir(path: &Path, content: &[u8], private: bool) -> Result<(), Error> {
-    path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| cannot_write(path, e))?;
-    replace(path, content, private)
+/// Legt den Ordner der Datei an, falls er fehlt.
+fn make_dir(path: &Path) -> Result<(), Error> {
+    path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| cannot_write(path, e))
 }
 
 /// Schreibt eine Datei, die nur der eigene Nutzer lesen darf.
 pub fn write_private(path: &Path, content: &[u8]) -> Result<(), Error> {
-    write_in_dir(path, content, true)
+    make_dir(path)?;
+    replace(path, content, true)
 }
 
 /// Schreibt `value` als JSON, lesbar eingerückt.
-pub fn write_json(path: &Path, value: &impl Serialize, private: bool) -> Result<(), Error> {
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Error> {
     let text = serde_json::to_string_pretty(value).map_err(|e| cannot_write(path, e))?;
-    write_in_dir(path, (text + "\n").as_bytes(), private)
+    make_dir(path)?;
+    replace(path, (text + "\n").as_bytes(), false)
 }
 
 /// Liest `path` als JSON; `None`, wenn es die Datei nicht gibt. Eine beschädigte Datei ist ein Fehler
@@ -90,7 +95,7 @@ impl<T: Clone + PartialEq + Default + Serialize + DeserializeOwned> JsonFile<T> 
         let mut next = data.clone();
         let result = edit(&mut next)?;
         if next != *data {
-            write_json(&self.path, &next, false)?;
+            write_json(&self.path, &next)?;
             *data = next;
         }
         Ok(result)
