@@ -146,7 +146,7 @@ fn containers(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
 }
 
 fn container(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
-    if let Some(waiting) = c.state_at("/state/waiting") {
+    if let Some(waiting) = c.status_at("/state/waiting") {
         let message = str_at(waiting, "/message").unwrap_or_default();
         return match str_at(waiting, "/reason").unwrap_or_default() {
             "ErrImagePull" | "ImagePullBackOff" => Some(image(c, message, events)),
@@ -158,7 +158,7 @@ fn container(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
             _ => None,
         };
     }
-    if let Some(t) = c.state_at("/state/terminated") {
+    if let Some(t) = c.status_at("/state/terminated") {
         let failed = i64_at(t, "/exitCode").is_some_and(|code| code != 0);
         return failed.then(|| crash(c, events));
     }
@@ -226,9 +226,9 @@ fn start_error(c: &Container, message: &str) -> Diagnosis {
 /// Der Container endet und wird neu gestartet.
 fn crash(c: &Container, events: &[EventInfo]) -> Diagnosis {
     // Wartet er auf den Neustart, steht das Ende im vorherigen Lauf; ist er gerade beendet, im aktuellen.
-    let (ended, previous) = match c.state_at("/state/terminated") {
+    let (ended, previous) = match c.status_at("/state/terminated") {
         Some(t) => (Some(t), false),
-        None => (c.state_at("/lastState/terminated"), true),
+        None => (c.status_at("/lastState/terminated"), true),
     };
     let subject = subject(c);
     let Some(t) = ended else {
@@ -284,7 +284,7 @@ fn killed_by_probe(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
 
 /// Ein Container hängt beim Anlegen, meist an einem Volume.
 fn creating(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
-    let stuck = kube::containers(pod).any(|c| c.state_at("/state/waiting/reason").and_then(Value::as_str) == Some("ContainerCreating"));
+    let stuck = kube::containers(pod).any(|c| c.status_at("/state/waiting/reason").and_then(Value::as_str) == Some("ContainerCreating"));
     if !stuck {
         return None;
     }

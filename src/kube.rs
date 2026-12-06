@@ -169,9 +169,9 @@ pub fn check_name(name: &str) -> Result<&str, Error> {
     checked(name, valid_resource_name, "Ungültiger Name.")
 }
 
-fn checked<'a>(name: &'a str, valid: fn(&str) -> bool, problem: &str) -> Result<&'a str, Error> {
-    if valid(name) {
-        Ok(name)
+pub(crate) fn checked<'a>(value: &'a str, valid: fn(&str) -> bool, problem: &str) -> Result<&'a str, Error> {
+    if valid(value) {
+        Ok(value)
     } else {
         Err(Error::invalid(problem))
     }
@@ -438,8 +438,8 @@ impl<'a> Container<'a> {
         self.init && str_at(self.spec, "/restartPolicy") == Some("Always")
     }
 
-    /// Ein Teil des Zustands, etwa `/state/waiting`; `None` auch, solange der Container nicht angelegt ist.
-    pub fn state_at(&self, pointer: &str) -> Option<&'a Value> {
+    /// Ein Teil seines Status, etwa `/state/waiting`; `None` auch, solange der Container nicht angelegt ist.
+    pub fn status_at(&self, pointer: &str) -> Option<&'a Value> {
         self.status.and_then(|s| s.pointer(pointer))
     }
 }

@@ -32,11 +32,7 @@ pub(super) async fn previous_logs(State(app): State<AppState>, Query(q): Query<S
 
 /// Die letzten Zeilen eines Containers, für die Diagnose eines Pods.
 pub(super) async fn log_tail(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let target = q.pod_container()?;
-    if target.container().is_none() {
-        return Err(Error::invalid("Container fehlt."));
-    }
-    let lines = logs::tail(&app.oc, &target, q.previous, q.tail(20)).await?;
+    let lines = logs::tail(&app.oc, &q.named_container()?, q.previous, q.tail(20)).await?;
     Ok(Json(json!({"lines": lines})))
 }
 

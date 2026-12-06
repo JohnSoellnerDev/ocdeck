@@ -42,7 +42,7 @@ pub enum ErrorKind {
     /// Auf diesem Rechner ging etwas schief: Dateien, Ports, der Browser.
     Io,
     /// Eine andere Ursache, etwa eine unerwartete Antwort von `oc`, vom Cluster oder aus dem Pod.
-    /// Auch jede Art, die erst ein neueres ocdeck kennt (deshalb steht sie am Ende).
+    /// Auch jede Art, die erst ein neueres ocdeck kennt; dafür muss sie für serde die letzte Variante sein.
     #[serde(other)]
     Other,
 }

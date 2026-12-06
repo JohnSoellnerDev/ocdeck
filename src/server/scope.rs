@@ -86,7 +86,7 @@ impl Scope {
     }
 
     pub(super) fn secret_key(&self) -> Result<&str, Error> {
-        Some(self.key.as_str()).filter(|k| !k.is_empty()).ok_or_else(|| Error::invalid("Schlüssel fehlt."))
+        kube::checked(&self.key, |k| !k.is_empty(), "Schlüssel fehlt.")
     }
 
     pub(super) fn replicas(&self) -> Result<u32, Error> {
@@ -134,6 +134,15 @@ impl Scope {
         PodContainer::new(&self.context, &self.namespace, &self.name, container)
     }
 
+    /// Wie `pod_container`, aber der Container muss genannt sein.
+    pub(super) fn named_container(&self) -> Result<PodContainer, Error> {
+        let target = self.pod_container()?;
+        if target.container().is_none() {
+            return Err(Error::invalid("Container fehlt."));
+        }
+        Ok(target)
+    }
+
     /// Wie `pod_container`, für eine Anfrage, die im Container etwas ändert.
     pub(super) fn pod_container_to_change(&self, settings: &SettingsStore) -> Result<PodContainer, Error> {
         let target = self.pod_container()?;
@@ -152,12 +161,12 @@ impl Scope {
     }
 
     pub(super) fn path(&self) -> Result<&str, Error> {
-        checked_path(&self.path, files::valid_path)
+        kube::checked(&self.path, files::valid_path, "Ungültiger Pfad.")
     }
 
     /// Ein Pfad, an dem etwas geändert werden darf (nicht die Wurzel, ohne `..`).
     pub(super) fn changeable_path(&self) -> Result<&str, Error> {
-        checked_path(&self.path, files::changeable_path)
+        kube::checked(&self.path, files::changeable_path, "Ungültiger Pfad.")
     }
 
     /// Die Ordner aus `paths`; `.` steht für das Arbeitsverzeichnis des Containers.
@@ -170,7 +179,7 @@ impl Scope {
     }
 
     pub(super) fn logger(&self) -> Result<&str, Error> {
-        Some(self.logger.as_str()).filter(|l| actuator::valid_logger(l)).ok_or_else(|| Error::invalid("Ungültiger Logger."))
+        kube::checked(&self.logger, actuator::valid_logger, "Ungültiger Logger.")
     }
 
     pub(super) fn level(&self) -> Result<Option<&str>, Error> {
@@ -178,13 +187,5 @@ impl Scope {
             Some(l) if !actuator::valid_level(l) => Err(Error::invalid("Ungültiger Log-Level.")),
             level => Ok(level),
         }
-    }
-}
-
-fn checked_path(path: &str, valid: fn(&str) -> bool) -> Result<&str, Error> {
-    if valid(path) {
-        Ok(path)
-    } else {
-        Err(Error::invalid("Ungültiger Pfad."))
     }
 }
