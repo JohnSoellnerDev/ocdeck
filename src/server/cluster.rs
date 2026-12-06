@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{ok, ApiResult, AppState, Scope};
 use crate::{
-    cluster::{self, PodReport, SecretValue},
+    cluster::{self, Network, PodReport, SecretValue},
     Error,
 };
 
@@ -26,8 +26,7 @@ pub(super) async fn login(State(app): State<AppState>, Json(q): Json<Scope>) -> 
 }
 
 pub(super) async fn namespaces(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let (namespaces, openshift) = cluster::namespaces(&app.oc, &app.openshift, q.context()?).await?;
-    Ok(Json(json!({"namespaces": namespaces, "openshift": openshift})))
+    Ok(Json(json!({"namespaces": cluster::namespaces(&app.oc, &app.openshift, q.context()?).await?})))
 }
 
 pub(super) async fn pods(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
@@ -45,19 +44,12 @@ pub(super) async fn delete_pod(State(app): State<AppState>, Json(q): Json<Scope>
     ok()
 }
 
-pub(super) async fn services(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let (context, namespace) = (q.context()?, q.namespace()?);
-    let services = cluster::services(&app.oc, context, namespace).await?;
-    // Routes gibt es nur auf OpenShift. Lassen sie sich nicht lesen (etwa ohne Recht dazu), bleibt die
-    // Liste leer: Die Services sollen trotzdem kommen.
-    let routes = if app.openshift.is(context) { cluster::routes(&app.oc, context, namespace).await.unwrap_or_default() } else { Vec::new() };
-    Ok(Json(json!({"services": services, "routes": routes})))
+pub(super) async fn services(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult<Network> {
+    Ok(Json(cluster::network(&app.oc, &app.openshift, q.context()?, q.namespace()?).await?))
 }
 
 pub(super) async fn workloads(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let (context, namespace) = (q.context()?, q.namespace()?);
-    let list = cluster::workloads(&app.oc, context, namespace, app.openshift.is(context)).await?;
-    Ok(Json(json!({"workloads": list})))
+    Ok(Json(json!({"workloads": cluster::workloads(&app.oc, &app.openshift, q.context()?, q.namespace()?).await?})))
 }
 
 pub(super) async fn restart_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {

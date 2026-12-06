@@ -1,5 +1,6 @@
-//! Was die Oberfläche aus dem Cluster zeigt, aufs Nötige reduziert: Kontexte, Namespaces und
-//! Workloads hier, Pods, Netz und Konfiguration in den Untermodulen. Gelesen wird über `kube`.
+//! Was die Oberfläche im Cluster liest, aufs Nötige reduziert, und was sie dort ändert: Anmeldung,
+//! Kontexte, Namespaces und Workloads (neu starten, skalieren) hier, Pods (auch löschen), Netz und
+//! Konfiguration in den Untermodulen. Gelesen wird über `kube`.
 
 mod config;
 mod diagnose;
@@ -19,7 +20,7 @@ use crate::{
 use diagnose::Diagnosis;
 
 pub use config::{configmaps, secret, secrets, SecretValue};
-pub use network::{routes, services};
+pub use network::{network, Network};
 pub use pods::{delete_pod, pod_report, pods, PodReport, Severity};
 
 /// So lange darf die Anmeldung im Browser dauern.
@@ -33,13 +34,6 @@ pub struct ContextInfo {
     pub user: String,
     pub namespace: Option<String>,
     pub current: bool,
-}
-
-#[derive(Debug, PartialEq, Serialize)]
-pub struct NamespaceInfo {
-    pub name: String,
-    pub display_name: Option<String>,
-    pub phase: String,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -82,18 +76,10 @@ fn parse_contexts(v: &Value) -> Vec<ContextInfo> {
     out
 }
 
-/// Funktioniert für Projekte (OpenShift) und für Namespaces, beide haben dieselbe Form.
-fn parse_namespaces(v: &Value) -> Vec<NamespaceInfo> {
-    let mut out: Vec<NamespaceInfo> = items(v)
-        .filter_map(|i| {
-            Some(NamespaceInfo {
-                name: text(i, "/metadata/name")?,
-                display_name: kube::annotation(i, "openshift.io/display-name").filter(|s| !s.is_empty()).map(str::to_string),
-                phase: text(i, "/status/phase").unwrap_or_else(|| "Active".into()),
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+/// Die Namen, sortiert. Funktioniert für Projekte (OpenShift) und für Namespaces, beide haben dieselbe Form.
+fn parse_namespaces(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = items(v).filter_map(|i| text(i, "/metadata/name")).collect();
+    out.sort();
     out
 }
 
@@ -145,7 +131,7 @@ pub async fn whoami(oc: &Oc, context: &str) -> Result<String, Error> {
 pub struct OpenShift(Mutex<HashMap<String, bool>>);
 
 impl OpenShift {
-    pub fn is(&self, context: &str) -> bool {
+    fn is(&self, context: &str) -> bool {
         self.known(context) == Some(true)
     }
 
@@ -158,9 +144,9 @@ impl OpenShift {
     }
 }
 
-/// Liefert die Projekte (OpenShift) oder ersatzweise die Namespaces, dazu ob der Cluster OpenShift
-/// ist. Das merkt sich `openshift`; ohne OpenShift fragt ocdeck danach nicht mehr nach Projekten.
-pub async fn namespaces(oc: &Oc, openshift: &OpenShift, context: &str) -> Result<(Vec<NamespaceInfo>, bool), Error> {
+/// Die Namen der Projekte (OpenShift) oder ersatzweise der Namespaces. Ob der Cluster OpenShift ist,
+/// merkt sich `openshift`; ohne OpenShift fragt ocdeck danach nicht mehr nach Projekten.
+pub async fn namespaces(oc: &Oc, openshift: &OpenShift, context: &str) -> Result<Vec<String>, Error> {
     let list = |kind: &'static str| async move {
         let json = oc.run(&Oc::args(Some(context), &["get", kind, "-o", "json"])).await?;
         Ok::<_, Error>(parse_namespaces(&kube::parse(&json)?))
@@ -169,7 +155,7 @@ pub async fn namespaces(oc: &Oc, openshift: &OpenShift, context: &str) -> Result
         match list("projects.project.openshift.io").await {
             Ok(projects) => {
                 openshift.remember(context, true);
-                return Ok((projects, true));
+                return Ok(projects);
             }
             Err(e) if e.kind == ErrorKind::UnknownResource => {}
             Err(e) => return Err(e),
@@ -177,18 +163,19 @@ pub async fn namespaces(oc: &Oc, openshift: &OpenShift, context: &str) -> Result
     }
     let namespaces = list("namespaces").await?;
     openshift.remember(context, false);
-    Ok((namespaces, false))
+    Ok(namespaces)
 }
 
-/// Deployments und StatefulSets, auf OpenShift zusätzlich DeploymentConfigs.
-/// Fehlt für StatefulSets oder DeploymentConfigs das Recht, bleiben sie einfach weg.
-pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool) -> Result<Vec<WorkloadInfo>, Error> {
+/// Deployments und StatefulSets, auf OpenShift zusätzlich DeploymentConfigs; alle Arten werden zugleich
+/// gelesen. Lassen sich StatefulSets oder DeploymentConfigs nicht lesen (etwa ohne Recht dazu), bleiben
+/// sie weg: Die Deployments sollen trotzdem kommen.
+pub async fn workloads(oc: &Oc, openshift: &OpenShift, context: &str, namespace: &str) -> Result<Vec<WorkloadInfo>, Error> {
     let get = |kind: WorkloadKind| async move { kube::get_json(oc, context, namespace, &[kind.plural()]).await.map(|v| parse_workloads(&v, kind)) };
-    let mut out = get(WorkloadKind::Deployment).await?;
-    out.extend(get(WorkloadKind::StatefulSet).await.unwrap_or_default());
-    if openshift {
-        out.extend(get(WorkloadKind::DeploymentConfig).await.unwrap_or_default());
-    }
+    let configs = async { if openshift.is(context) { get(WorkloadKind::DeploymentConfig).await.unwrap_or_default() } else { Vec::new() } };
+    let (deployments, sets, configs) = tokio::join!(get(WorkloadKind::Deployment), get(WorkloadKind::StatefulSet), configs);
+    let mut out = deployments?;
+    out.extend(sets.unwrap_or_default());
+    out.extend(configs);
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
 }
@@ -235,18 +222,9 @@ mod tests {
     }
 
     #[test]
-    fn projects_and_namespaces_share_one_parser() {
-        let projects = json!({"items": [
-            {"kind": "Project", "metadata": {"name": "payments-test",
-                "annotations": {"openshift.io/display-name": "Payments Test"}}, "status": {"phase": "Active"}},
-            {"kind": "Project", "metadata": {"name": "orders-dev", "annotations": {"openshift.io/display-name": ""}},
-                "status": {"phase": "Terminating"}}
-        ]});
-        let ns = parse_namespaces(&projects);
-        assert_eq!(ns[0].name, "orders-dev");
-        assert_eq!(ns[0].display_name, None);
-        assert_eq!(ns[0].phase, "Terminating");
-        assert_eq!(ns[1].display_name.as_deref(), Some("Payments Test"));
+    fn namespaces_come_as_sorted_names() {
+        let projects = json!({"items": [{"kind": "Project", "metadata": {"name": "payments-test"}}, {"kind": "Project", "metadata": {"name": "orders-dev"}}]});
+        assert_eq!(parse_namespaces(&projects), ["orders-dev", "payments-test"]);
     }
 
     #[test]

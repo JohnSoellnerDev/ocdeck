@@ -26,8 +26,6 @@ export type ContextInfo = {
   current: boolean;
 };
 
-export type NamespaceInfo = { name: string; display_name: string | null; phase: string };
-
 export type Severity = 'ok' | 'warn' | 'error';
 
 export type PodInfo = {
@@ -211,7 +209,7 @@ export type LoggersReply =
   | { state: 'error'; exposed: true; message: string };
 
 export type ConfigMapInfo = { name: string; data: Record<string, string> };
-export type SecretInfo = { name: string; kind: string; keys: string[] };
+export type SecretInfo = { name: string; keys: string[] };
 export type SecretValue = { text: string | null; bytes: number };
 
 export type LogLine = { pod: string; container: string; time: string | null; text: string };
@@ -220,8 +218,8 @@ export type LogMessage = ({ type: 'line' } & LogLine) | { type: 'end'; pod: stri
 export type Favorite = { context: string; namespace: string };
 export type Settings = { protected_contexts: string[]; favorites: Favorite[]; notifications: boolean; restore: boolean };
 
-export type ServicePort = { name: string | null; port: number; target_port: string; protocol: string };
-export type ServiceInfo = { name: string; kind: string; ports: ServicePort[] };
+export type ServicePort = { name: string | null; port: number };
+export type ServiceInfo = { name: string; ports: ServicePort[] };
 export type RouteInfo = { name: string; url: string; service: string | null };
 
 export type Forward = {
