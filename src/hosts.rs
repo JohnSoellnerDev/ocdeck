@@ -334,7 +334,7 @@ async fn serve(listener: TcpListener, targets: Arc<RwLock<Vec<Target>>>) {
                 };
                 let targets = targets.clone();
                 connections.spawn(async move {
-                    let _ = relay(socket, &targets).await;
+                    let _ = pass_on(socket, &targets).await;
                 });
             }
             // Fertige Verbindungen abräumen, damit die Liste nicht wächst.
@@ -344,7 +344,7 @@ async fn serve(listener: TcpListener, targets: Arc<RwLock<Vec<Target>>>) {
 }
 
 /// Eine Verbindung: den Anfang lesen (bei TLS bis zum Namen), dann zum passenden Forward durchreichen.
-async fn relay(mut socket: TcpStream, targets: &RwLock<Vec<Target>>) -> std::io::Result<()> {
+async fn pass_on(mut socket: TcpStream, targets: &RwLock<Vec<Target>>) -> std::io::Result<()> {
     let _ = socket.set_nodelay(true);
     let mut buf = Vec::with_capacity(2048);
     let mut host = None;

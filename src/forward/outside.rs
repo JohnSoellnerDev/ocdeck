@@ -11,20 +11,199 @@
 use std::{sync::Arc, time::Duration};
 
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     net::{TcpListener, TcpStream},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout},
     sync::mpsc,
     task::JoinSet,
 };
 
+use super::{is_hopeless, Ended, Supervisor};
 use crate::{
-    oc::{classify, with_stdin, Oc},
-    Error,
+    kube::PodContainer,
+    oc::{classify, tidy_stderr, with_stdin, LogEntry, Oc},
+    profiles::valid_host,
+    Error, ErrorKind,
 };
+
+/// Werkzeug im Pod suchen und die Adresse einmal ansprechen; der Verbindungsversuch selbst ist kürzer begrenzt.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
+/// So lange darf der Verbindungsversuch im Pod dauern.
+const CONNECT_SECS: u32 = 5;
+/// So lange darf `socat` im Pod brauchen, bis es lauscht.
+const LISTENER_START: Duration = Duration::from_secs(8);
+/// Zeile, mit der der Lauscher im Pod meldet, dass er bereit ist.
+const READY: &str = "ocdeck-listening";
+/// Hat der Client geschlossen, bekommt die Gegenseite noch so lange Zeit für den Rest ihrer Antwort.
+const LINGER: Duration = Duration::from_secs(2);
+
+impl Supervisor {
+    /// Forward auf eine Adresse außerhalb: prüft, womit der Pod sie erreicht, und wählt danach den Weg.
+    pub(super) async fn via_pod(&mut self, host: &str) -> Ended {
+        // Die Adresse wird Teil eines Befehls im Pod. Geprüft ist sie beim Speichern; eine von Hand geänderte
+        // Profildatei kommt daran aber vorbei.
+        if !valid_host(host) {
+            return Ended::Hopeless(format!("„{host}“ ist keine gültige Adresse"));
+        }
+        let Some(pod) = self.pod.clone() else {
+            return Ended::Hopeless(format!("Für {} ließ sich kein Pod bestimmen, über den die Verbindung laufen kann", self.spec.target));
+        };
+        let in_pod = PodContainer { context: self.spec.context.clone(), namespace: self.spec.namespace.clone(), pod, container: None };
+        let tool = match self.probe(&in_pod, host).await {
+            Ok(tool) => tool,
+            Err(ended) => return ended,
+        };
+        match tool {
+            Tool::Socat => {
+                let started = self.halt.interruptible(start_listener(&self.shared.oc, &in_pod, host, self.spec.remote_port)).await;
+                let mut listener = match started {
+                    Ok(Ok(listener)) => listener,
+                    Ok(Err(e)) => return e.into(),
+                    Err(ended) => return ended,
+                };
+                let ended = self.port_forward(&format!("pod/{}", in_pod.pod), listener.port, Some(&mut listener)).await;
+                listener.stop().await;
+                ended
+            }
+            Tool::Pipe(pipe) => self.stream(&in_pod, pipe, host).await,
+        }
+    }
+
+    /// Fragt den Pod, womit er die Adresse erreicht, und ob sie von dort aus antwortet.
+    async fn probe(&mut self, pod: &PodContainer, host: &str) -> Result<Tool, Ended> {
+        let (name, address) = (&pod.pod, format!("{host}:{}", self.spec.remote_port));
+        let args = pod.exec(&[], &["sh", "-c", &probe_script(host, self.spec.remote_port)]);
+        let output = match self.halt.interruptible(self.shared.oc.run_within(PROBE_TIMEOUT, &args)).await? {
+            Ok(output) => output,
+            Err(e) if !is_hopeless(e.kind) && is_missing_shell(&e.message) => {
+                return Err(Ended::Hopeless(format!("In {name} gibt es keine Shell; über diesen Pod ist {address} nicht erreichbar")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let Some(probe) = parse_probe(&output) else {
+            return Err(Ended::Hopeless(format!("In {name} fehlen socat, bash und nc; über diesen Pod ist {address} nicht erreichbar")));
+        };
+        match probe.reachable {
+            Ok(()) => Ok(probe.tool),
+            Err(why) => Err(Ended::Broken(format!("{address} ist von {name} aus nicht erreichbar: {why}"))),
+        }
+    }
+
+    /// Ohne socat: ocdeck lauscht selbst und reicht jede Verbindung über ein eigenes `oc exec` in den Pod.
+    async fn stream(&mut self, pod: &PodContainer, pipe: Pipe, host: &str) -> Ended {
+        let (local, remote) = (self.spec.local_port, self.spec.remote_port);
+        let mut listeners = match TcpListener::bind(("127.0.0.1", local)).await {
+            Ok(l) => vec![l],
+            Err(e) => return Ended::Broken(format!("Port {local} lässt sich nicht öffnen: {e}")),
+        };
+        // Wie `oc port-forward` auch auf ::1 lauschen, wo es das gibt.
+        if let Ok(l) = TcpListener::bind(("::1", local)).await {
+            listeners.push(l);
+        }
+        let args = pod.exec(&["-i"], &stream_command(pipe, host, remote));
+        let (problems_tx, mut problems) = mpsc::unbounded_channel();
+        let serving = serve(listeners, self.shared.oc.clone(), args, problems_tx);
+        tokio::pin!(serving);
+        self.active(None);
+        loop {
+            tokio::select! {
+                ended = self.halt.interrupted() => return ended,
+                message = &mut serving => return Ended::Broken(message),
+                Some(problem) = problems.recv() => {
+                    // Ist der Pod weg, ohne dass der Beobachter es gemeldet hat, wird neu ausgesucht.
+                    if is_hopeless(problem.kind) || problem.kind == ErrorKind::NotFound {
+                        return problem.into();
+                    }
+                    self.active(Some(format!("{host}:{remote}: {}", problem.message)));
+                }
+            }
+        }
+    }
+}
+
+/// `socat` im Pod, gestartet über `oc exec`. Es lauscht nur auf dem 127.0.0.1 des Pods.
+pub(super) struct PodListener {
+    child: Child,
+    /// Solange die Eingabe offen ist, läuft der Lauscher im Pod.
+    stdin: Option<ChildStdin>,
+    /// Bleibt offen, damit `oc` nicht an einer geschlossenen Ausgabe scheitert.
+    _out: Lines<BufReader<ChildStdout>>,
+    err: Lines<BufReader<ChildStderr>>,
+    port: u16,
+    /// Der Eintrag im Befehlsprotokoll; er endet mit dem Lauscher.
+    _entry: LogEntry,
+}
+
+impl PodListener {
+    /// Schließt die Eingabe, worauf sich der Lauscher im Pod selbst beendet, und räumt `oc exec` ab.
+    async fn stop(mut self) {
+        drop(self.stdin.take());
+        if tokio::time::timeout(Duration::from_millis(1500), self.child.wait()).await.is_err() {
+            let _ = self.child.kill().await;
+        }
+    }
+}
+
+/// Nächste Meldung des Lauschers; `None`, sobald er beendet ist. Ohne Lauscher kommt nie etwas.
+pub(super) async fn listener_line(listener: &mut Option<&mut PodListener>) -> Option<String> {
+    match listener {
+        Some(l) => l.err.next_line().await.ok().flatten(),
+        None => std::future::pending().await,
+    }
+}
+
+fn is_missing_shell(message: &str) -> bool {
+    let m = message.to_lowercase();
+    m.contains("executable file not found") || (m.contains("exec") && m.contains("no such file or directory"))
+}
+
+/// Startet `socat` im Pod, das an `host:port` weiterreicht, und wartet, bis es lauscht. Ist der
+/// gewürfelte Port dort belegt, kommt der nächste dran.
+async fn start_listener(oc: &Oc, pod: &PodContainer, host: &str, port: u16) -> Result<PodListener, Error> {
+    for _ in 0..3 {
+        let listen = random_port();
+        let script = listener_script(listen, host, port);
+        let (mut child, mut entry) = oc.start(&pod.exec(&["-i"], &["sh", "-c", &script]), with_stdin)?;
+        let stdin = child.stdin.take();
+        let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
+        let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
+        let ready = tokio::time::timeout(LISTENER_START, async {
+            while let Ok(Some(line)) = out.next_line().await {
+                if line.trim() == READY {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        if ready {
+            return Ok(PodListener { child, stdin, _out: out, err, port: listen, _entry: entry });
+        }
+        // Nicht gestartet: Der Grund steht in der Fehlerausgabe.
+        drop(stdin);
+        let _ = child.kill().await;
+        let mut text = String::new();
+        while let Ok(Ok(Some(line))) = tokio::time::timeout(Duration::from_millis(300), err.next_line()).await {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        let cause = match tidy_stderr(&text) {
+            c if c.is_empty() => "keine Rückmeldung".to_string(),
+            c => c,
+        };
+        let message = format!("socat ließ sich im Pod nicht starten: {cause}");
+        entry.finish(None, Some(message.clone()));
+        if !text.contains("Address already in use") {
+            return Err(Error::other(message));
+        }
+    }
+    Err(Error::other("Im Pod war kein Port für socat frei"))
+}
 
 /// Womit der Pod die Verbindung nach außen aufbaut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tool {
+enum Tool {
     /// Ein Lauscher im Pod für alle Verbindungen (`listener_script`).
     Socat,
     /// Je Verbindung ein eigenes `oc exec` (`stream_command`).
@@ -33,29 +212,22 @@ pub enum Tool {
 
 /// Was im Pod eine einzelne Verbindung durchreicht.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pipe {
+enum Pipe {
     Bash,
     Nc,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Probe {
-    pub tool: Tool,
+struct Probe {
+    tool: Tool,
     /// `Err` nennt den Grund, warum die Adresse vom Pod aus nicht erreichbar ist.
-    pub reachable: Result<(), String>,
+    reachable: Result<(), String>,
 }
-
-/// So lange darf der Verbindungsversuch im Pod dauern.
-const CONNECT_SECS: u32 = 5;
-/// Zeile, mit der der Lauscher im Pod meldet, dass er bereit ist.
-pub const READY: &str = "ocdeck-relay-ready";
-/// Hat der Client geschlossen, bekommt die Gegenseite noch so lange Zeit für den Rest ihrer Antwort.
-const LINGER: Duration = Duration::from_secs(2);
 
 /// Findet heraus, welches Werkzeug der Pod hat, und versucht damit gleich eine Verbindung.
 /// Die Ausgabe wertet `parse_probe` aus. `nc` wird nicht probiert: Seine Varianten verstehen
 /// keine gemeinsame Option dafür.
-pub fn probe_script(host: &str, port: u16) -> String {
+fn probe_script(host: &str, port: u16) -> String {
     format!(
         "if command -v socat >/dev/null 2>&1; then echo tool=socat; \
          socat /dev/null TCP:{host}:{port},connect-timeout={t} 2>&1 && echo reach=ok; \
@@ -69,7 +241,7 @@ pub fn probe_script(host: &str, port: u16) -> String {
 }
 
 /// `None`: Im Pod gibt es keines der Werkzeuge.
-pub fn parse_probe(output: &str) -> Option<Probe> {
+fn parse_probe(output: &str) -> Option<Probe> {
     let mut tool = None;
     let mut ok = false;
     let mut noise = Vec::new();
@@ -89,7 +261,7 @@ pub fn parse_probe(output: &str) -> Option<Probe> {
 }
 
 /// Macht aus der Fehlerausgabe von socat, bash oder nc einen kurzen Grund.
-pub fn reason(text: &str) -> String {
+pub(super) fn reason(text: &str) -> String {
     let t = text.to_lowercase();
     let known = if t.contains("refused") {
         "Verbindung abgelehnt"
@@ -114,14 +286,14 @@ pub fn reason(text: &str) -> String {
 }
 
 /// Port für den Lauscher im Pod. Zufällig, damit ein liegengebliebener Lauscher den nächsten Start nicht blockiert.
-pub fn random_port() -> u16 {
+fn random_port() -> u16 {
     20000 + (uuid::Uuid::new_v4().as_u128() % 40000) as u16
 }
 
 /// Lauscher im Pod, nur auf dessen 127.0.0.1. Er endet, sobald die Eingabe von `oc exec` schließt,
 /// also auch dann, wenn ocdeck oder `oc` hart beendet werden. Die Eingabe liegt dafür auf einem
 /// eigenen Deskriptor: Hintergrundprozesse einer Shell lesen sonst aus /dev/null.
-pub fn listener_script(listen: u16, host: &str, port: u16) -> String {
+fn listener_script(listen: u16, host: &str, port: u16) -> String {
     format!(
         "socat TCP-LISTEN:{listen},bind=127.0.0.1,reuseaddr,fork TCP:{host}:{port} & p=$!; \
          exec 4<&0; (cat <&4 >/dev/null; kill $p 2>/dev/null) & \
@@ -130,7 +302,7 @@ pub fn listener_script(listen: u16, host: &str, port: u16) -> String {
 }
 
 /// Befehl im Pod, der Ein- und Ausgabe von `oc exec` mit der Adresse verbindet.
-pub fn stream_command(pipe: Pipe, host: &str, port: u16) -> Vec<String> {
+fn stream_command(pipe: Pipe, host: &str, port: u16) -> Vec<String> {
     match pipe {
         Pipe::Nc => vec!["nc".into(), host.into(), port.to_string()],
         // `dd` statt `cat`: Das `cat` von busybox hält das Ende der Daten zurück, solange die Verbindung offen ist.
@@ -148,7 +320,7 @@ pub fn stream_command(pipe: Pipe, host: &str, port: u16) -> Vec<String> {
 /// Nimmt Verbindungen auf den lokalen Ports an und reicht jede über ein eigenes `oc exec` in den Pod.
 /// Was beim Weiterreichen einer Verbindung schiefgeht, kommt über `problems`. Läuft, bis das
 /// Annehmen scheitert; wer die Aufgabe fallen lässt, beendet auch alle Verbindungen.
-pub async fn serve(listeners: Vec<TcpListener>, oc: Arc<Oc>, args: Vec<String>, problems: mpsc::UnboundedSender<Error>) -> String {
+async fn serve(listeners: Vec<TcpListener>, oc: Arc<Oc>, args: Vec<String>, problems: mpsc::UnboundedSender<Error>) -> String {
     let (accepted_tx, mut accepted) = mpsc::unbounded_channel::<std::io::Result<TcpStream>>();
     let mut tasks = JoinSet::new();
     for listener in listeners {

@@ -26,12 +26,12 @@ use crate::{
     app::{duration_from_env, App},
     cluster, disk,
     events::Event,
-    forward::{free_port, Key, Owner, Spec},
+    forward::{Key, Owner, Spec},
     hosts::{self, Target},
     kube::{self, WorkloadRef},
     local::{HostRoute, Link},
     oc::now_ms,
-    rework,
+    ports, rework,
     takeover::{self, Pool},
     Error, ErrorKind,
 };
@@ -306,7 +306,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
     let (patch, old) = takeover::start_patch(&computed.workload, &user, now_ms())?;
     let stopped_only = old.ports.is_empty();
     // Vor dem Patch: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
-    let tunnel = free_port()?;
+    let tunnel = ports::free()?;
     if let Some(patch) = patch {
         if !stopped_only {
             takeover::put_configmap(&app.oc, w, &computed.workload, &computed.paths.dir).await?;

@@ -6,12 +6,13 @@
 //! statt erst beim nächsten fehlgeschlagenen Zugriff. Ist der lokale Port belegt, wartet er,
 //! bis er frei wird.
 //!
-//! Zeigt ein Forward auf eine Adresse außerhalb, läuft er über den ausgesuchten Pod; wie, steht in `relay`.
+//! Zeigt ein Forward auf eine Adresse außerhalb, läuft er über den ausgesuchten Pod; wie, steht in `outside`.
+
+mod outside;
 
 use std::{
     collections::HashMap,
     future::Future,
-    net::TcpListener,
     process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
@@ -20,29 +21,26 @@ use std::{
 use serde::Serialize;
 use serde_json::Value;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader, Lines},
-    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
-    sync::{broadcast, mpsc, watch, Notify},
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    sync::{broadcast, watch, Notify},
     task::JoinHandle,
 };
 
 use crate::{
     events::Event,
-    kube::{self, PodContainer},
-    oc::{classify, now_ms, tidy_line, tidy_stderr, with_stdin, LogEntry, Oc},
-    profiles::{valid_host, Forward, Profile},
-    relay::{self, Pipe, Tool},
+    kube,
+    oc::{classify, now_ms, tidy_line, Oc},
+    ports,
+    profiles::{Forward, Profile},
     Error, ErrorKind,
 };
+use outside::PodListener;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
 const PORT_BUSY_RETRY: Duration = Duration::from_secs(3);
 /// Wartet ein Forward nur darauf, dass ein Pod bereit wird, lohnt häufiges Nachsehen.
 const NO_POD_RETRY: Duration = Duration::from_secs(1);
-/// Werkzeug im Pod suchen und die Adresse einmal ansprechen; der Verbindungsversuch selbst ist kürzer begrenzt.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
-/// So lange darf `socat` im Pod brauchen, bis es lauscht.
-const LISTENER_START: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -501,7 +499,7 @@ impl Supervisor {
             if *self.halt.stop.borrow() {
                 return;
             }
-            if let Some(detail) = port_in_use(self.spec.local_port).await {
+            if let Some(detail) = ports::in_use(self.spec.local_port).await {
                 self.report(FwState::PortBusy, Some(detail));
                 if self.halt.stopped_during(PORT_BUSY_RETRY).await {
                     return;
@@ -633,12 +631,12 @@ impl Supervisor {
                     Ok(Some(_)) => {}
                     _ => err_open = false,
                 },
-                line = listener_line(&mut listener) => match line {
+                line = outside::listener_line(&mut listener) => match line {
                     // socat meldet, dass eine Verbindung zur Adresse nicht zustande kam.
                     Some(l) => {
                         if self.stood && !l.trim().is_empty() {
                             let host = self.spec.host.as_deref().unwrap_or_default();
-                            self.active(Some(format!("{host}:{}: {}", self.spec.remote_port, relay::reason(&l))));
+                            self.active(Some(format!("{host}:{}: {}", self.spec.remote_port, outside::reason(&l))));
                         }
                     }
                     None => break Err(Ended::Broken("socat im Pod wurde beendet".to_string())),
@@ -663,243 +661,6 @@ impl Supervisor {
         entry.finish(code, Some(message.clone()));
         Error::new(classify(&message), message).into()
     }
-
-    /// Forward auf eine Adresse außerhalb: prüft, womit der Pod sie erreicht, und wählt danach den Weg.
-    async fn via_pod(&mut self, host: &str) -> Ended {
-        // Die Adresse wird Teil eines Befehls im Pod. Geprüft ist sie beim Speichern; eine von Hand geänderte
-        // Profildatei kommt daran aber vorbei.
-        if !valid_host(host) {
-            return Ended::Hopeless(format!("„{host}“ ist keine gültige Adresse"));
-        }
-        let Some(pod) = self.pod.clone() else {
-            return Ended::Hopeless(format!("Für {} ließ sich kein Pod bestimmen, über den die Verbindung laufen kann", self.spec.target));
-        };
-        let in_pod = PodContainer { context: self.spec.context.clone(), namespace: self.spec.namespace.clone(), pod, container: None };
-        let tool = match self.probe(&in_pod, host).await {
-            Ok(tool) => tool,
-            Err(ended) => return ended,
-        };
-        match tool {
-            Tool::Socat => {
-                let started = self.halt.interruptible(start_listener(&self.shared.oc, &in_pod, host, self.spec.remote_port)).await;
-                let mut listener = match started {
-                    Ok(Ok(listener)) => listener,
-                    Ok(Err(e)) => return e.into(),
-                    Err(ended) => return ended,
-                };
-                let ended = self.port_forward(&format!("pod/{}", in_pod.pod), listener.port, Some(&mut listener)).await;
-                listener.stop().await;
-                ended
-            }
-            Tool::Pipe(pipe) => self.stream(&in_pod, pipe, host).await,
-        }
-    }
-
-    /// Fragt den Pod, womit er die Adresse erreicht, und ob sie von dort aus antwortet.
-    async fn probe(&mut self, pod: &PodContainer, host: &str) -> Result<Tool, Ended> {
-        let (name, address) = (&pod.pod, format!("{host}:{}", self.spec.remote_port));
-        let args = pod.exec(&[], &["sh", "-c", &relay::probe_script(host, self.spec.remote_port)]);
-        let output = match self.halt.interruptible(self.shared.oc.run_within(PROBE_TIMEOUT, &args)).await? {
-            Ok(output) => output,
-            Err(e) if !is_hopeless(e.kind) && is_missing_shell(&e.message) => {
-                return Err(Ended::Hopeless(format!("In {name} gibt es keine Shell; über diesen Pod ist {address} nicht erreichbar")));
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let Some(probe) = relay::parse_probe(&output) else {
-            return Err(Ended::Hopeless(format!("In {name} fehlen socat, bash und nc; über diesen Pod ist {address} nicht erreichbar")));
-        };
-        match probe.reachable {
-            Ok(()) => Ok(probe.tool),
-            Err(why) => Err(Ended::Broken(format!("{address} ist von {name} aus nicht erreichbar: {why}"))),
-        }
-    }
-
-    /// Ohne socat: ocdeck lauscht selbst und reicht jede Verbindung über ein eigenes `oc exec` in den Pod.
-    async fn stream(&mut self, pod: &PodContainer, pipe: Pipe, host: &str) -> Ended {
-        let (local, remote) = (self.spec.local_port, self.spec.remote_port);
-        let mut listeners = match tokio::net::TcpListener::bind(("127.0.0.1", local)).await {
-            Ok(l) => vec![l],
-            Err(e) => return Ended::Broken(format!("Port {local} lässt sich nicht öffnen: {e}")),
-        };
-        // Wie `oc port-forward` auch auf ::1 lauschen, wo es das gibt.
-        if let Ok(l) = tokio::net::TcpListener::bind(("::1", local)).await {
-            listeners.push(l);
-        }
-        let args = pod.exec(&["-i"], &relay::stream_command(pipe, host, remote));
-        let (problems_tx, mut problems) = mpsc::unbounded_channel();
-        let serving = relay::serve(listeners, self.shared.oc.clone(), args, problems_tx);
-        tokio::pin!(serving);
-        self.active(None);
-        loop {
-            tokio::select! {
-                ended = self.halt.interrupted() => return ended,
-                message = &mut serving => return Ended::Broken(message),
-                Some(problem) = problems.recv() => {
-                    // Ist der Pod weg, ohne dass der Beobachter es gemeldet hat, wird neu ausgesucht.
-                    if is_hopeless(problem.kind) || problem.kind == ErrorKind::NotFound {
-                        return problem.into();
-                    }
-                    self.active(Some(format!("{host}:{remote}: {}", problem.message)));
-                }
-            }
-        }
-    }
-}
-
-/// `socat` im Pod, gestartet über `oc exec`. Es lauscht nur auf dem 127.0.0.1 des Pods.
-struct PodListener {
-    child: Child,
-    /// Solange die Eingabe offen ist, läuft der Lauscher im Pod.
-    stdin: Option<ChildStdin>,
-    /// Bleibt offen, damit `oc` nicht an einer geschlossenen Ausgabe scheitert.
-    _out: Lines<BufReader<ChildStdout>>,
-    err: Lines<BufReader<ChildStderr>>,
-    port: u16,
-    /// Der Eintrag im Befehlsprotokoll; er endet mit dem Lauscher.
-    _entry: LogEntry,
-}
-
-impl PodListener {
-    /// Schließt die Eingabe, worauf sich der Lauscher im Pod selbst beendet, und räumt `oc exec` ab.
-    async fn stop(mut self) {
-        drop(self.stdin.take());
-        if tokio::time::timeout(Duration::from_millis(1500), self.child.wait()).await.is_err() {
-            let _ = self.child.kill().await;
-        }
-    }
-}
-
-/// Nächste Meldung des Lauschers; `None`, sobald er beendet ist. Ohne Lauscher kommt nie etwas.
-async fn listener_line(listener: &mut Option<&mut PodListener>) -> Option<String> {
-    match listener {
-        Some(l) => l.err.next_line().await.ok().flatten(),
-        None => std::future::pending().await,
-    }
-}
-
-fn is_missing_shell(message: &str) -> bool {
-    let m = message.to_lowercase();
-    m.contains("executable file not found") || (m.contains("exec") && m.contains("no such file or directory"))
-}
-
-/// Startet `socat` im Pod, das an `host:port` weiterreicht, und wartet, bis es lauscht. Ist der
-/// gewürfelte Port dort belegt, kommt der nächste dran.
-async fn start_listener(oc: &Oc, pod: &PodContainer, host: &str, port: u16) -> Result<PodListener, Error> {
-    for _ in 0..3 {
-        let listen = relay::random_port();
-        let script = relay::listener_script(listen, host, port);
-        let (mut child, mut entry) = oc.start(&pod.exec(&["-i"], &["sh", "-c", &script]), with_stdin)?;
-        let stdin = child.stdin.take();
-        let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
-        let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
-        let ready = tokio::time::timeout(LISTENER_START, async {
-            while let Ok(Some(line)) = out.next_line().await {
-                if line.trim() == relay::READY {
-                    return true;
-                }
-            }
-            false
-        })
-        .await
-        .unwrap_or(false);
-        if ready {
-            return Ok(PodListener { child, stdin, _out: out, err, port: listen, _entry: entry });
-        }
-        // Nicht gestartet: Der Grund steht in der Fehlerausgabe.
-        drop(stdin);
-        let _ = child.kill().await;
-        let mut text = String::new();
-        while let Ok(Ok(Some(line))) = tokio::time::timeout(Duration::from_millis(300), err.next_line()).await {
-            text.push_str(&line);
-            text.push('\n');
-        }
-        let cause = match tidy_stderr(&text) {
-            c if c.is_empty() => "keine Rückmeldung".to_string(),
-            c => c,
-        };
-        let message = format!("socat ließ sich im Pod nicht starten: {cause}");
-        entry.finish(None, Some(message.clone()));
-        if !text.contains("Address already in use") {
-            return Err(Error::other(message));
-        }
-    }
-    Err(Error::other("Im Pod war kein Port für socat frei"))
-}
-
-/// Ein lokaler Port, den gerade niemand hält, für einen Forward, den nur ocdeck selbst anspricht
-/// (zum Debug-Agenten, zum Weiterleiter beim Umleiten).
-pub fn free_port() -> Result<u16, Error> {
-    TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::io(format!("Kein freier lokaler Port: {e}")))
-}
-
-/// Prüft, ob der lokale Port frei ist. Liefert sonst eine Beschreibung, wer ihn hält.
-async fn port_in_use(port: u16) -> Option<String> {
-    match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(_) => None,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Some(match port_owner(port).await {
-            Some(owner) => format!("Port {port} ist belegt von {owner}"),
-            None => format!("Port {port} ist belegt"),
-        }),
-        Err(e) => Some(format!("Port {port} lässt sich nicht öffnen: {e}")),
-    }
-}
-
-/// Fragt `lsof`, welcher Prozess auf dem Port lauscht. Geht auf macOS und Linux.
-#[cfg(not(windows))]
-async fn port_owner(port: u16) -> Option<String> {
-    let output = quick_output(Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"])).await?;
-    parse_lsof(&output)
-}
-
-/// Windows: `netstat` nennt die Prozessnummer, `tasklist` den Namen dazu.
-#[cfg(windows)]
-async fn port_owner(port: u16) -> Option<String> {
-    let pid = parse_netstat(&quick_output(Command::new("netstat").args(["-a", "-n", "-o"])).await?, port)?;
-    let names = quick_output(Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])).await;
-    Some(match names.as_deref().and_then(parse_tasklist) {
-        Some(name) => format!("{name} (PID {pid})"),
-        None => format!("PID {pid}"),
-    })
-}
-
-/// Standardausgabe eines kurzen Hilfsprogramms; `None`, wenn es fehlt oder nicht binnen 2 Sekunden fertig ist.
-async fn quick_output(cmd: &mut Command) -> Option<String> {
-    cmd.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    #[cfg(windows)]
-    crate::oc::hide_window(cmd);
-    let output = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await.ok()?.ok()?;
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// Sucht in der Ausgabe von `netstat -ano` den Prozess, der auf dem Port lauscht.
-/// Der Zustand („LISTENING“, auf Deutsch „ABHÖREN“) hängt von der Sprache ab; ein lauschender
-/// Socket hat aber immer die Gegenstelle 0.0.0.0:0 bzw. [::]:0.
-#[cfg(any(windows, test))]
-fn parse_netstat(text: &str, port: u16) -> Option<u32> {
-    let suffix = format!(":{port}");
-    text.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let [proto, local, remote, .., pid] = fields.as_slice() else { return None };
-        let listening = proto.eq_ignore_ascii_case("TCP") && local.ends_with(&suffix) && matches!(*remote, "0.0.0.0:0" | "[::]:0");
-        listening.then(|| pid.parse().ok()).flatten()
-    })
-}
-
-/// Der Programmname aus `tasklist /FO CSV /NH`: das erste Feld der ersten Zeile.
-#[cfg(any(windows, test))]
-fn parse_tasklist(text: &str) -> Option<String> {
-    let name = text.lines().next()?.strip_prefix('"')?.split('"').next()?;
-    (!name.is_empty()).then(|| name.to_string())
-}
-
-#[cfg(not(windows))]
-fn parse_lsof(text: &str) -> Option<String> {
-    let pid = text.lines().find_map(|l| l.strip_prefix('p'))?;
-    match text.lines().find_map(|l| l.strip_prefix('c')) {
-        Some(name) => Some(format!("{name} (PID {pid})")),
-        None => Some(format!("PID {pid}")),
-    }
 }
 
 #[cfg(test)]
@@ -912,50 +673,6 @@ mod tests {
     fn backoff_grows_and_is_capped() {
         let secs: Vec<u64> = (1..=7).map(|a| backoff(a).as_secs()).collect();
         assert_eq!(secs, vec![1, 2, 4, 8, 15, 15, 15]);
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn lsof_output_names_the_process() {
-        assert_eq!(parse_lsof("p4312\ncpostgres\nf7\n").as_deref(), Some("postgres (PID 4312)"));
-        assert_eq!(parse_lsof("p99\n").as_deref(), Some("PID 99"));
-        assert_eq!(parse_lsof(""), None);
-    }
-
-    #[test]
-    fn netstat_and_tasklist_output_names_the_process() {
-        let netstat = "\r\nAktive Verbindungen\r\n\r\n  Proto  Lokale Adresse         Remoteadresse          Status           PID\r\n\
-                       \x20 TCP    0.0.0.0:135            0.0.0.0:0              ABHÖREN         1104\r\n\
-                       \x20 TCP    127.0.0.1:54321        127.0.0.1:5432         HERGESTELLT     9001\r\n\
-                       \x20 TCP    127.0.0.1:5432         0.0.0.0:0              ABHÖREN         4312\r\n\
-                       \x20 TCP    [::1]:8080             [::]:0                 LISTENING       77\r\n";
-        assert_eq!(parse_netstat(netstat, 5432), Some(4312));
-        assert_eq!(parse_netstat(netstat, 8080), Some(77));
-        // Nur eine ausgehende Verbindung von diesem Port aus, kein Lauscher.
-        assert_eq!(parse_netstat(netstat, 54321), None);
-        assert_eq!(parse_netstat(netstat, 35), None);
-        assert_eq!(parse_tasklist("\"postgres.exe\",\"4312\",\"Console\",\"1\",\"12.345 K\"\r\n").as_deref(), Some("postgres.exe"));
-        assert_eq!(parse_tasklist("INFORMATION: Es werden keine Aufgaben mit den angegebenen Kriterien ausgeführt.\r\n"), None);
-    }
-
-    #[tokio::test]
-    async fn a_port_held_by_someone_else_is_reported() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let detail = port_in_use(port).await.expect("Port ist belegt");
-        assert!(detail.contains(&port.to_string()), "{detail}");
-        drop(listener);
-        // Ein freier Port gilt als frei. Andere Tests öffnen nebenher Ports und können den eben
-        // freigegebenen erwischen; deshalb ein paar Versuche mit neuen Ports.
-        let mut free = port_in_use(port).await.is_none();
-        for _ in 0..5 {
-            if free {
-                break;
-            }
-            let other = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-            free = port_in_use(other).await.is_none();
-        }
-        assert!(free);
     }
 
     #[test]

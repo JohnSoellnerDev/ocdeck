@@ -621,14 +621,15 @@ Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
 - `src/cluster/` baut daraus, was die Oberfläche zeigt: Kontexte, Namespaces, Workloads, Pods,
   Services und Routes, Konfiguration. `src/cluster/diagnose.rs` sagt, warum ein Pod nicht läuft.
 - `src/profiles.rs` speichert und prüft die Profile, `src/settings.rs` die Einstellungen.
-- `src/forward.rs` überwacht die `oc port-forward`-Prozesse und ihre Pods.
-- `src/relay.rs` ist der Weg über einen Pod zu Adressen außerhalb.
+- `src/forward/` überwacht die `oc port-forward`-Prozesse und ihre Pods; `outside.rs` ist der Weg
+  über einen Pod zu Adressen außerhalb. `src/ports.rs` findet freie lokale Ports und sagt, wer
+  einen belegten hält.
 - `src/props.rs` füllt die Platzhalter und schreibt die Properties-Datei.
 - `src/logs.rs` und `src/shell.rs` sind Logs und Terminal.
 - `src/files.rs` sind die Dateien in einem Container.
 - `src/debug.rs` schaltet den Debug-Agenten ein und verbindet die wartende IDE mit ihm.
 - `src/actuator.rs` liest und setzt Log-Level über Spring Boot Actuator und gibt `/loggers` frei.
-- `src/local.rs` rechnet die Konfiguration eines Deployments für den Rechner um,
+- `src/local/` rechnet die Konfiguration eines Deployments für den Rechner um,
   `src/intellij.rs` schreibt die Run-Konfigurationen, `src/localrun/` richtet die lokalen Starts
   ein (`setup.rs`) und hält sie.
 - `src/takeover.rs` leitet die Anfragen aus dem Cluster um; `relay/OcdeckRelay.java` ist der
