@@ -11,6 +11,7 @@ use super::{ApiResult, AppState};
 use crate::{
     app::App,
     events::Event,
+    forward::{Key, Owner},
     profiles::{valid_context, valid_namespace, Profile, ProfileInput},
     props,
     settings::Favorite,
@@ -159,7 +160,7 @@ pub(super) async fn start_forward(State(app): State<AppState>, Path((id, forward
 }
 
 pub(super) async fn stop_forward(State(app): State<AppState>, Path((id, forward)): Path<(String, String)>) -> ApiResult {
-    app.forwards.stop_forward(&id, &forward).await;
+    app.forwards.stop(&Key::new(Owner::Profile(id), forward)).await;
     app.remember_running();
     Ok(Json(json!({"forwards": app.forwards.statuses()})))
 }

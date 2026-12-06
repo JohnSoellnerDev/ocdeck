@@ -38,7 +38,7 @@ use tokio::{
 
 use crate::{
     events::Event,
-    forward::{self, Extra, ForwardManager, Key, States},
+    forward::{self, ForwardManager, Key, Owner, Spec, States},
     kube::{self, list, text, PodContainer, WorkloadRef},
     oc::Oc,
     profiles::valid_resource_name,
@@ -69,9 +69,6 @@ const FOREIGN_RETRY: Duration = Duration::from_secs(15);
 /// Antwortet der Agent nicht (die JVM startet gerade neu), wartet ocdeck etwas länger, bevor es
 /// die IDE wieder anruft; jeder Versuch erscheint dort als abgebrochene Verbindung.
 const AGENT_RETRY: Duration = Duration::from_secs(5);
-/// Profilname der Debug-Forwards beim `ForwardManager`. Kein echtes Profil hat ihn: Deren Kennungen
-/// bestehen aus 12 Hex-Zeichen.
-pub const FORWARD_PROFILE: &str = "debug";
 
 /// Wie `JAVA_TOOL_OPTIONS` in einem Container gesetzt ist.
 #[derive(Debug, PartialEq)]
@@ -299,7 +296,7 @@ pub struct Session {
     pub workload: WorkloadRef,
     /// Hier lauscht die IDE.
     pub port: u16,
-    /// Kennung des Forwards beim `ForwardManager` (Profil `debug`).
+    /// Kennung des Forwards beim `ForwardManager` (`Owner::Debug`).
     pub forward_id: String,
     pub ide: Ide,
     /// Lokaler Port des Forwards zum Agenten; die IDE braucht ihn nicht.
@@ -337,15 +334,25 @@ impl Sessions {
 
     /// Startet den Forward zum Agenten und die Brücke zur IDE, falls sie noch nicht laufen.
     pub fn connect(&self, forwards: &ForwardManager, settings: &SettingsStore, w: &WorkloadRef) -> Result<Session, Error> {
-        let (id, target) = (w.key(), w.target());
-        let key: Key = (FORWARD_PROFILE.into(), id.clone());
-        // Der Forward zeigt auf den jüngsten Pod, in dem der Agent läuft. Bereit muss er nicht sein:
-        // Mit `suspend=y` wird er das erst, wenn der Debugger verbunden ist.
-        let to_agent = |local_port: u16| Extra { context: &w.context, namespace: &w.namespace, target: &target, remote_port: REMOTE_PORT, local_port, choose: |pod| kube::runs_container(pod, has_agent), drain: false };
+        let id = w.key();
+        let key = Key::new(Owner::Debug, &id);
+        let to_agent = |local_port: u16| Spec {
+            key: key.clone(),
+            context: w.context.clone(),
+            namespace: w.namespace.clone(),
+            target: w.target(),
+            remote_port: REMOTE_PORT,
+            local_port,
+            host: None,
+            // Der Forward zeigt auf den jüngsten Pod, in dem der Agent läuft. Bereit muss er nicht sein:
+            // Mit `suspend=y` wird er das erst, wenn der Debugger verbunden ist.
+            choose: |pod| kube::runs_container(pod, has_agent),
+            drain: false,
+        };
         let mut open = self.open.lock().unwrap();
         if let Some(entry) = open.get_mut(&id) {
             // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
-            forwards.start_extra(key.clone(), to_agent(entry.session.tunnel));
+            forwards.launch(to_agent(entry.session.tunnel));
             if entry.bridge.is_finished() {
                 entry.bridge = self.spawn_bridge(key, &entry.session, forwards.states());
             }
@@ -366,7 +373,7 @@ impl Sessions {
             ide: Ide::Waiting,
             tunnel,
         };
-        forwards.start_extra(key.clone(), to_agent(tunnel));
+        forwards.launch(to_agent(tunnel));
         let bridge = self.spawn_bridge(key, &session, forwards.states());
         open.insert(id, Entry { session: session.clone(), bridge });
         Ok(session)
@@ -383,8 +390,7 @@ impl Sessions {
         if let Some(entry) = removed {
             // Mit dem Eintrag endet auch die Brücke.
             drop(entry);
-            forwards.stop_forward(FORWARD_PROFILE, &id).await;
-            forwards.forget_forward(FORWARD_PROFILE, &id);
+            forwards.stop(&Key::new(Owner::Debug, id)).await;
         }
     }
 }
@@ -401,7 +407,7 @@ struct Link {
 impl Link {
     fn report(&self, ide: Ide) {
         let mut open = self.open.lock().unwrap();
-        let Some(entry) = open.get_mut(&self.key.1) else { return };
+        let Some(entry) = open.get_mut(&self.key.forward) else { return };
         if entry.session.ide != ide {
             entry.session.ide = ide;
             drop(open);
@@ -631,7 +637,7 @@ mod tests {
 
     /// Eine Brücke zu `ide` und `agent`, deren Forward steht.
     fn link(ide: u16, agent: u16) -> Link {
-        let key: Key = (FORWARD_PROFILE.into(), "ctx|ns|deployment/app".into());
+        let key = Key::new(Owner::Debug, "ctx|ns|deployment/app");
         let (events, _) = broadcast::channel(4);
         Link { forwards: States::with_active(&key), key, port: ide, tunnel: agent, open: Arc::default(), events }
     }
@@ -713,7 +719,7 @@ mod tests {
     async fn nothing_happens_before_the_forward_stands() {
         let (ide, ide_port) = listener().await;
         let mut l = link(ide_port, 1);
-        l.forwards = States::with_active(&("debug".into(), "anderer".into()));
+        l.forwards = States::with_active(&Key::new(Owner::Debug, "anderer"));
         assert!(matches!(attach(&l).await, Attach::NotReady));
         assert!(timeout(Duration::from_millis(100), ide.accept()).await.is_err());
     }
