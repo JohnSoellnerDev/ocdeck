@@ -3,7 +3,9 @@
 use serde::Deserialize;
 
 use crate::{
-    actuator, files,
+    actuator,
+    error::checked,
+    files,
     kube::{self, PodContainer, WorkloadRef},
     logs::Window,
     settings::SettingsStore,
@@ -86,7 +88,7 @@ impl Scope {
     }
 
     pub(super) fn secret_key(&self) -> Result<&str, Error> {
-        kube::checked(&self.key, |k| !k.is_empty(), "Schlüssel fehlt.")
+        checked(&self.key, |k| !k.is_empty(), "Schlüssel fehlt.")
     }
 
     pub(super) fn replicas(&self) -> Result<u32, Error> {
@@ -161,12 +163,12 @@ impl Scope {
     }
 
     pub(super) fn path(&self) -> Result<&str, Error> {
-        kube::checked(&self.path, files::valid_path, "Ungültiger Pfad.")
+        checked(&self.path, files::valid_path, "Ungültiger Pfad.")
     }
 
     /// Ein Pfad, an dem etwas geändert werden darf (nicht die Wurzel, ohne `..`).
     pub(super) fn changeable_path(&self) -> Result<&str, Error> {
-        kube::checked(&self.path, files::changeable_path, "Ungültiger Pfad.")
+        checked(&self.path, files::changeable_path, "Ungültiger Pfad.")
     }
 
     /// Die Ordner aus `paths`; `.` steht für das Arbeitsverzeichnis des Containers.
@@ -179,7 +181,7 @@ impl Scope {
     }
 
     pub(super) fn logger(&self) -> Result<&str, Error> {
-        kube::checked(&self.logger, actuator::valid_logger, "Ungültiger Logger.")
+        checked(&self.logger, actuator::valid_logger, "Ungültiger Logger.")
     }
 
     pub(super) fn level(&self) -> Result<Option<&str>, Error> {

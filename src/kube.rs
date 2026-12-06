@@ -10,7 +10,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::{oc::Oc, Error};
+use crate::{error::checked, oc::Oc, Error};
 
 /// Liest die JSON-Ausgabe von `oc`.
 pub fn parse(json: &str) -> Result<Value, Error> {
@@ -155,8 +155,6 @@ pub fn valid_context(s: &str) -> bool {
     !s.is_empty() && s.len() <= 300 && !s.starts_with('-') && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-// Für Namen aus Anfragen und Dateien: der Name, wenn er gültig ist, sonst ein Fehler, der sagt, welcher nicht passt.
-
 pub fn check_context(context: &str) -> Result<&str, Error> {
     checked(context, valid_context, "Ungültiger Kontext.")
 }
@@ -167,14 +165,6 @@ pub fn check_namespace(namespace: &str) -> Result<&str, Error> {
 
 pub fn check_name(name: &str) -> Result<&str, Error> {
     checked(name, valid_resource_name, "Ungültiger Name.")
-}
-
-pub(crate) fn checked<'a>(value: &'a str, valid: fn(&str) -> bool, problem: &str) -> Result<&'a str, Error> {
-    if valid(value) {
-        Ok(value)
-    } else {
-        Err(Error::invalid(problem))
-    }
 }
 
 /// Die Arten von Workload, die ocdeck zeigt und ändert.
