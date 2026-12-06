@@ -12,13 +12,13 @@
 //! Pod im Cluster erreichen; deshalb nur in Dev-Umgebungen.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::Mutex,
     time::Duration,
 };
 
-use futures_util::future::join_all;
-use serde::Serialize;
+use futures_util::{future::join_all, stream, StreamExt};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     http,
-    kube::{self, is_true, list, port_at, str_at, text, PodContainer, WorkloadRef},
+    kube::{self, list, port_at, str_at, text, PodContainer, WorkloadRef},
     oc::{explain_or, LogEntry, Oc, Stderr},
     rework::{self, Remembered},
     Error, ErrorKind,
@@ -88,11 +88,40 @@ impl Endpoints {
     }
 }
 
-/// Die Antwort von `GET …/loggers`.
+/// Die Logger eines Dienstes, wie die Oberfläche sie zeigt.
 #[derive(Debug)]
 struct Loggers {
     levels: Vec<String>,
     loggers: Vec<Logger>,
+}
+
+/// Die Antwort von `GET …/loggers`, wie Spring Boot sie schickt.
+#[derive(Deserialize)]
+struct LoggersBody {
+    levels: Vec<String>,
+    loggers: BTreeMap<String, Levels>,
+    #[serde(default)]
+    groups: BTreeMap<String, Levels>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Levels {
+    configured_level: Option<String>,
+    effective_level: Option<String>,
+}
+
+/// Die Antwort von `GET /actuator`: ein Verweis je freigegebenem Endpunkt.
+#[derive(Deserialize)]
+struct Index {
+    #[serde(rename = "_links")]
+    links: BTreeMap<String, Link>,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    #[serde(default)]
+    templated: bool,
 }
 
 /// Was der Actuator eines Pods bietet.
@@ -113,40 +142,22 @@ pub fn valid_level(level: &str) -> bool {
 
 /// Liest die Antwort von `GET /actuator/loggers`. `None`, wenn sie nicht von dort stammt.
 fn parse_loggers(body: &str) -> Option<Loggers> {
-    let v: Value = serde_json::from_str(body).ok()?;
-    let levels: Vec<String> = v.get("levels")?.as_array()?.iter().filter_map(|l| l.as_str().map(str::to_string)).collect();
-    let mut loggers: Vec<Logger> = v
-        .get("loggers")?
-        .as_object()?
-        .iter()
-        .map(|(name, l)| Logger {
-            name: name.clone(),
-            configured: text(l, "/configuredLevel"),
-            effective: text(l, "/effectiveLevel"),
-            group: false,
-        })
-        .collect();
-    loggers.sort_by(|a, b| (a.name != "ROOT").cmp(&(b.name != "ROOT")).then_with(|| a.name.cmp(&b.name)));
-    for (name, g) in v.get("groups").and_then(Value::as_object).into_iter().flatten() {
-        loggers.push(Logger { name: name.clone(), configured: text(g, "/configuredLevel"), effective: None, group: true });
-    }
-    Some(Loggers { levels, loggers })
+    let body: LoggersBody = serde_json::from_str(body).ok()?;
+    let logger = |(name, l): (String, Levels), group| Logger { name, configured: l.configured_level, effective: l.effective_level, group };
+    let mut loggers: Vec<Logger> = body.loggers.into_iter().map(|l| logger(l, false)).collect();
+    // Nach Namen, ROOT zuerst; die Gruppen dahinter.
+    loggers.sort_by_key(|l| l.name != "ROOT");
+    loggers.extend(body.groups.into_iter().map(|g| logger(g, true)));
+    Some(Loggers { levels: body.levels, loggers })
 }
 
 /// Die freigegebenen Endpunkte aus `GET /actuator`, etwa `health` und `info`. `None`, wenn die
 /// Antwort nicht vom Actuator stammt.
 fn parse_exposure(body: &str) -> Option<Vec<String>> {
-    let v: Value = serde_json::from_str(body).ok()?;
-    let links = v.get("_links")?.as_object()?;
+    let index: Index = serde_json::from_str(body).ok()?;
     // Neben jedem Endpunkt stehen Vorlagen wie `health-path`; die sind keine eigenen Endpunkte.
-    Some(
-        links
-            .iter()
-            .filter(|(id, link)| *id != "self" && !is_true(link, "/templated"))
-            .map(|(id, _)| id.clone())
-            .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)))
-            .collect(),
-    )
+    let endpoints = index.links.into_iter().filter(|(id, link)| id != "self" && !link.templated).map(|(id, _)| id);
+    Some(endpoints.filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).collect())
 }
 
 /// Der Wert für `EXPOSURE_VAR`: was schon freigegeben ist, und `loggers`.
@@ -188,8 +199,7 @@ fn container_for(workload: &Value, port: u16) -> Result<&Value, Error> {
     }
 }
 
-/// Gibt ein Container im Pod `/loggers` über `EXPOSURE_VAR` frei? Nach der Freigabe kommen nur noch
-/// solche Pods in Frage; die alten verschwinden mit dem Neustart.
+/// Gibt ein Container im Pod `/loggers` über `EXPOSURE_VAR` frei?
 fn pod_exposes(pod: &Value) -> bool {
     list(pod, "/spec/containers").any(container_exposes)
 }
@@ -339,11 +349,9 @@ pub async fn set_level(oc: &Oc, endpoints: &Endpoints, w: &WorkloadRef, logger: 
     let first = pods.first().ok_or_else(no_ready_pod)?;
     let endpoint = endpoints.get_or_find(oc, w, first).await?;
     let targets = pods.iter().map(|p| w.pod(p, None)).collect::<Result<Vec<_>, _>>()?;
-    let mut results = Vec::with_capacity(targets.len());
-    for batch in targets.chunks(PODS_AT_ONCE) {
-        let set = batch.iter().map(|pod| set_level_in(oc, pod, &endpoint, logger, level));
-        results.extend(join_all(set).await);
-    }
+    // Erst sammeln, dann streamen: Eine Closure im Strom macht den Future für axum zu wenig allgemein.
+    let set: Vec<_> = targets.iter().map(|pod| set_level_in(oc, pod, &endpoint, logger, level)).collect();
+    let results: Vec<Result<(), Error>> = stream::iter(set).buffered(PODS_AT_ONCE).collect().await;
     let mut failed: Vec<(&PodContainer, Error)> = targets.iter().zip(results).filter_map(|(pod, r)| Some((pod, r.err()?))).collect();
     if !failed.is_empty() && failed.len() == targets.len() {
         return Err(failed.remove(0).1);
@@ -352,9 +360,17 @@ pub async fn set_level(oc: &Oc, endpoints: &Endpoints, w: &WorkloadRef, logger: 
     Ok(Applied { pods: targets.len(), failed })
 }
 
-/// Ports und Pfade, unter denen der Actuator liegen kann, die wahrscheinlichsten zuerst.
-/// Grundlage sind die Ports der Container und die üblichen Umgebungsvariablen von Spring Boot.
-fn candidates(pod: &Value) -> Vec<Endpoint> {
+/// Ein Port, auf dem der Actuator liegen kann, mit den Pfaden bis vor `/loggers`, der
+/// wahrscheinlichste zuerst.
+#[derive(Debug, PartialEq)]
+struct Candidate {
+    port: u16,
+    bases: Vec<String>,
+}
+
+/// Wo der Actuator liegen kann, die wahrscheinlichsten Ports zuerst. Grundlage sind die Ports der
+/// Container und die üblichen Umgebungsvariablen von Spring Boot.
+fn candidates(pod: &Value) -> Vec<Candidate> {
     let containers: Vec<&Value> = list(pod, "/spec/containers").collect();
     let env = |name: &str| containers.iter().find_map(|c| kube::named(c, "/env", name)).and_then(|e| str_at(e, "/value"));
     // Der Pfad landet in der Anfragezeile: nur sichtbare Zeichen, kein Leerzeichen, kein Zeilenumbruch.
@@ -387,19 +403,15 @@ fn candidates(pod: &Value) -> Vec<Endpoint> {
     // 8080 ist der Standardport von Spring Boot; 8081 und 9090 sind verbreitete Management-Ports.
     ports.extend([8080, 8081, 9090].map(|p| (4, p)));
     ports.sort_by_key(|(rank, _)| *rank);
-    let mut seen = Vec::new();
-    ports.retain(|(_, p)| !seen.contains(p) && {
-        seen.push(*p);
-        true
-    });
 
-    let mut out = Vec::new();
-    for (_, port) in ports.into_iter().take(MAX_CANDIDATES) {
-        // Ein eigener Management-Port kennt den Kontextpfad der App nicht.
-        if Some(port) != management && !context.is_empty() {
-            out.push(Endpoint { port, base: format!("{context}{base}") });
+    let mut out: Vec<Candidate> = Vec::new();
+    for (_, port) in ports {
+        if out.len() == MAX_CANDIDATES || out.iter().any(|c| c.port == port) {
+            continue;
         }
-        out.push(Endpoint { port, base: base.clone() });
+        // Ein eigener Management-Port kennt den Kontextpfad der App nicht.
+        let in_context = (Some(port) != management && !context.is_empty()).then(|| format!("{context}{base}"));
+        out.push(Candidate { port, bases: in_context.into_iter().chain([base.clone()]).collect() });
     }
     out
 }
@@ -451,9 +463,8 @@ impl Tunnel {
 
 /// Was ein Port über den Actuator verrät.
 enum Probe {
-    Found(Endpoint, Loggers),
-    /// Den Actuator gibt es, aber `/loggers` ist nicht freigegeben. Dabei: was freigegeben ist.
-    Hidden(u16, Vec<String>),
+    /// Der Actuator antwortet: mit den Loggern oder ohne Freigabe für `/loggers`.
+    Answer(Actuator),
     /// Der Actuator verlangt eine Anmeldung.
     Locked,
     Nothing,
@@ -461,25 +472,26 @@ enum Probe {
     Failed(Error),
 }
 
-async fn probe(oc: &Oc, pod: &PodContainer, port: u16, bases: Vec<String>) -> Probe {
+async fn probe(oc: &Oc, pod: &PodContainer, candidate: &Candidate) -> Probe {
+    let port = candidate.port;
     let tunnel = match open_tunnel(oc, pod, port).await {
         Ok(t) => t,
         Err(e) => return Probe::Failed(e),
     };
     let mut outcome = Probe::Nothing;
-    for base in bases {
+    for base in &candidate.bases {
         match http::request(tunnel.local, "GET", &format!("{base}/loggers"), &[], None, HTTP_TIMEOUT).await {
             Ok((200, body)) => {
                 if let Some(loggers) = parse_loggers(&body) {
-                    outcome = Probe::Found(Endpoint { port, base }, loggers);
+                    outcome = Probe::Answer(Actuator::Loggers(Endpoint { port, base: base.clone() }, loggers));
                     break;
                 }
             }
             Ok((401 | 403, _)) => outcome = Probe::Locked,
             Ok((404, _)) => {
-                if let Ok((200, body)) = http::request(tunnel.local, "GET", &base, &[], None, HTTP_TIMEOUT).await {
+                if let Ok((200, body)) = http::request(tunnel.local, "GET", base, &[], None, HTTP_TIMEOUT).await {
                     if let Some(exposed) = parse_exposure(&body) {
-                        outcome = Probe::Hidden(port, exposed);
+                        outcome = Probe::Answer(Actuator::Hidden { port, exposed });
                     }
                 }
             }
@@ -496,30 +508,25 @@ async fn probe(oc: &Oc, pod: &PodContainer, port: u16, bases: Vec<String>) -> Pr
 async fn find(oc: &Oc, w: &WorkloadRef, pod: &Value) -> Result<Actuator, Error> {
     let target = w.pod(pod, None)?;
     let candidates = candidates(pod);
-    let mut ports: Vec<u16> = Vec::new();
-    for c in &candidates {
-        if !ports.contains(&c.port) {
-            ports.push(c.port);
-        }
-    }
-    let probes = ports.iter().map(|&port| {
-        let bases = candidates.iter().filter(|c| c.port == port).map(|c| c.base.clone()).collect();
-        probe(oc, &target, port, bases)
-    });
-    let results = join_all(probes).await;
-    let (mut hidden, mut locked, mut reached) = (None, false, false);
-    let mut failure: Option<Error> = None;
-    for result in results {
+    let probes = join_all(candidates.iter().map(|c| probe(oc, &target, c))).await;
+    judge(probes, &candidates)
+}
+
+/// Was die Proben der `candidates` (in derselben Reihenfolge) ergeben. Ein Actuator mit Loggern geht
+/// vor einem ohne Freigabe; sonst gilt der wahrscheinlichste Port.
+fn judge(probes: Vec<Probe>, candidates: &[Candidate]) -> Result<Actuator, Error> {
+    let (mut hidden, mut locked, mut reached, mut failure) = (None, false, false, None);
+    for result in probes {
         match result {
-            Probe::Found(endpoint, loggers) => return Ok(Actuator::Loggers(endpoint, loggers)),
-            Probe::Hidden(port, exposed) => hidden = Some((port, exposed)),
+            Probe::Answer(found @ Actuator::Loggers(..)) => return Ok(found),
+            Probe::Answer(answer) => hidden = hidden.or(Some(answer)),
             Probe::Locked => locked = true,
             Probe::Nothing => reached = true,
             Probe::Failed(e) => failure = failure.or(Some(e)),
         }
     }
-    if let Some((port, exposed)) = hidden {
-        return Ok(Actuator::Hidden { port, exposed });
+    if let Some(hidden) = hidden {
+        return Ok(hidden);
     }
     // Kam kein einziger Forward zustande, liegt es daran und nicht am Dienst.
     if let (false, false, Some(e)) = (locked, reached, failure) {
@@ -528,7 +535,7 @@ async fn find(oc: &Oc, w: &WorkloadRef, pod: &Value) -> Result<Actuator, Error> 
     let message = if locked {
         "Der Actuator verlangt eine Anmeldung; ocdeck kommt an /loggers nicht heran.".to_string()
     } else {
-        let tried = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+        let tried = candidates.iter().map(|c| c.port.to_string()).collect::<Vec<_>>().join(", ");
         format!("Kein Spring Boot Actuator gefunden (Ports {tried}).")
     };
     Err(Error::other(message))
@@ -568,26 +575,43 @@ mod tests {
 
     #[test]
     fn candidates_follow_names_and_spring_settings() {
-        let pod = serde_json::json!({"spec": {"containers": [{"name": "app",
+        let pod = json!({"spec": {"containers": [{"name": "app",
             "ports": [{"name": "http", "containerPort": 8080}, {"name": "management", "containerPort": 8081},
                       {"name": "jdwp", "containerPort": 5005}, {"containerPort": 7000, "protocol": "UDP"}],
             "env": [{"name": "SERVER_SERVLET_CONTEXT_PATH", "value": "/api/"}]}]}});
         let c = candidates(&pod);
-        let pairs: Vec<(u16, &str)> = c.iter().map(|e| (e.port, e.base.as_str())).collect();
-        assert_eq!(pairs[..4], [(8081, "/api/actuator"), (8081, "/actuator"), (8080, "/api/actuator"), (8080, "/actuator")]);
-        assert!(!c.iter().any(|e| e.port == 5005 || e.port == 7000));
-        assert!(c.iter().any(|e| e.port == 9090));
+        let ports: Vec<u16> = c.iter().map(|c| c.port).collect();
+        assert_eq!(ports, [8081, 8080, 9090], "ohne Debug-Agent, UDP und doppelte Ports");
+        assert_eq!(c[0].bases, ["/api/actuator", "/actuator"]);
 
-        let own_port = serde_json::json!({"spec": {"containers": [{"name": "app", "env": [
+        let own_port = json!({"spec": {"containers": [{"name": "app", "env": [
             {"name": "MANAGEMENT_SERVER_PORT", "value": "9000"}, {"name": "SERVER_SERVLET_CONTEXT_PATH", "value": "/api"},
             {"name": "MANAGEMENT_ENDPOINTS_WEB_BASE_PATH", "value": "/manage"}]}]}});
         let c = candidates(&own_port);
-        assert_eq!((c[0].port, c[0].base.as_str()), (9000, "/manage"));
-        assert_eq!((c[1].port, c[1].base.as_str()), (8080, "/api/manage"));
+        assert_eq!(c[0], Candidate { port: 9000, bases: vec!["/manage".into()] });
+        assert_eq!(c[1], Candidate { port: 8080, bases: vec!["/api/manage".into(), "/manage".into()] });
 
-        let odd = serde_json::json!({"spec": {"containers": [{"name": "app", "env": [
+        let odd = json!({"spec": {"containers": [{"name": "app", "env": [
             {"name": "MANAGEMENT_ENDPOINTS_WEB_BASE_PATH", "value": "/a b\r\nX: 1"}]}]}});
-        assert!(candidates(&odd).iter().all(|e| e.base == "/actuator"));
+        assert!(candidates(&odd).iter().all(|c| c.bases == ["/actuator"]));
+    }
+
+    #[test]
+    fn loggers_win_and_otherwise_the_likeliest_port() {
+        let ports = |ports: &[u16]| ports.iter().map(|&port| Candidate { port, bases: vec!["/actuator".into()] }).collect::<Vec<_>>();
+        let three = ports(&[8081, 8080, 9090]);
+        let hidden = |port| Probe::Answer(Actuator::Hidden { port, exposed: vec!["health".into()] });
+        let endpoint = Endpoint { port: 9090, base: "/actuator".into() };
+        let loggers = Probe::Answer(Actuator::Loggers(endpoint, Loggers { levels: Vec::new(), loggers: Vec::new() }));
+        assert!(matches!(judge(vec![hidden(8081), Probe::Nothing, loggers], &three), Ok(Actuator::Loggers(e, _)) if e.port == 9090));
+        assert!(matches!(judge(vec![Probe::Locked, hidden(8080), hidden(9090)], &three), Ok(Actuator::Hidden { port: 8080, .. })));
+
+        // Kam kein Forward zustande, ist das der Fehler; sonst fehlt der Actuator.
+        let failed = |why: &str| Probe::Failed(Error::other(why));
+        let two = ports(&[8080, 9090]);
+        assert_eq!(judge(vec![failed("erster"), failed("zweiter")], &two).err().unwrap().message, "erster");
+        let missing = judge(vec![failed("erster"), Probe::Nothing], &two).err().unwrap();
+        assert_eq!(missing.message, "Kein Spring Boot Actuator gefunden (Ports 8080, 9090).");
     }
 
     #[test]
@@ -610,21 +634,21 @@ mod tests {
         assert_eq!(Before::of(&workload("health,info")), Some(Before(Some("health,info".into()))));
         assert_eq!(Before::of(&json!({"metadata": {}})), None);
 
-        let container = |env: Value| serde_json::json!({"name": "app", "env": env});
-        assert_eq!(exposure_var(&container(serde_json::json!([]))), Ok(None));
-        assert_eq!(exposure_var(&container(serde_json::json!([{"name": EXPOSURE_VAR, "value": "health"}]))), Ok(Some("health".into())));
-        assert!(exposure_var(&container(serde_json::json!([{"name": EXPOSURE_VAR, "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]))).is_err());
+        let container = |env: Value| json!({"name": "app", "env": env});
+        assert_eq!(exposure_var(&container(json!([]))), Ok(None));
+        assert_eq!(exposure_var(&container(json!([{"name": EXPOSURE_VAR, "value": "health"}]))), Ok(Some("health".into())));
+        assert!(exposure_var(&container(json!([{"name": EXPOSURE_VAR, "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]))).is_err());
 
-        let pod = |value: &str| serde_json::json!({"spec": {"containers": [{"name": "app", "env": [{"name": EXPOSURE_VAR, "value": value}]}]}});
+        let pod = |value: &str| json!({"spec": {"containers": [{"name": "app", "env": [{"name": EXPOSURE_VAR, "value": value}]}]}});
         assert!(pod_exposes(&pod("health,loggers")) && pod_exposes(&pod("*")));
-        assert!(!pod_exposes(&pod("health,info")) && !pod_exposes(&serde_json::json!({"spec": {"containers": [{"name": "app"}]}})));
+        assert!(!pod_exposes(&pod("health,info")) && !pod_exposes(&json!({"spec": {"containers": [{"name": "app"}]}})));
 
         // Die Annotation ohne die Variable (etwa nach `oc rollout undo`) gilt nicht als Freigabe.
-        let workload = |env: Value| serde_json::json!({"metadata": {"annotations": {Before::KEY: ""}}, "spec": {"template": {"spec": {"containers": [
+        let workload = |env: Value| json!({"metadata": {"annotations": {Before::KEY: ""}}, "spec": {"template": {"spec": {"containers": [
             {"name": "proxy", "ports": [{"containerPort": 15000}]},
             {"name": "app", "ports": [{"containerPort": 8080}], "env": env}]}}}});
-        let on = workload(serde_json::json!([{"name": EXPOSURE_VAR, "value": "health,loggers"}]));
-        assert!(exposed(&on) && !exposed(&workload(serde_json::json!([]))));
+        let on = workload(json!([{"name": EXPOSURE_VAR, "value": "health,loggers"}]));
+        assert!(exposed(&on) && !exposed(&workload(json!([]))));
         // Die Variable kommt an den Container mit dem Port des Actuators.
         assert_eq!(str_at(container_for(&on, 8080).unwrap(), "/name"), Some("app"));
         assert_eq!(str_at(container_for(&on, 9999).unwrap(), "/name"), Some("proxy"));
