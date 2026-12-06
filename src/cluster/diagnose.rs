@@ -272,7 +272,13 @@ fn crash(c: &Container, status: &Value, events: &[EventInfo]) -> Diagnosis {
         Some(n) => format!("{subject} stürzt ab (Exit-Code {n})."),
         None => format!("{subject} stürzt ab."),
     };
-    Diagnosis::new(cause).logs(c.name, previous)
+    let d = Diagnosis::new(cause).logs(c.name, previous);
+    // Ohne Probe kommt SIGKILL meist vom OOM-Killer am Limit, auch wenn der Cluster das Ende nicht immer
+    // als OOMKilled meldet.
+    match (code, limit(c, "memory")) {
+        (Some(137), Some(l)) => d.hint(format!("Vermutlich zu wenig Speicher: Am Limit von {l} beendet der Cluster den Container, meldet das aber nicht immer als OOMKilled.")),
+        _ => d,
+    }
 }
 
 fn killed_by_probe(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
@@ -497,6 +503,13 @@ mod tests {
         let d = super::pod(&p, &[]).unwrap();
         assert_eq!(d.cause, "Zu wenig Speicher: Der Container „app“ wurde am Limit von 16Mi beendet (OOMKilled).");
         assert_eq!(d.logs, None);
+
+        // Meldet der Cluster nur den Exit-Code, bleibt der Speicher eine Vermutung.
+        let unreported = pod_with(json!({"resources": {"limits": {"memory": "16Mi"}}}), json!({"state": {"terminated": {"reason": "Error", "exitCode": 137}}}));
+        let d = super::pod(&unreported, &[]).unwrap();
+        assert_eq!(d.cause, "Der Container „app“ wurde hart beendet (Exit-Code 137).");
+        assert!(d.hint.as_deref().is_some_and(|h| h.starts_with("Vermutlich zu wenig Speicher: Am Limit von 16Mi")), "{:?}", d.hint);
+        assert_eq!(d.logs, Some(LogsRef { container: "app".into(), previous: false }));
     }
 
     #[test]
