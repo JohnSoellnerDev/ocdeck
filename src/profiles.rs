@@ -5,14 +5,11 @@
 //! jedem Rollout anders. Ein Forward kann stattdessen auf eine Adresse außerhalb zeigen,
 //! die nur vom Cluster aus erreichbar ist; dann nennt `target` den Pod, über den es läuft.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{disk, kube::WorkloadKind, props, Error};
+use crate::{disk::JsonFile, kube::WorkloadKind, props, Error};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Forward {
@@ -66,10 +63,16 @@ pub struct ProfileInput {
     pub properties_file: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct FileFormat {
     version: u32,
     profiles: Vec<Profile>,
+}
+
+impl Default for FileFormat {
+    fn default() -> Self {
+        Self { version: 1, profiles: Vec::new() }
+    }
 }
 
 fn is_dns_name(s: &str, allow_dots: bool) -> bool {
@@ -233,63 +236,47 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
-pub struct Store {
-    path: PathBuf,
-    profiles: Mutex<Vec<Profile>>,
-}
+pub struct Store(JsonFile<FileFormat>);
 
 impl Store {
     /// Lädt die Profile aus `dir`. Eine fehlende Datei bedeutet: noch keine Profile.
     pub fn load(dir: &Path) -> Result<Self, Error> {
-        let path = dir.join("profiles.json");
-        let profiles = disk::read_json::<FileFormat>(&path)?.map_or_else(Vec::new, |f| f.profiles);
-        Ok(Self { path, profiles: Mutex::new(profiles) })
+        JsonFile::load(dir.join("profiles.json")).map(Self)
     }
 
     pub fn list(&self) -> Vec<Profile> {
-        self.profiles.lock().unwrap().clone()
+        self.0.read(|f| f.profiles.clone())
     }
 
     pub fn get(&self, id: &str) -> Result<Profile, Error> {
-        self.profiles.lock().unwrap().iter().find(|p| p.id == id).cloned().ok_or_else(missing)
+        self.0.read(|f| f.profiles.iter().find(|p| p.id == id).cloned()).ok_or_else(missing)
     }
 
     pub fn create(&self, input: ProfileInput) -> Result<Profile, Error> {
         let profile = build(new_id(), input)?;
-        self.change(|all| {
-            all.push(profile.clone());
+        self.0.change(|f| {
+            f.profiles.push(profile.clone());
             Ok(profile)
         })
     }
 
     pub fn update(&self, id: &str, input: ProfileInput) -> Result<Profile, Error> {
-        self.change(|all| {
-            let stored = all.iter_mut().find(|p| p.id == id).ok_or_else(missing)?;
+        self.0.change(|f| {
+            let stored = f.profiles.iter_mut().find(|p| p.id == id).ok_or_else(missing)?;
             *stored = build(id.to_string(), input)?;
             Ok(stored.clone())
         })
     }
 
     pub fn delete(&self, id: &str) -> Result<(), Error> {
-        self.change(|all| {
-            let before = all.len();
-            all.retain(|p| p.id != id);
-            if all.len() == before {
+        self.0.change(|f| {
+            let before = f.profiles.len();
+            f.profiles.retain(|p| p.id != id);
+            if f.profiles.len() == before {
                 return Err(missing());
             }
             Ok(())
         })
-    }
-
-    /// Ändert die Profile und schreibt sie. Scheitert die Änderung oder das Schreiben, bleibt alles, wie es war.
-    fn change<T>(&self, edit: impl FnOnce(&mut Vec<Profile>) -> Result<T, Error>) -> Result<T, Error> {
-        let mut all = self.profiles.lock().unwrap();
-        let mut next = all.clone();
-        let result = edit(&mut next)?;
-        disk::write_json(&self.path, &FileFormat { version: 1, profiles: next.clone() })
-            .map_err(|e| Error::io(format!("Profile konnten nicht gespeichert werden ({}): {e}", self.path.display())))?;
-        *all = next;
-        Ok(result)
     }
 }
 

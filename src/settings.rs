@@ -1,14 +1,10 @@
 //! Einstellungen und der gemerkte Zustand zwischen zwei Starts.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::{collections::BTreeMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{disk, kube::WorkloadRef, Error, ErrorKind};
+use crate::{disk::JsonFile, kube::WorkloadRef, Error, ErrorKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Favorite {
@@ -82,24 +78,19 @@ impl Default for Settings {
     }
 }
 
-pub struct SettingsStore {
-    path: PathBuf,
-    data: Mutex<Settings>,
-}
+pub struct SettingsStore(JsonFile<Settings>);
 
 impl SettingsStore {
     pub fn load(dir: &Path) -> Result<Self, Error> {
-        let path = dir.join("settings.json");
-        let data = disk::read_json(&path)?.unwrap_or_default();
-        Ok(Self { path, data: Mutex::new(data) })
+        JsonFile::load(dir.join("settings.json")).map(Self)
     }
 
     pub fn get(&self) -> Settings {
-        self.data.lock().unwrap().clone()
+        self.0.read(Settings::clone)
     }
 
     pub fn is_protected(&self, context: &str) -> bool {
-        self.data.lock().unwrap().protected_contexts.iter().any(|c| c == context)
+        self.0.read(|s| s.protected_contexts.iter().any(|c| c == context))
     }
 
     pub fn ensure_writable(&self, context: &str) -> Result<(), Error> {
@@ -111,15 +102,10 @@ impl SettingsStore {
 
     /// Ändert die Einstellungen und schreibt sie sofort auf die Platte.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<(), Error> {
-        let mut data = self.data.lock().unwrap();
-        let mut next = data.clone();
-        change(&mut next);
-        if next != *data {
-            disk::write_json(&self.path, &next)
-                .map_err(|e| Error::io(format!("Einstellungen konnten nicht gespeichert werden ({}): {e}", self.path.display())))?;
-            *data = next;
-        }
-        Ok(())
+        self.0.change(|s| {
+            change(s);
+            Ok(())
+        })
     }
 }
 
