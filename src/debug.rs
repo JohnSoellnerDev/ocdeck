@@ -38,9 +38,10 @@ use tokio::{
 
 use crate::{
     events::Event,
-    forward::{self, ForwardManager, Key, Owner, Spec, States},
+    forward::{ForwardManager, Key, Owner, Spec, States},
     kube::{self, list, text, PodContainer, WorkloadRef},
     oc::Oc,
+    ports,
     profiles::valid_resource_name,
     rework::{self, Remembered},
     settings::SettingsStore,
@@ -365,7 +366,7 @@ impl Sessions {
                 s.debug_ports.insert(id.clone(), port);
             })?;
         }
-        let tunnel = forward::free_port()?;
+        let tunnel = ports::free()?;
         let session = Session {
             workload: w.clone(),
             port,
