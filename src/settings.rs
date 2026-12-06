@@ -4,7 +4,11 @@ use std::{collections::BTreeMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{disk::JsonFile, kube::WorkloadRef, Error, ErrorKind};
+use crate::{
+    disk::JsonFile,
+    kube::{valid_context, valid_namespace, WorkloadRef},
+    Error, ErrorKind,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Favorite {
@@ -12,17 +16,12 @@ pub struct Favorite {
     pub namespace: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Cluster, in denen ocdeck nichts verändern darf: Jeder ändernde Aufruf scheitert dort (siehe
-    /// `SettingsStore::ensure_writable`), lesen bleibt erlaubt.
-    pub protected_contexts: Vec<String>,
-    /// Gemerkte Namespaces; in ihnen wird auch auf abstürzende Pods geachtet.
-    pub favorites: Vec<Favorite>,
-    pub notifications: bool,
-    /// Beim Start die Forwards wieder einschalten, die zuletzt liefen.
-    pub restore: bool,
+    /// In der Datei auf oberster Ebene, neben dem gemerkten Zustand.
+    #[serde(flatten)]
+    pub prefs: Prefs,
     /// Eingeschaltete Forwards als (Profil, Forward).
     pub running: Vec<(String, String)>,
     /// Port der IDE je Workload (Kontext|Namespace|Ziel), damit eine Debug-Konfiguration in der
@@ -32,6 +31,35 @@ pub struct Settings {
     pub local: BTreeMap<String, LocalSetup>,
     /// Lokaler Port je Dienst (Kontext|Namespace|Service:Port), damit Adressen gleich bleiben.
     pub local_ports: BTreeMap<String, u16>,
+}
+
+/// Was die Oberfläche zeigt und der Nutzer dort einstellt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    /// Cluster, in denen ocdeck nichts verändern darf: Jeder ändernde Aufruf scheitert dort (siehe
+    /// `SettingsStore::ensure_writable`), lesen bleibt erlaubt.
+    pub protected_contexts: Vec<String>,
+    /// Gemerkte Namespaces; in ihnen wird auch auf abstürzende Pods geachtet.
+    pub favorites: Vec<Favorite>,
+    pub notifications: bool,
+    /// Beim Start die Forwards wieder einschalten, die zuletzt liefen.
+    pub restore: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { protected_contexts: Vec::new(), favorites: Vec::new(), notifications: true, restore: true }
+    }
+}
+
+/// Eine Änderung an `Prefs` aus der Oberfläche; was fehlt, bleibt, wie es ist.
+#[derive(Deserialize)]
+pub struct PrefsPatch {
+    protected_contexts: Option<Vec<String>>,
+    favorites: Option<Vec<Favorite>>,
+    notifications: Option<bool>,
+    restore: Option<bool>,
 }
 
 /// Ein Dienst, der auf diesem Rechner mit der Konfiguration aus dem Cluster startet.
@@ -55,21 +83,6 @@ pub struct LocalSetup {
     pub ports: BTreeMap<u16, u16>,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            protected_contexts: Vec::new(),
-            favorites: Vec::new(),
-            notifications: true,
-            restore: true,
-            running: Vec::new(),
-            debug_ports: BTreeMap::new(),
-            local: BTreeMap::new(),
-            local_ports: BTreeMap::new(),
-        }
-    }
-}
-
 pub struct SettingsStore(JsonFile<Settings>);
 
 impl SettingsStore {
@@ -82,7 +95,7 @@ impl SettingsStore {
     }
 
     pub fn is_protected(&self, context: &str) -> bool {
-        self.0.read(|s| s.protected_contexts.iter().any(|c| c == context))
+        self.0.read(|s| s.prefs.protected_contexts.iter().any(|c| c == context))
     }
 
     pub fn ensure_writable(&self, context: &str) -> Result<(), Error> {
@@ -99,6 +112,30 @@ impl SettingsStore {
             Ok(())
         })
     }
+
+    /// Übernimmt eine Änderung aus der Oberfläche, wenn alle Namen darin gültig sind.
+    pub fn apply(&self, patch: PrefsPatch) -> Result<Prefs, Error> {
+        let favorites_ok = patch.favorites.iter().flatten().all(|f| valid_context(&f.context) && valid_namespace(&f.namespace));
+        if !favorites_ok || !patch.protected_contexts.iter().flatten().all(|c| valid_context(c)) {
+            return Err(Error::invalid("Ungültige Einstellungen."));
+        }
+        self.0.change(|s| {
+            let p = &mut s.prefs;
+            if let Some(v) = patch.protected_contexts {
+                p.protected_contexts = v;
+            }
+            if let Some(v) = patch.favorites {
+                p.favorites = v;
+            }
+            if let Some(v) = patch.notifications {
+                p.notifications = v;
+            }
+            if let Some(v) = patch.restore {
+                p.restore = v;
+            }
+            Ok(p.clone())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -111,23 +148,37 @@ mod tests {
     fn settings_survive_a_restart_and_old_files_get_defaults() {
         let dir = TempDir::new("settings");
         let store = SettingsStore::load(&dir).unwrap();
-        assert!(store.get().notifications && store.get().restore);
+        assert!(store.get().prefs.notifications && store.get().prefs.restore);
         store
             .update(|s| {
-                s.protected_contexts.push("prod".into());
+                s.prefs.protected_contexts.push("prod".into());
                 s.running.push(("p".into(), "f".into()));
-                s.notifications = false;
+                s.prefs.notifications = false;
             })
             .unwrap();
         let again = SettingsStore::load(&dir).unwrap();
         assert!(again.is_protected("prod") && !again.is_protected("dev"));
         assert_eq!(again.get().running, vec![("p".to_string(), "f".to_string())]);
-        assert!(!again.get().notifications);
+        assert!(!again.get().prefs.notifications);
+        let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!((written["protected_contexts"][0].as_str(), written["notifications"].as_bool()), (Some("prod"), Some(false)));
 
         // Eine Datei aus einer älteren Version, der Felder fehlen.
         fs::write(dir.join("settings.json"), r#"{"favorites":[{"context":"dev","namespace":"a"}]}"#).unwrap();
         let old = SettingsStore::load(&dir).unwrap().get();
-        assert!(old.notifications && old.restore && old.favorites.len() == 1);
+        assert!(old.prefs.notifications && old.prefs.restore && old.prefs.favorites.len() == 1);
+    }
+
+    #[test]
+    fn a_change_from_the_ui_keeps_what_it_leaves_out_and_rejects_bad_names() {
+        let dir = TempDir::new("settings-prefs");
+        let store = SettingsStore::load(&dir).unwrap();
+        let patch = |json: serde_json::Value| serde_json::from_value::<PrefsPatch>(json).unwrap();
+        let prefs = store.apply(patch(serde_json::json!({"protected_contexts": ["prod"], "notifications": false}))).unwrap();
+        assert_eq!((prefs.protected_contexts, prefs.notifications, prefs.restore), (vec!["prod".to_string()], false, true));
+        assert!(store.apply(patch(serde_json::json!({"favorites": [{"context": "dev", "namespace": "Kein Name"}]}))).is_err());
+        assert!(store.apply(patch(serde_json::json!({"protected_contexts": ["--all"]}))).is_err());
+        assert_eq!(store.get().prefs.protected_contexts, ["prod"]);
     }
 
     #[test]
@@ -145,7 +196,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&local["orders-api"]).unwrap(), full);
         assert_eq!((local["billing"].workload.target(), local["billing"].project.as_str()), ("deployment/billing".to_string(), ""));
 
-        store.update(|s| s.notifications = false).unwrap();
+        store.update(|s| s.prefs.notifications = false).unwrap();
         let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
         assert_eq!(written["local"]["orders-api"], full);
     }
