@@ -31,7 +31,7 @@ use crate::{
     kube::{self, WorkloadRef},
     local::{HostRoute, Link},
     oc::now_ms,
-    ports, rework,
+    ports,
     takeover::{self, tunnel::Pool},
     Error, ErrorKind,
 };
@@ -306,26 +306,19 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
 async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: &BTreeMap<u16, u16>, computed: &Computed) -> Result<Run, Error> {
     app.settings.ensure_writable(w.context())?;
     let user = cluster::whoami(&app.oc, w.context()).await?;
-    let (patch, old) = takeover::start_patch(&computed.workload, &user, now_ms())?;
-    let stopped_only = old.ports.is_empty();
-    // Vor dem Patch: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
+    // Vor dem Umleiten: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
     let tunnel_port = ports::free()?;
-    if let Some(patch) = patch {
-        if !stopped_only {
-            takeover::put_configmap(&app.oc, w, &computed.workload, &computed.paths.dir).await?;
-        }
-        rework::apply(&app.oc, w, &patch).await?;
-    }
-    let app_ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
+    let old = takeover::redirect(&app.oc, w, &computed.workload, &user, &computed.paths.dir).await?;
+    let app_ports: Vec<(u16, u16)> = old.relay.iter().flat_map(|r| &r.ports).map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
     let forward_id = format!("{}|tunnel", w.key());
     let mut pool = None;
-    if !stopped_only {
+    if let Some(relay) = &old.relay {
         app.forwards.launch(Spec {
             key: Key::new(Owner::Local, &forward_id),
             context: w.context().to_string(),
             namespace: w.namespace().to_string(),
             target: w.target(),
-            remote_port: old.tunnel,
+            remote_port: relay.tunnel,
             local_port: tunnel_port,
             host: None,
             choose: takeover::is_relay_pod,
@@ -335,10 +328,10 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
         let task = takeover::tunnel::spawn_pool(tunnel_port, app_ports.iter().copied().collect(), state.clone());
         pool = Some((state, task));
     }
-    let ready_local = app_ports.iter().find(|(p, _)| *p == old.ready).map(|(_, l)| *l);
+    let ready_local = old.relay.as_ref().and_then(|r| app_ports.iter().find(|(p, _)| *p == r.ready)).map(|(_, l)| *l);
     let redirect = Redirect {
         phase: Phase::Starting,
-        stopped_only,
+        stopped_only: old.relay.is_none(),
         ports: app_ports,
         forward_id,
         user: old.user.clone(),

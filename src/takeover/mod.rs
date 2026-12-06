@@ -17,7 +17,7 @@
 
 pub mod tunnel;
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -26,65 +26,68 @@ use serde_json::{json, Value};
 use crate::{
     kube::{self, i64_at, list, port_at, str_at, text, u64_at, PortRef, WorkloadKind, WorkloadRef},
     local::JVM_VARS,
-    oc::Oc,
+    oc::{now_ms, Oc},
     rework::{self, Remembered},
     Error,
 };
 
 /// Die übersetzte Klasse des Weiterleiters (siehe `relay/OcdeckRelay.java`).
-pub const RELAY_CLASS: &[u8] = include_bytes!("../../relay/OcdeckRelay.class");
+const RELAY_CLASS: &[u8] = include_bytes!("../../relay/OcdeckRelay.class");
 const CLASS_NAME: &str = "OcdeckRelay";
 const VOLUME: &str = "ocdeck-relay";
 const MOUNT: &str = "/ocdeck-relay";
 /// Erster Kandidat für Tunnel- und Health-Port im Pod.
 const FIRST_PORT: u16 = 47990;
+/// Die Felder des Containers, die der Weiterleiter ersetzt oder herausnimmt. Wie sie vorher waren,
+/// merkt sich `Relay`; beim Zurückholen kommen sie so wieder.
+const REPLACED: [&str; 6] = ["command", "args", "readinessProbe", "livenessProbe", "startupProbe", "lifecycle"];
 
-/// Der Stand vor dem Umleiten, soweit ocdeck ihn ändert; als JSON in `rework::REDIRECT`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Der Stand vor dem Umleiten, soweit ocdeck ihn ändert; als JSON in `rework::REDIRECT`. Die Felder
+/// von `Relay` stehen dort flach daneben, so wie jede Version von ocdeck sie liest und schreibt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Before {
-    pub container: String,
+    container: String,
     /// Wer umgeleitet hat (`oc whoami`).
     pub user: String,
     /// Seit wann, in Millisekunden seit 1970.
     pub since: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub replicas: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub args: Option<Value>,
-    #[serde(rename = "readinessProbe", skip_serializing_if = "Option::is_none")]
-    pub readiness: Option<Value>,
-    #[serde(rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
-    pub liveness: Option<Value>,
-    #[serde(rename = "startupProbe", skip_serializing_if = "Option::is_none")]
-    pub startup: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lifecycle: Option<Value>,
-    /// Die Einträge aus `env` für `JVM_VARS`, wie sie vorher waren.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub env: Vec<Value>,
-    /// Ports der App, auf denen der Weiterleiter lauscht. Leer: Der Workload ist nur auf 0 Pods.
-    #[serde(default)]
+    replicas: Option<u64>,
+    /// `None`: Der Container hat keine Ports, der Workload ist nur auf 0 Pods.
+    #[serde(flatten)]
+    pub relay: Option<Relay>,
+}
+
+/// Der Weiterleiter im Pod: seine Ports und was er am Container ersetzt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Relay {
+    /// Ports der App, auf denen der Weiterleiter lauscht.
     pub ports: Vec<u16>,
     /// Port, an dem die Readiness der lokalen App gemessen wird.
-    #[serde(default)]
     pub ready: u16,
-    #[serde(default)]
     pub tunnel: u16,
-    #[serde(default)]
-    pub health: u16,
+    health: u16,
+    /// Die Einträge aus `env` für `JVM_VARS`, wie sie vorher waren.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    env: Vec<Value>,
+    /// Die Felder aus `REPLACED`, wie sie vorher waren.
+    #[serde(flatten)]
+    replaced: BTreeMap<String, Value>,
 }
 
 impl Remembered for Before {
     const KEY: &'static str = rework::REDIRECT;
 
     fn decode(text: &str) -> Option<Self> {
-        serde_json::from_str(text).ok()
+        let before: Self = serde_json::from_str(text).ok()?;
+        // Ohne Weiterleiter fehlen die Ports oder stehen leer da; beides liest jede Version von
+        // ocdeck als „nur gestoppt“.
+        Some(Self { relay: before.relay.filter(|r| !r.ports.is_empty()), ..before })
     }
 
     fn encode(&self) -> String {
-        serde_json::to_string(self).expect("Text und JSON-Werte lassen sich immer als JSON schreiben")
+        rework::to_json(self)
     }
 }
 
@@ -98,11 +101,11 @@ pub struct Mark {
 }
 
 pub fn mark(workload: &Value) -> Option<Mark> {
-    Before::of(workload).map(|b| Mark { user: b.user, since: b.since, stopped_only: b.ports.is_empty() })
+    Before::of(workload).map(|b| Mark { user: b.user, since: b.since, stopped_only: b.relay.is_none() })
 }
 
 /// Name der ConfigMap mit dem Weiterleiter für einen Workload.
-pub fn configmap_name(workload_name: &str) -> String {
+fn configmap_name(workload_name: &str) -> String {
     let mut name = format!("ocdeck-relay-{workload_name}");
     // Ein Name im Cluster hat höchstens 253 Zeichen. Die Grenze hier bleibt, wie sie ist: Über den
     // Namen findet ocdeck die ConfigMap einer laufenden Umleitung wieder.
@@ -111,7 +114,7 @@ pub fn configmap_name(workload_name: &str) -> String {
 }
 
 /// Die ConfigMap mit der Klasse. Sie gehört dem Workload und verschwindet mit ihm.
-pub fn configmap(workload: &Value) -> Value {
+fn configmap(workload: &Value) -> Value {
     let name = text(workload, "/metadata/name").unwrap_or_default();
     let mut metadata = json!({"name": configmap_name(&name), "labels": {"app.kubernetes.io/managed-by": "ocdeck"}});
     if let (Some(api), Some(kind), Some(uid)) = (text(workload, "/apiVersion"), text(workload, "/kind"), text(workload, "/metadata/uid")) {
@@ -161,9 +164,86 @@ fn java_of(container: &Value) -> &str {
     str_at(container, "/command/0").filter(|c| *c == "java" || c.ends_with("/java")).unwrap_or("java")
 }
 
+/// Ein Eintrag aus `env` für eine der `JVM_VARS`?
+fn is_jvm_var(entry: &Value) -> bool {
+    str_at(entry, "/name").is_some_and(|n| JVM_VARS.contains(&n))
+}
+
+impl Relay {
+    /// Der Weiterleiter an Stelle von `container`, der auf `ports` lauscht (nicht leer).
+    fn new(container: &Value, ports: Vec<u16>) -> Self {
+        let mut free = (FIRST_PORT..u16::MAX).filter(|p| !ports.contains(p));
+        Self {
+            tunnel: free.next().unwrap_or(FIRST_PORT),
+            health: free.next().unwrap_or(FIRST_PORT + 1),
+            ready: ready_port(container, ports[0]),
+            env: list(container, "/env").filter(|e| is_jvm_var(e)).cloned().collect(),
+            replaced: rework::save(container, &REPLACED),
+            ports,
+        }
+    }
+
+    /// Der Container im Patch zum Umleiten: Er startet den Weiterleiter statt der App.
+    fn in_place_of(&self, container: &Value) -> Value {
+        // Der Weiterleiter soll schnell stehen und den Pod wenig kosten: kleiner Heap, kleiner Stack
+        // je Thread (er hat einen je Verbindung), ein einfacher GC und nur der schnelle JIT. Ohne
+        // PerfData schreibt die JVM nichts nach /tmp.
+        let mut command: Vec<String> = [java_of(container), "-XX:+UseSerialGC", "-Xmx32m", "-Xss512k", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData", "-cp", MOUNT, CLASS_NAME]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        command.extend([self.tunnel, self.health, self.ready].iter().chain(&self.ports).map(u16::to_string));
+        // Erst nach drei Fehlschlägen nicht mehr bereit: Eine einzelne langsame Antwort (etwa wenn der
+        // Knoten ausgelastet ist oder Tunnel abbrechen, siehe `notReady` in `OcdeckRelay`) soll den
+        // Dienst nicht für alle unterbrechen.
+        let readiness = json!({
+            "httpGet": {"path": "/ocdeck/ready", "port": self.health},
+            "periodSeconds": 2,
+            "timeoutSeconds": 5,
+            "failureThreshold": 3,
+            "successThreshold": 1
+        });
+        let mut c = json!({
+            "name": text(container, "/name").unwrap_or_default(),
+            // Diese Variablen liest auch die JVM des Weiterleiters; ein anderer GC oder ein Agent der App
+            // brächte ihn zum Absturz. Leer verdeckt auch Werte aus `envFrom` und dem Image.
+            "env": JVM_VARS.iter().map(|n| rework::set_env(n, Some(""))).collect::<Vec<_>>(),
+            "volumeMounts": [{"name": VOLUME, "mountPath": MOUNT, "readOnly": true}]
+        });
+        // Von `REPLACED` setzt der Weiterleiter nur Befehl und Readiness-Probe; der Rest gehört zur App
+        // und fällt weg.
+        for key in REPLACED {
+            c[key] = Value::Null;
+        }
+        c["command"] = json!(command);
+        c["readinessProbe"] = rework::replacing(&readiness, container.get("readinessProbe"));
+        c
+    }
+
+    /// Die Einträge für `JVM_VARS` wie vorher, als Teil eines Strategic-Merge-Patches: Was es gab,
+    /// kommt genau so zurück, was fehlte, wird gelöscht.
+    fn original_env(&self) -> Vec<Value> {
+        JVM_VARS
+            .iter()
+            .map(|name| match self.env.iter().find(|e| str_at(e, "/name") == Some(*name)) {
+                Some(entry) => {
+                    let mut e = entry.clone();
+                    for key in ["value", "valueFrom"] {
+                        if e.get(key).is_none() {
+                            e[key] = Value::Null;
+                        }
+                    }
+                    e
+                }
+                None => rework::set_env(name, None),
+            })
+            .collect()
+    }
+}
+
 /// Der Patch (Strategic Merge) zum Umleiten und der alte Stand. `Ok(None)` als Patch: Es ist
 /// schon von diesem Nutzer umgeleitet.
-pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Value>, Before), Error> {
+fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Value>, Before), Error> {
     if crate::debug::is_active(workload) {
         return Err(Error::invalid("Im Dienst läuft gerade der Debugger. Erst das Debuggen beenden."));
     }
@@ -174,60 +254,23 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
         return Ok((None, b));
     }
     let container = kube::app_container(workload)?;
-    let name = text(container, "/name").unwrap_or_default();
-    let replicas = u64_at(workload, "/spec/replicas").or(Some(1));
     let ports = app_ports(container);
-    let mut old = Before { container: name.clone(), user: user.to_string(), since: now, replicas, ports: ports.clone(), ..Before::default() };
-    let mut patch = json!({"spec": {}});
-    if ports.is_empty() {
-        patch["spec"]["replicas"] = json!(0);
-    } else {
-        let mut free = (FIRST_PORT..u16::MAX).filter(|p| !ports.contains(p));
-        old.tunnel = free.next().unwrap_or(FIRST_PORT);
-        old.health = free.next().unwrap_or(FIRST_PORT + 1);
-        old.ready = ready_port(container, ports[0]);
-        old.command = container.get("command").cloned();
-        old.args = container.get("args").cloned();
-        old.readiness = container.get("readinessProbe").cloned();
-        old.liveness = container.get("livenessProbe").cloned();
-        old.startup = container.get("startupProbe").cloned();
-        old.lifecycle = container.get("lifecycle").cloned();
-        old.env = list(container, "/env").filter(|e| str_at(e, "/name").is_some_and(|n| JVM_VARS.contains(&n))).cloned().collect();
-        let mut command: Vec<String> = [java_of(container), "-XX:+UseSerialGC", "-Xmx32m", "-Xss512k", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData", "-cp", MOUNT, CLASS_NAME]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        command.extend([old.tunnel, old.health, old.ready].iter().chain(ports.iter()).map(u16::to_string));
-        // Erst nach drei Fehlschlägen nicht mehr bereit: Eine einzelne langsame Antwort (etwa wenn der
-        // Knoten ausgelastet ist oder Tunnel abbrechen, siehe `notReady` in `OcdeckRelay`) soll den
-        // Dienst nicht für alle unterbrechen.
-        let readiness = json!({
-            "httpGet": {"path": "/ocdeck/ready", "port": old.health},
-            "periodSeconds": 2,
-            "timeoutSeconds": 5,
-            "failureThreshold": 3,
-            "successThreshold": 1
-        });
-        let c = json!({
-            "name": name,
-            "command": command,
-            "args": null,
-            "readinessProbe": rework::replacing(&readiness, container.get("readinessProbe")),
-            "livenessProbe": null,
-            "startupProbe": null,
-            "lifecycle": null,
-            // Diese Variablen liest auch die JVM des Weiterleiters; ein anderer GC oder ein Agent der App
-            // brächte ihn zum Absturz. Leer verdeckt auch Werte aus `envFrom` und dem Image.
-            "env": JVM_VARS.iter().map(|n| rework::set_env(n, Some(""))).collect::<Vec<_>>(),
-            "volumeMounts": [{"name": VOLUME, "mountPath": MOUNT, "readOnly": true}]
-        });
+    let relay = (!ports.is_empty()).then(|| Relay::new(container, ports));
+    let mut patch = json!({"spec": {"replicas": 0}});
+    if let Some(relay) = &relay {
         let cm = configmap_name(&text(workload, "/metadata/name").unwrap_or_default());
-        patch["spec"]["replicas"] = json!(1);
-        patch["spec"]["template"] = json!({"spec": {
-            "containers": [c],
+        patch["spec"] = json!({"replicas": 1, "template": {"spec": {
+            "containers": [relay.in_place_of(container)],
             "volumes": [{"name": VOLUME, "configMap": {"name": cm}}]
-        }});
+        }}});
     }
+    let old = Before {
+        container: text(container, "/name").unwrap_or_default(),
+        user: user.to_string(),
+        since: now,
+        replicas: u64_at(workload, "/spec/replicas").or(Some(1)),
+        relay,
+    };
     old.remember(&mut patch);
     Ok((Some(patch), old))
 }
@@ -235,31 +278,21 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
 /// Der Patch zum Zurückholen: alles wie vorher, Annotation weg. Findet sich weder der gemerkte
 /// Container noch einer mit dem Weiterleiter, kommen trotzdem Anzahl, Volume und Annotation zurück.
 /// `None`: Es ist nicht umgeleitet.
-pub fn stop_patch(workload: &Value) -> Option<Value> {
+fn stop_patch(workload: &Value) -> Option<Value> {
     let old = Before::of(workload)?;
     let mut patch = json!({"spec": {}});
     if let Some(r) = old.replicas {
         patch["spec"]["replicas"] = json!(r);
     }
-    if !old.ports.is_empty() {
+    if let Some(relay) = &old.relay {
         let mut spec = json!({"volumes": [{"name": VOLUME, "$patch": "delete"}]});
         if let Some(current) = rework::container(workload, Some(&old.container), runs_relay) {
             let mut c = json!({
                 "name": text(current, "/name").unwrap_or_default(),
-                "env": original_env(&old),
+                "env": relay.original_env(),
                 "volumeMounts": [{"mountPath": MOUNT, "$patch": "delete"}]
             });
-            let fields = [
-                ("command", &old.command),
-                ("args", &old.args),
-                ("readinessProbe", &old.readiness),
-                ("livenessProbe", &old.liveness),
-                ("startupProbe", &old.startup),
-                ("lifecycle", &old.lifecycle),
-            ];
-            for (key, saved) in fields {
-                c[key] = rework::restore(saved.as_ref(), current.get(key));
-            }
+            rework::restore_fields(&mut c, &REPLACED, &relay.replaced, current);
             spec["containers"] = json!([c]);
         }
         patch["spec"]["template"] = json!({"spec": spec});
@@ -268,34 +301,14 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
     Some(patch)
 }
 
-/// Die Einträge für `JVM_VARS` wie vorher, als Teil eines Strategic-Merge-Patches: Was es gab,
-/// kommt genau so zurück, was fehlte, wird gelöscht.
-fn original_env(old: &Before) -> Vec<Value> {
-    JVM_VARS
-        .iter()
-        .map(|name| match old.env.iter().find(|e| str_at(e, "/name") == Some(*name)) {
-            Some(entry) => {
-                let mut e = entry.clone();
-                for key in ["value", "valueFrom"] {
-                    if e.get(key).is_none() {
-                        e[key] = Value::Null;
-                    }
-                }
-                e
-            }
-            None => json!({"name": name, "$patch": "delete"}),
-        })
-        .collect()
-}
-
 /// Der Container, wie er ohne Umleitung aussieht: Befehl, Argumente und Variablen der JVM aus der Annotation.
 pub fn original_container(workload: &Value) -> Result<Value, Error> {
     let mut container = kube::app_container(workload)?.clone();
-    let old = Before::of(workload).filter(|b| !b.ports.is_empty());
-    if let (Some(old), Some(obj)) = (old, container.as_object_mut()) {
-        for (key, value) in [("command", old.command), ("args", old.args)] {
-            match value {
-                Some(v) => obj.insert(key.into(), v),
+    let relay = Before::of(workload).and_then(|b| b.relay);
+    if let (Some(relay), Some(obj)) = (relay, container.as_object_mut()) {
+        for key in ["command", "args"] {
+            match relay.replaced.get(key) {
+                Some(v) => obj.insert(key.into(), v.clone()),
                 None => obj.remove(key),
             };
         }
@@ -303,8 +316,8 @@ pub fn original_container(workload: &Value) -> Result<Value, Error> {
             mounts.retain(|m| str_at(m, "/mountPath") != Some(MOUNT));
         }
         if let Some(env) = obj.get_mut("env").and_then(Value::as_array_mut) {
-            env.retain(|e| !str_at(e, "/name").is_some_and(|n| JVM_VARS.contains(&n)));
-            env.extend(old.env.iter().cloned());
+            env.retain(|e| !is_jvm_var(e));
+            env.extend(relay.env.iter().cloned());
         }
     }
     Ok(container)
@@ -339,8 +352,22 @@ pub fn relay_problem(pods: &[Value]) -> Option<String> {
     None
 }
 
+/// Leitet den Workload um, wie er in `workload` steht: erst die ConfigMap mit dem Weiterleiter, dann
+/// der Patch. Hat derselbe Nutzer schon umgeleitet, bleibt alles, wie es ist. Gibt den Stand von
+/// vorher zurück.
+pub async fn redirect(oc: &Oc, w: &WorkloadRef, workload: &Value, user: &str, scratch: &Path) -> Result<Before, Error> {
+    let (patch, old) = start_patch(workload, user, now_ms())?;
+    if let Some(patch) = patch {
+        if old.relay.is_some() {
+            put_configmap(oc, w, workload, scratch).await?;
+        }
+        rework::apply(oc, w, &patch).await?;
+    }
+    Ok(old)
+}
+
 /// Legt die ConfigMap mit dem Weiterleiter an oder bringt sie auf den Stand dieser Version.
-pub async fn put_configmap(oc: &Oc, w: &WorkloadRef, workload: &Value, scratch: &Path) -> Result<(), Error> {
+async fn put_configmap(oc: &Oc, w: &WorkloadRef, workload: &Value, scratch: &Path) -> Result<(), Error> {
     let file = scratch.join(format!("relay-{}.json", uuid::Uuid::new_v4().simple()));
     crate::disk::write_private(&file, configmap(workload).to_string().as_bytes())?;
     let path = file.display().to_string();
@@ -349,7 +376,7 @@ pub async fn put_configmap(oc: &Oc, w: &WorkloadRef, workload: &Value, scratch: 
     result.map(|_| ())
 }
 
-pub async fn delete_configmap(oc: &Oc, w: &WorkloadRef) {
+async fn delete_configmap(oc: &Oc, w: &WorkloadRef) {
     let name = configmap_name(w.name());
     let _ = oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["delete", "configmap", &name], &["--ignore-not-found", "--wait=false"])).await;
 }
@@ -370,7 +397,7 @@ pub async fn restore(oc: &Oc, w: &WorkloadRef, expected: Option<(&str, u64)>) ->
     delete_configmap(oc, w).await;
     // Ein StatefulSet ersetzt einen Pod, der nicht bereit ist, nicht von selbst durch das alte
     // Template; der Weiterleiter ist ohne ocdeck nie bereit. Also seine Pods löschen.
-    if w.kind() == WorkloadKind::StatefulSet && !old.ports.is_empty() {
+    if w.kind() == WorkloadKind::StatefulSet && old.relay.is_some() {
         if let Err(e) = delete_relay_pods(oc, w, &workload).await {
             return Ok(Some(format!(
                 "{} ist zurück im Cluster, aber die Pods mit dem Weiterleiter ließen sich nicht löschen; das StatefulSet ersetzt sie nicht von selbst. {}",
@@ -439,9 +466,10 @@ mod tests {
         let w = workload();
         let (patch, old) = start_patch(&w, "anna", 42).unwrap();
         let patch = patch.unwrap();
-        assert_eq!(old.ports, vec![8080, 8081]);
-        assert_eq!(old.ready, 8081, "benannter Port der Readiness-Probe fehlt in ports, also die der Liveness-Probe");
-        assert_eq!((old.tunnel, old.health), (47990, 47991));
+        let relay = old.relay.clone().unwrap();
+        assert_eq!(relay.ports, vec![8080, 8081]);
+        assert_eq!(relay.ready, 8081, "benannter Port der Readiness-Probe fehlt in ports, also die der Liveness-Probe");
+        assert_eq!((relay.tunnel, relay.health), (47990, 47991));
         assert_eq!(old.replicas, Some(3));
         let c = &patch["spec"]["template"]["spec"]["containers"][0];
         let command: Vec<&str> = c["command"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -454,10 +482,13 @@ mod tests {
         assert_eq!(patch["spec"]["template"]["spec"]["volumes"][0]["configMap"]["name"], "ocdeck-relay-orders-api");
         assert_eq!(c["env"][0], json!({"name": "JAVA_TOOL_OPTIONS", "value": "", "valueFrom": null}));
         assert_eq!(c["env"].as_array().unwrap().len(), 3);
-        assert_eq!(old.env, vec![json!({"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"configMapKeyRef": {"name": "jvm", "key": "opts"}}})]);
-        let saved: Before = serde_json::from_str(patch["metadata"]["annotations"][rework::REDIRECT].as_str().unwrap()).unwrap();
-        assert_eq!(saved, old);
-        assert_eq!(saved.lifecycle, w["spec"]["template"]["spec"]["containers"][0].get("lifecycle").cloned());
+        assert_eq!(relay.env, vec![json!({"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"configMapKeyRef": {"name": "jvm", "key": "opts"}}})]);
+        assert_eq!(Before::of(&patch), Some(old));
+        // In der Annotation stehen alle Felder flach nebeneinander, wie jede Version von ocdeck sie liest.
+        let saved: Value = serde_json::from_str(patch["metadata"]["annotations"][rework::REDIRECT].as_str().unwrap()).unwrap();
+        assert_eq!((&saved["user"], &saved["ports"], &saved["tunnel"]), (&json!("anna"), &json!([8080, 8081]), &json!(47990)));
+        assert_eq!(saved["lifecycle"], w["spec"]["template"]["spec"]["containers"][0]["lifecycle"]);
+        assert!(saved.get("args").is_none(), "fehlte vorher");
     }
 
     #[test]
@@ -511,13 +542,16 @@ mod tests {
         let w = json!({"metadata": {"name": "worker"}, "spec": {"replicas": 2, "template": {"spec": {"containers": [{"name": "w"}]}}}});
         let (patch, old) = start_patch(&w, "anna", 1).unwrap();
         let patch = patch.unwrap();
-        assert!(old.ports.is_empty());
+        assert_eq!(old.relay, None);
         assert_eq!(patch["spec"]["replicas"], 0);
         assert!(patch["spec"].get("template").is_none());
         let mut w2 = w.clone();
-        w2["metadata"]["annotations"] = json!({rework::REDIRECT: serde_json::to_string(&old).unwrap()});
+        w2["metadata"]["annotations"] = patch["metadata"]["annotations"].clone();
         assert_eq!(stop_patch(&w2).unwrap(), json!({"metadata": {"annotations": {rework::REDIRECT: null}}, "spec": {"replicas": 2}}));
         assert!(mark(&w2).unwrap().stopped_only);
+        // So steht es da, wenn eine andere Version von ocdeck die Pods gestoppt hat.
+        w2["metadata"]["annotations"][rework::REDIRECT] = json!(r#"{"container":"w","user":"ben","since":1,"replicas":2,"ports":[],"ready":0,"tunnel":0,"health":0}"#);
+        assert_eq!(Before::of(&w2).unwrap().relay, None);
     }
 
     #[test]

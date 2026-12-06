@@ -4,6 +4,9 @@
 //! der Patch zum Zurückholen, auch nach einem Neustart von ocdeck, von einem anderen ocdeck aus und
 //! wenn jemand den Workload inzwischen geändert hat.
 
+use std::collections::BTreeMap;
+
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::{
@@ -43,6 +46,11 @@ pub trait Remembered: Sized {
     }
 }
 
+/// `Remembered::encode` für einen Stand, der als JSON in seiner Annotation steht.
+pub fn to_json(state: &impl Serialize) -> String {
+    serde_json::to_string(state).expect("Text und JSON-Werte lassen sich immer als JSON schreiben")
+}
+
 /// Der umgebaute Container im Pod-Template: der mit dem gemerkten Namen, sonst der erste, an dem
 /// der Umbau noch zu sehen ist (`shows`). So bleibt er zu finden, wenn er inzwischen anders heißt
 /// oder sein Name nicht in der Annotation steht.
@@ -50,9 +58,22 @@ pub fn container<'a>(workload: &'a Value, name: Option<&str>, shows: fn(&Value) 
     name.and_then(|n| kube::named(workload, CONTAINERS, n)).or_else(|| list(workload, CONTAINERS).find(|c| shows(c)))
 }
 
+/// Die Felder `keys` des Containers, wie sie vor dem Umbau stehen; was fehlt, fehlt auch hier.
+pub fn save(container: &Value, keys: &[&str]) -> BTreeMap<String, Value> {
+    keys.iter().filter_map(|key| Some((key.to_string(), container.get(*key)?.clone()))).collect()
+}
+
+/// Setzt die Felder `keys` im Container `c` des Patches, der zurückholt, auf den Stand von vorher
+/// (`saved`, siehe `restore`); `current` ist der Container, wie er gerade dasteht.
+pub fn restore_fields(c: &mut Value, keys: &[&str], saved: &BTreeMap<String, Value>, current: &Value) {
+    for key in keys {
+        c[*key] = restore(saved.get(*key), current.get(*key));
+    }
+}
+
 /// Ein Feld des Containers für den Patch, der zurückholt: wie es vorher war (`saved`), an Stelle
 /// dessen, was gerade dasteht (`current`); fehlte es vorher, wird es gelöscht.
-pub fn restore(saved: Option<&Value>, current: Option<&Value>) -> Value {
+fn restore(saved: Option<&Value>, current: Option<&Value>) -> Value {
     saved.map_or(Value::Null, |v| replacing(v, current))
 }
 
@@ -133,6 +154,16 @@ mod tests {
         assert_eq!(restore(Some(&probe), None), probe);
         assert_eq!(restore(Some(&json!(["java", "-jar"])), Some(&json!(["sh"]))), json!(["java", "-jar"]));
         assert_eq!(restore(None, Some(&probe)), Value::Null);
+    }
+
+    #[test]
+    fn saved_fields_come_back_and_new_ones_go() {
+        let keys = ["command", "livenessProbe", "startupProbe"];
+        let saved = save(&json!({"name": "app", "command": ["java"], "livenessProbe": {"tcpSocket": {"port": 8080}}}), &keys);
+        assert_eq!(saved.keys().collect::<Vec<_>>(), ["command", "livenessProbe"]);
+        let mut c = json!({"name": "app"});
+        restore_fields(&mut c, &keys, &saved, &json!({"name": "app", "command": ["sh"], "startupProbe": {"exec": {}}}));
+        assert_eq!(c, json!({"name": "app", "command": ["java"], "livenessProbe": {"tcpSocket": {"port": 8080}}, "startupProbe": null}));
     }
 
     #[test]
