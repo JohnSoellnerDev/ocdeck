@@ -6,7 +6,7 @@
 
 use std::{
     collections::VecDeque,
-    process::{ExitStatus, Stdio},
+    process::{ExitStatus, Output, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -16,14 +16,22 @@ use std::{
 
 use serde::Serialize;
 use tokio::{
-    process::{Child, Command},
+    io::AsyncReadExt,
+    process::{Child, ChildStderr, Command},
     sync::broadcast,
+    task::JoinHandle,
 };
 
 use crate::{events::Event, Error, ErrorKind};
 
 const LOG_CAPACITY: usize = 200;
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(25);
+/// So viel Fehlerausgabe behält `Stderr`: genug für jede Meldung von `oc`. Den Rest liest es und
+/// verwirft ihn, damit ein gesprächiger Befehl den Speicher nicht füllt.
+const STDERR_CAP: usize = 16 * 1024;
+/// So lange wartet `Stderr::text` nach dem Ende von `oc` auf den Rest der Fehlerausgabe. Hält ein
+/// Kindprozess die Pipe offen, zählt, was bis dahin kam.
+const STDERR_REST: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CommandRecord {
@@ -159,6 +167,12 @@ impl LogEntry {
             self.log.finish(self.id, exit_code, self.started.elapsed(), error);
         }
     }
+
+    /// Trägt das Ende mit `error` ein und gibt den Fehler weiter.
+    pub fn fail(&mut self, exit_code: Option<i32>, error: Error) -> Error {
+        self.finish(exit_code, Some(error.message.clone()));
+        error
+    }
 }
 
 impl Drop for LogEntry {
@@ -266,8 +280,7 @@ impl Oc {
             Ok(child) => Ok((child, entry)),
             Err(e) => {
                 let message = format!("`{}` ließ sich nicht starten: {e}", self.bin);
-                entry.finish(None, Some(message.clone()));
-                Err(Error::new(ErrorKind::NotInstalled, message))
+                Err(entry.fail(None, Error::new(ErrorKind::NotInstalled, message)))
             }
         }
     }
@@ -297,27 +310,71 @@ impl Oc {
         explain: impl FnOnce(&str, ExitStatus) -> Error,
     ) -> Result<Vec<u8>, Error> {
         let (child, mut entry) = self.start(args, |_| {})?;
-        let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => {
-                let message = format!("Fehler beim Warten auf oc: {e}");
-                entry.finish(None, Some(message.clone()));
-                return Err(Error::other(message));
+        let too_slow = format!("Keine Antwort nach {} Sekunden", limit.as_secs());
+        let output = wait_output(child, &mut entry, limit, too_slow, explain).await?;
+        entry.finish(output.status.code(), None);
+        Ok(output.stdout)
+    }
+}
+
+/// Wartet höchstens `limit` auf das Ende von `child` und sammelt seine Ausgaben. `too_slow` ist die
+/// Meldung, wenn die Zeit abläuft; scheitert der Befehl, deutet `explain` seine Fehlerausgabe. Jedes
+/// Scheitern steht im Protokoll, das Ende eines gelungenen Befehls trägt der Aufrufer ein.
+pub async fn wait_output(
+    child: Child,
+    entry: &mut LogEntry,
+    limit: Duration,
+    too_slow: String,
+    explain: impl FnOnce(&str, ExitStatus) -> Error,
+) -> Result<Output, Error> {
+    let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(e)) => return Err(entry.fail(None, waiting_failed(e))),
+        Err(_) => return Err(entry.fail(None, Error::new(ErrorKind::Unreachable, too_slow))),
+    };
+    if output.status.success() {
+        Ok(output)
+    } else {
+        Err(entry.fail(output.status.code(), explain(&String::from_utf8_lossy(&output.stderr), output.status)))
+    }
+}
+
+/// Der Fehler, wenn schon das Warten auf `oc` scheitert.
+pub fn waiting_failed(e: std::io::Error) -> Error {
+    Error::other(format!("Fehler beim Warten auf oc: {e}"))
+}
+
+/// Die Fehlerausgabe eines laufenden `oc`, davon höchstens `STDERR_CAP` Bytes. Gelesen wird sie bis
+/// zum Ende, sonst hinge der Prozess an einer vollen Pipe.
+pub struct Stderr {
+    kept: Arc<Mutex<Vec<u8>>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl Stderr {
+    pub fn drain(mut stderr: ChildStderr) -> Self {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let filled = kept.clone();
+        let reader = tokio::spawn(async move {
+            let mut buffer = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buffer).await {
+                if n == 0 {
+                    break;
+                }
+                let mut kept = filled.lock().unwrap();
+                let room = STDERR_CAP.saturating_sub(kept.len());
+                kept.extend_from_slice(&buffer[..n.min(room)]);
             }
-            Err(_) => {
-                let message = format!("Keine Antwort nach {} Sekunden", limit.as_secs());
-                entry.finish(None, Some(message.clone()));
-                return Err(Error::new(ErrorKind::Unreachable, message));
-            }
-        };
-        if output.status.success() {
-            entry.finish(output.status.code(), None);
-            Ok(output.stdout)
-        } else {
-            let error = explain(&String::from_utf8_lossy(&output.stderr), output.status);
-            entry.finish(output.status.code(), Some(error.message.clone()));
-            Err(error)
+        });
+        Self { kept, reader: Some(reader) }
+    }
+
+    /// Die Fehlerausgabe, nachdem `oc` beendet ist.
+    pub async fn text(&mut self) -> String {
+        if let Some(reader) = self.reader.take() {
+            let _ = tokio::time::timeout(STDERR_REST, reader).await;
         }
+        String::from_utf8_lossy(&self.kept.lock().unwrap()).into_owned()
     }
 }
 

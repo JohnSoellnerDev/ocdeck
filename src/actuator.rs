@@ -13,7 +13,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -28,7 +28,7 @@ use tokio::{
 
 use crate::{
     kube::{self, is_true, list, port_at, str_at, text, WorkloadRef},
-    oc::{classify, tidy_stderr, LogEntry, Oc},
+    oc::{classify, tidy_stderr, LogEntry, Oc, Stderr},
     rework::{self, Remembered},
     Error, ErrorKind,
 };
@@ -426,18 +426,7 @@ async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote:
     let (mut child, mut entry) = oc.start(&args, |_| {})?;
     // Beide Ausgaben müssen gelesen werden, solange oc läuft: Schreibt es in eine geschlossene Leitung, endet es.
     let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
-    let errors = Arc::new(Mutex::new(String::new()));
-    let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
-    let collected = errors.clone();
-    let err_task = tokio::spawn(async move {
-        while let Ok(Some(line)) = err.next_line().await {
-            let mut all = collected.lock().unwrap();
-            if all.len() < 4096 {
-                all.push_str(&line);
-                all.push('\n');
-            }
-        }
-    });
+    let mut stderr = Stderr::drain(child.stderr.take().expect("stderr ist umgeleitet"));
     let ready = tokio::time::timeout(TUNNEL_TIMEOUT, async {
         while let Ok(Some(line)) = out.next_line().await {
             if let Some(port) = forwarded_port(&line) {
@@ -452,16 +441,13 @@ async fn open_tunnel(oc: &Oc, context: &str, namespace: &str, pod: &str, remote:
         return Ok(Tunnel { child, local, _entry: entry });
     }
     let _ = child.kill().await;
-    // Nach dem Ende von oc liest die Aufgabe noch den Rest der Fehlerausgabe.
-    let _ = tokio::time::timeout(Duration::from_secs(1), err_task).await;
-    let stderr = errors.lock().unwrap().clone();
+    let stderr = stderr.text().await;
     let error = match tidy_stderr(&stderr) {
         m if !m.is_empty() => Error::new(classify(&stderr), m),
         _ if ready.is_err() => Error::new(ErrorKind::Unreachable, "Der Forward kam nicht zustande."),
         _ => Error::other("Der Forward endete sofort."),
     };
-    entry.finish(None, Some(error.message.clone()));
-    Err(error)
+    Err(entry.fail(None, error))
 }
 
 impl Tunnel {
