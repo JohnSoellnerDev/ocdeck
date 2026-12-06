@@ -174,7 +174,7 @@
     // gilt dann nicht mehr.
     if (!(await load([dir]))) return;
     const listing = dirs[dir];
-    // Fehlt sie trotzdem, hat die Ansicht inzwischen neu begonnen.
+    // Fehlt sie trotzdem, hat die Ansicht inzwischen neu begonnen oder ein neuerer Abruf den Ordner übernommen.
     if (!listing) return;
     const entry = listing.entries.find((x) => x.name === baseName(path));
     if (!entry) {
