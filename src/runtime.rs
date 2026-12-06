@@ -1,8 +1,8 @@
 //! Wie die Befehlszeile und die Fenster-Hülle ein schon laufendes ocdeck finden und ansprechen.
 //!
-//! Beim Start schreibt ocdeck Port und Token in `runtime.json` im Einstellungsordner (nur für den
-//! eigenen Nutzer lesbar). Wer sie liest, spricht ocdeck über dieselbe Schnittstelle an wie die
-//! Oberfläche und bekommt dieselben Antworten.
+//! Beim Start schreibt ocdeck Port, Token und Version in `runtime.json` im Einstellungsordner (nur
+//! für den eigenen Nutzer lesbar). Wer sie liest, spricht ocdeck über dieselbe Schnittstelle an wie
+//! die Oberfläche und bekommt dieselben Antworten; lesen will der Client nur die derselben Version.
 
 use std::{
     fs, io,
@@ -31,7 +31,13 @@ pub struct Runtime {
     pub port: u16,
     pub token: String,
     pub pid: u32,
+    /// Leer, wenn ein älteres ocdeck die Datei schrieb.
+    #[serde(default)]
+    pub version: String,
 }
+
+/// Die Version dieses Programms, wie sie ein ocdeck beim Start in `runtime.json` schreibt.
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn file(dir: &Path) -> PathBuf {
     dir.join("runtime.json")
@@ -107,13 +113,27 @@ impl Runtime {
         self.post("/api/quit").await
     }
 
-    /// Eine Anfrage, aus deren Antwort der Aufrufer nichts braucht.
+    /// Eine Anfrage, aus deren Antwort der Aufrufer nichts braucht. Sie geht auch an eine andere
+    /// Version, damit sich die beenden lässt.
     async fn post(&self, path: &str) -> Result<(), Error> {
-        self.call::<IgnoredAny>("POST", path).await.map(drop)
+        self.send::<IgnoredAny>("POST", path).await.map(drop)
+    }
+
+    /// Eine Anfrage, deren Antwort der Aufrufer liest.
+    async fn call<T: DeserializeOwned>(&self, method: &str, path: &str) -> Result<T, Error> {
+        // Die Antwort einer anderen Version passt vielleicht nicht in die Typen dieses Programms, und
+        // das zeigte sich erst, wenn ocdeck die Aktion schon ausgeführt hat.
+        if self.version != VERSION {
+            let running = if self.version.is_empty() { "eine ältere Version von ocdeck".to_string() } else { format!("ocdeck {}", self.version) };
+            return Err(Error::invalid(format!(
+                "Im Hintergrund läuft {running}, dieses Programm ist {VERSION}. `ocdeck quit` beendet es samt seinen Forwards; danach startet der nächste Befehl diese Version."
+            )));
+        }
+        self.send(method, path).await
     }
 
     /// Eine Anfrage, bei der alles außer Status 200 ein Fehler ist, mit der Meldung von ocdeck.
-    async fn call<T: DeserializeOwned>(&self, method: &str, path: &str) -> Result<T, Error> {
+    async fn send<T: DeserializeOwned>(&self, method: &str, path: &str) -> Result<T, Error> {
         #[derive(Deserialize)]
         struct Failed {
             error: Message,
@@ -198,5 +218,17 @@ mod tests {
             },
         }));
         assert_eq!(run.workload.target(), "deployment/orders-api");
+    }
+
+    #[tokio::test]
+    async fn the_client_asks_another_version_nothing_it_has_to_read() {
+        // Auf Port 0 antwortet niemand: Ginge die Anfrage hinaus, käme „antwortet nicht“ zurück.
+        let rt = |version: &str| Runtime { port: 0, token: "t".into(), pid: 1, version: version.into() };
+        let older = rt("").start_profile("p1").await.err().unwrap().to_string();
+        assert!(older.starts_with("Im Hintergrund läuft eine ältere Version von ocdeck, dieses Programm ist") && older.contains("`ocdeck quit`"), "{older}");
+        let other = rt("0.1.0").profiles().await.unwrap_err().to_string();
+        assert!(other.starts_with("Im Hintergrund läuft ocdeck 0.1.0,"), "{other}");
+        // Was nichts liest, geht auch an eine andere Version, damit sie sich beenden lässt.
+        assert!(rt("0.1.0").quit().await.unwrap_err().to_string().contains("antwortet nicht"));
     }
 }
