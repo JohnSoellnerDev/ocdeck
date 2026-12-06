@@ -627,8 +627,8 @@ Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
 
 - `src/oc.rs` startet `oc` und führt das Befehlsprotokoll. `src/error.rs` ist der Fehlertyp; seine
   Art sagt der Oberfläche, was zu tun ist (etwa neu anmelden), und bestimmt den HTTP-Status.
-- `src/kube.rs` holt Kubernetes-Objekte über `oc`, liest ihr JSON, prüft Namen und baut die
-  `oc`-Argumente für Workloads und Container; alles Weitere steht darauf.
+- `src/kube/` holt Kubernetes-Objekte über `oc` und liest ihr JSON (`mod.rs`); `names.rs` prüft
+  Namen und baut die `oc`-Argumente für Workloads und Container. Alles Weitere steht darauf.
 - `src/cluster/` baut daraus, was die Oberfläche zeigt: Anmeldung, Kontexte, Namespaces und
   Workloads in `mod.rs`, Pods in `pods.rs`, Services und Routes in `network.rs`, ConfigMaps und
   Secrets in `config.rs`. `diagnose.rs` sagt, warum ein Pod nicht läuft.
