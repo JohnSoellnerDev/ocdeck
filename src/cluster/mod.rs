@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    kube::{self, items, list, str_at, text, u64_at},
+    kube::{self, items, list, str_at, text, u64_at, WorkloadKind},
     oc::Oc,
     Error, ErrorKind,
 };
@@ -39,8 +39,7 @@ pub struct NamespaceInfo {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct WorkloadInfo {
-    /// "deploy", "sts" oder "dc".
-    pub kind: &'static str,
+    pub kind: WorkloadKind,
     pub name: String,
     pub replicas: u64,
     pub ready: u64,
@@ -91,7 +90,7 @@ fn parse_namespaces(v: &Value) -> Vec<NamespaceInfo> {
     out
 }
 
-fn parse_workloads(v: &Value, kind: &'static str) -> Vec<WorkloadInfo> {
+fn parse_workloads(v: &Value, kind: WorkloadKind) -> Vec<WorkloadInfo> {
     items(v)
         .filter_map(|w| {
             Some(WorkloadInfo {
@@ -138,16 +137,13 @@ pub async fn namespaces(
 }
 
 /// Deployments und StatefulSets, auf OpenShift zusätzlich DeploymentConfigs.
-/// Fehlt für eine der Arten das Recht, bleibt sie einfach weg.
+/// Fehlt für StatefulSets oder DeploymentConfigs das Recht, bleiben sie einfach weg.
 pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool) -> Result<Vec<WorkloadInfo>, Error> {
-    let mut out = parse_workloads(&kube::get_json(oc, context, namespace, &["deployments.apps"]).await?, "deploy");
-    if let Ok(v) = kube::get_json(oc, context, namespace, &["statefulsets.apps"]).await {
-        out.extend(parse_workloads(&v, "sts"));
-    }
+    let get = |kind: WorkloadKind| async move { Ok::<_, Error>(parse_workloads(&kube::get_json(oc, context, namespace, &[kind.plural()]).await?, kind)) };
+    let mut out = get(WorkloadKind::Deployment).await?;
+    out.extend(get(WorkloadKind::StatefulSet).await.unwrap_or_default());
     if openshift {
-        if let Ok(v) = kube::get_json(oc, context, namespace, &["deploymentconfigs.apps.openshift.io"]).await {
-            out.extend(parse_workloads(&v, "dc"));
-        }
+        out.extend(get(WorkloadKind::DeploymentConfig).await.unwrap_or_default());
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
@@ -203,8 +199,9 @@ mod tests {
         let json = json!({"items": [{"metadata": {"name": "payment-api"}, "spec": {"replicas": 2,
             "template": {"spec": {"containers": [{"image": "registry.example/payment-api:1.42.0"}]}}},
             "status": {"readyReplicas": 1}}]});
-        let w = parse_workloads(&json, "deploy").remove(0);
-        assert_eq!((w.kind, w.replicas, w.ready), ("deploy", 2, 1));
+        let w = parse_workloads(&json, WorkloadKind::Deployment).remove(0);
+        assert_eq!((w.kind, w.replicas, w.ready), (WorkloadKind::Deployment, 2, 1));
+        assert_eq!(serde_json::to_value(&w).unwrap()["kind"], "deploy");
         assert_eq!(w.images, vec!["registry.example/payment-api:1.42.0"]);
     }
 }

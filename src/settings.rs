@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{disk, Error, ErrorKind};
+use crate::{disk, kube::WorkloadRef, Error, ErrorKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Favorite {
@@ -59,6 +59,13 @@ pub struct LocalSetup {
     /// Ports der App im Pod, die auf dem Rechner anders liegen.
     #[serde(default)]
     pub ports: BTreeMap<u16, u16>,
+}
+
+impl LocalSetup {
+    /// `None` nur, wenn jemand die Einstellungen von Hand verdorben hat.
+    pub fn workload(&self) -> Option<WorkloadRef> {
+        WorkloadRef::parse(&self.context, &self.namespace, &self.target)
+    }
 }
 
 impl Default for Settings {

@@ -27,7 +27,8 @@ use crate::{
     events::Event,
     forward::Extra,
     hosts::{self, Target},
-    intellij, kube,
+    intellij,
+    kube::{self, WorkloadRef},
     local::{self, HostRoute, Link},
     oc::now_ms,
     server::App,
@@ -104,9 +105,8 @@ pub struct LinkState {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Run {
     pub id: String,
-    pub context: String,
-    pub namespace: String,
-    pub target: String,
+    #[serde(flatten)]
+    pub workload: WorkloadRef,
     pub env_file: String,
     pub links: Vec<LinkState>,
     /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel.
@@ -162,20 +162,14 @@ impl Runs {
     }
 }
 
-/// `orders-api` aus `deployment/orders-api`.
-fn workload_name(target: &str) -> &str {
-    target.rsplit('/').next().unwrap_or(target)
-}
-
 /// Eine Kennung für einen neuen lokalen Start: der Name des Workloads, bei Bedarf mit Namespace.
-pub fn new_id(setups: &BTreeMap<String, LocalSetup>, context: &str, namespace: &str, target: &str) -> String {
-    if let Some((id, _)) = setups.iter().find(|(_, s)| s.context == context && s.namespace == namespace && s.target == target) {
+pub fn new_id(setups: &BTreeMap<String, LocalSetup>, w: &WorkloadRef) -> String {
+    if let Some((id, _)) = setups.iter().find(|(_, s)| s.workload().as_ref() == Some(w)) {
         return id.clone();
     }
-    let name = workload_name(target);
     let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>();
-    let base = clean(name);
-    let mut candidates = vec![base.clone(), format!("{base}-{}", clean(namespace))];
+    let base = clean(&w.name);
+    let mut candidates = vec![base.clone(), format!("{base}-{}", clean(&w.namespace))];
     candidates.extend((2..100).map(|n| format!("{base}-{n}")));
     candidates.into_iter().find(|c| !setups.contains_key(c)).unwrap_or(base)
 }
@@ -208,9 +202,9 @@ pub struct Computed {
 
 /// Holt alles aus dem Cluster und rechnet den lokalen Start aus. Neue lokale Ports für Dienste
 /// werden gemerkt, damit die Adressen über die Starts hinweg gleich bleiben.
-pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target: &str, ports: &BTreeMap<u16, u16>) -> Result<Computed, Error> {
-    let oc = &app.oc;
-    let workload = kube::get_json(oc, context, namespace, &[target]).await?;
+pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16, u16>) -> Result<Computed, Error> {
+    let (oc, context, namespace) = (&app.oc, w.context.as_str(), w.namespace.as_str());
+    let workload = w.get(oc).await?;
     let container = takeover::original_container(&workload).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
     let (configmap_names, secret_names) = local::sources(&workload, &container);
     let get = |kind: &'static str, name: String| async move {
@@ -296,7 +290,8 @@ pub async fn compute(app: &App, id: &str, context: &str, namespace: &str, target
 }
 
 /// Schreibt Env-Datei und Dateien aus dem Pod.
-pub fn write(computed: &Computed, context: &str, namespace: &str, target: &str) -> Result<(), Error> {
+pub fn write(computed: &Computed, w: &WorkloadRef) -> Result<(), Error> {
+    let (target, namespace, context) = (w.target(), &w.namespace, &w.context);
     let header = format!(
         "ocdeck: {target} in {namespace} ({context})\nVon ocdeck geschrieben und bei jedem Start neu erzeugt. Änderungen gehen verloren.\nNur für dich lesbar: Sie enthält Werte aus Secrets."
     );
@@ -372,20 +367,20 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         return Err(Error::invalid("ocdeck wird gerade beendet."));
     }
     let setup = app.settings.get().local.get(id).cloned().ok_or_else(|| Error::missing(format!("Einen lokalen Start „{id}“ gibt es nicht.")))?;
-    let (context, namespace, target) = (setup.context.as_str(), setup.namespace.as_str(), setup.target.as_str());
-    let computed = compute(app, id, context, namespace, target, &setup.ports).await?;
-    write(&computed, context, namespace, target)?;
+    let w = setup.workload().ok_or_else(|| Error::invalid(format!("Der lokale Start „{id}“ nennt keinen gültigen Workload.")))?;
+    let computed = compute(app, id, &w, &setup.ports).await?;
+    write(&computed, &w)?;
 
     let links: Vec<LinkState> = computed
         .plan
         .links
         .iter()
-        .map(|l| LinkState { link: l.clone(), forward_id: link_forward_id(context, l) })
+        .map(|l| LinkState { link: l.clone(), forward_id: link_forward_id(&w.context, l) })
         .collect();
     for l in &links {
         let key = (FORWARD_PROFILE.to_string(), l.forward_id.clone());
         let link = &l.link;
-        let extra = Extra { context, namespace: &link.namespace, target: &link.target(), remote_port: link.port, local_port: link.local_port, choose: kube::is_ready, drain: false };
+        let extra = Extra { context: &w.context, namespace: &link.namespace, target: &link.target(), remote_port: link.port, local_port: link.local_port, choose: kube::is_ready, drain: false };
         app.forwards.start_extra(key, extra);
     }
     let run = {
@@ -393,9 +388,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         let entry = open.entry(id.to_string()).or_insert_with(|| Entry {
             run: Run {
                 id: id.to_string(),
-                context: context.into(),
-                namespace: namespace.into(),
-                target: target.into(),
+                workload: w.clone(),
                 env_file: local::slash_path(&computed.env_file),
                 links: Vec::new(),
                 hosts: Vec::new(),
@@ -414,7 +407,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         return Err(Error::io(format!("Kafka aus dem Cluster ist so nicht erreichbar: {}", problems.join(" "))));
     }
     let run = match (setup.intercept, run.redirect.is_some()) {
-        (true, false) => start_redirect(app, id, &setup, &computed.workload).await?,
+        (true, false) => start_redirect(app, id, &setup, &w, &computed.workload).await?,
         // Umleiten ist inzwischen abgewählt.
         (false, true) => {
             back(app, id).await?;
@@ -427,26 +420,25 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
 }
 
 /// Leitet den Verkehr aus dem Cluster zur lokalen App um.
-async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: &Value) -> Result<Run, Error> {
-    let (context, namespace, target) = (setup.context.as_str(), setup.namespace.as_str(), setup.target.as_str());
-    app.settings.ensure_writable(context)?;
-    let user = cluster::whoami(&app.oc, context).await?;
+async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, w: &WorkloadRef, workload: &Value) -> Result<Run, Error> {
+    app.settings.ensure_writable(&w.context)?;
+    let user = cluster::whoami(&app.oc, &w.context).await?;
     let (patch, old) = takeover::start_patch(workload, &user, now_ms())?;
     // Vor dem Patch: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
     let tunnel = free_port()?;
     if let Some(patch) = patch {
         if !old.ports.is_empty() {
             let scratch = app.config_dir.join("local");
-            takeover::put_configmap(&app.oc, context, namespace, workload, &scratch).await?;
+            takeover::put_configmap(&app.oc, w, workload, &scratch).await?;
         }
-        debug::apply(&app.oc, context, namespace, target, &patch).await?;
+        debug::apply(&app.oc, w, &patch).await?;
     }
     let ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, setup.ports.get(p).copied().unwrap_or(*p))).collect();
-    let forward_id = format!("{}|tunnel", kube::workload_key(context, namespace, target));
+    let forward_id = format!("{}|tunnel", w.key());
     let mut pool = None;
     if !old.ports.is_empty() {
         let key = (FORWARD_PROFILE.to_string(), forward_id.clone());
-        let extra = Extra { context, namespace, target, remote_port: old.tunnel, local_port: tunnel, choose: takeover::is_relay_pod, drain: true };
+        let extra = Extra { context: &w.context, namespace: &w.namespace, target: &w.target(), remote_port: old.tunnel, local_port: tunnel, choose: takeover::is_relay_pod, drain: true };
         app.forwards.start_extra(key, extra);
         let state = Arc::new(Pool::default());
         let task = takeover::spawn_pool(tunnel, ports.iter().copied().collect(), state.clone());
@@ -485,8 +477,8 @@ async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, workload: 
             }
             app.forwards.stop_forward(FORWARD_PROFILE, &redirect.forward_id).await;
             app.forwards.forget_forward(FORWARD_PROFILE, &redirect.forward_id);
-            if let Err(e) = restore_own(app, context, namespace, target, &redirect).await {
-                alert(app, format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", workload_name(target)));
+            if let Err(e) = restore_own(app, w, &redirect).await {
+                alert(app, format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", w.name));
             }
             Err(Error::invalid("Der lokale Start wurde inzwischen beendet."))
         }
@@ -540,15 +532,14 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
         if changed {
             let _ = app.events.send(Event::Local);
         }
-        let (context, namespace, target) = (run.context.as_str(), run.namespace.as_str(), run.target.as_str());
-        let name = workload_name(target);
+        let (w, name) = (&run.workload, &run.workload.name);
 
         // Auf dem Weg zurück: Tunnel zu, sobald kein Pod mit Weiterleiter mehr läuft.
         if let Some(since) = redirect.returning_ms {
             // Lässt sich das nicht nachsehen, bleibt der Tunnel offen, längstens `RETURN_WAIT`.
-            let relays_left = match kube::get_json(&app.oc, context, namespace, &[target]).await {
+            let relays_left = match w.get(&app.oc).await {
                 Ok(workload) => {
-                    kube::pods_of(&app.oc, context, namespace, &workload).await.map_or(true, |pods| takeover::has_relay_pods(&pods))
+                    kube::pods_of(&app.oc, &w.context, &w.namespace, &workload).await.map_or(true, |pods| takeover::has_relay_pods(&pods))
                 }
                 Err(e) => e.kind != ErrorKind::NotFound,
             };
@@ -566,8 +557,8 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
             let why = if minutes >= 1 { format!("{minutes} Minuten") } else { format!("{} Sekunden", gone.as_secs()) };
             reason = Some(format!("{name} läuft wieder im Cluster: Deine lokale App hat {why} lang nicht geantwortet."));
         } else if starting && round % 2 == 0 {
-            if let Ok(workload) = kube::get_json(&app.oc, context, namespace, &[target]).await {
-                let pods = kube::pods_of(&app.oc, context, namespace, &workload).await.unwrap_or_default();
+            if let Ok(workload) = w.get(&app.oc).await {
+                let pods = kube::pods_of(&app.oc, &w.context, &w.namespace, &workload).await.unwrap_or_default();
                 if let Some(problem) = takeover::relay_problem(&pods) {
                     reason = Some(format!("{name} läuft wieder im Cluster. {problem}"));
                 }
@@ -591,7 +582,7 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
         // Noch die eigene Umleitung? Jemand kann zurückgeholt und selbst umgeleitet haben.
         if round % CLUSTER_EVERY == 0 {
             let ours = |b: &takeover::Before| b.user == redirect.user && b.since == redirect.since_ms;
-            let message = match kube::get_json(&app.oc, context, namespace, &[target]).await {
+            let message = match w.get(&app.oc).await {
                 Ok(workload) => match takeover::before(&workload) {
                     Some(b) if ours(&b) => None,
                     Some(b) => Some(format!("{name} wurde zurückgeholt und läuft jetzt lokal bei {}.", b.user)),
@@ -617,16 +608,16 @@ fn alert(app: &App, text: String) {
 
 /// Holt einen Workload zurück in den Cluster (siehe `takeover::restore`) und meldet, was danach
 /// noch fehlt.
-pub async fn restore_workload(app: &App, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<(), Error> {
-    if let Some(problem) = takeover::restore(&app.oc, context, namespace, target, expected).await? {
+pub async fn restore_workload(app: &App, w: &WorkloadRef, expected: Option<(&str, u64)>) -> Result<(), Error> {
+    if let Some(problem) = takeover::restore(&app.oc, w, expected).await? {
         alert(app, problem);
     }
     Ok(())
 }
 
 /// Holt den Workload aus der eigenen Umleitung zurück in den Cluster.
-async fn restore_own(app: &App, context: &str, namespace: &str, target: &str, r: &Redirect) -> Result<(), Error> {
-    match restore_workload(app, context, namespace, target, Some((&r.user, r.since_ms))).await {
+async fn restore_own(app: &App, w: &WorkloadRef, r: &Redirect) -> Result<(), Error> {
+    match restore_workload(app, w, Some((&r.user, r.since_ms))).await {
         // Den Workload gibt es nicht mehr: nichts zurückzuholen.
         Err(e) if e.kind == ErrorKind::NotFound => Ok(()),
         other => other,
@@ -640,7 +631,7 @@ async fn finish(app: &Arc<App>, id: &str, restore: bool, notice: String) -> Resu
     let Some(run) = app.local.get(id) else { return Ok(()) };
     let Some(r) = run.redirect.clone() else { return Ok(()) };
     if restore {
-        restore_own(app, &run.context, &run.namespace, &run.target, &r).await?;
+        restore_own(app, &run.workload, &r).await?;
     }
     detach(app, id, true).await;
     alert(app, notice);
@@ -681,7 +672,7 @@ pub async fn back(app: &Arc<App>, id: &str) -> Result<(), Error> {
     if r.returning_ms.is_some() {
         return Ok(());
     }
-    restore_own(app, &run.context, &run.namespace, &run.target, &r).await?;
+    restore_own(app, &run.workload, &r).await?;
     let watched = {
         let mut open = app.local.open.lock().unwrap();
         open.get_mut(id).is_some_and(|entry| {
@@ -748,13 +739,14 @@ mod tests {
 
     #[test]
     fn ids_are_short_and_unique() {
+        let orders_api = |context: &str| WorkloadRef::parse(context, "orders", "deployment/orders-api").unwrap();
         let mut setups = BTreeMap::new();
-        assert_eq!(new_id(&setups, "dev", "orders", "deployment/orders-api"), "orders-api");
+        assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api");
         setups.insert("orders-api".to_string(), setup("dev", "orders", "deployment/orders-api"));
-        assert_eq!(new_id(&setups, "dev", "orders", "deployment/orders-api"), "orders-api", "derselbe Workload behält seine Kennung");
-        assert_eq!(new_id(&setups, "test", "orders", "deployment/orders-api"), "orders-api-orders");
+        assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api", "derselbe Workload behält seine Kennung");
+        assert_eq!(new_id(&setups, &orders_api("test")), "orders-api-orders");
         setups.insert("orders-api-orders".to_string(), setup("test", "orders", "deployment/orders-api"));
-        assert_eq!(new_id(&setups, "prod", "orders", "deployment/orders-api"), "orders-api-2");
+        assert_eq!(new_id(&setups, &orders_api("prod")), "orders-api-2");
         assert!(valid_id("orders-api-2") && !valid_id("../x") && !valid_id(""));
     }
 

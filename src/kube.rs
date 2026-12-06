@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use serde::{ser::SerializeStruct, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::{oc::Oc, Error};
@@ -114,9 +115,104 @@ pub fn app_container(workload: &Value) -> Option<&Value> {
     list(workload, "/spec/template/spec/containers").next()
 }
 
-/// Kennung eines Workloads über Cluster und Namespace hinweg, etwa für Zwischenspeicher.
-pub fn workload_key(context: &str, namespace: &str, target: &str) -> String {
-    format!("{context}|{namespace}|{target}")
+/// Die Arten von Workload, die ocdeck zeigt und ändert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkloadKind {
+    Deployment,
+    StatefulSet,
+    /// Gibt es nur auf OpenShift.
+    DeploymentConfig,
+}
+
+impl WorkloadKind {
+    const ALL: [Self; 3] = [Self::Deployment, Self::StatefulSet, Self::DeploymentConfig];
+
+    /// Das Kürzel, unter dem die Oberfläche die Art kennt; `oc` versteht es auch.
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Deployment => "deploy",
+            Self::StatefulSet => "sts",
+            Self::DeploymentConfig => "dc",
+        }
+    }
+
+    /// Die Art in `deployment/NAME`.
+    pub fn resource(self) -> &'static str {
+        match self {
+            Self::Deployment => "deployment",
+            Self::StatefulSet => "statefulset",
+            Self::DeploymentConfig => "deploymentconfig",
+        }
+    }
+
+    /// Alle Workloads der Art, für `oc get`.
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::Deployment => "deployments.apps",
+            Self::StatefulSet => "statefulsets.apps",
+            Self::DeploymentConfig => "deploymentconfigs.apps.openshift.io",
+        }
+    }
+
+    /// Die Art zu einem Namen, wie `oc` ihn vor `/NAME` versteht, kurz oder lang.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.short() == name || k.resource() == name)
+    }
+}
+
+impl Serialize for WorkloadKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.short())
+    }
+}
+
+/// Ein Workload in einem Namespace eines Clusters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkloadRef {
+    pub context: String,
+    pub namespace: String,
+    pub kind: WorkloadKind,
+    pub name: String,
+}
+
+impl WorkloadRef {
+    /// Aus `deployment/NAME` oder `deploy/NAME`; `None`, wenn das kein Workload ist.
+    pub fn parse(context: &str, namespace: &str, target: &str) -> Option<Self> {
+        let (kind, name) = target.split_once('/')?;
+        Some(Self { context: context.into(), namespace: namespace.into(), kind: WorkloadKind::named(kind)?, name: name.into() })
+    }
+
+    /// So nennt `oc` den Workload, etwa `deployment/orders-api`.
+    pub fn target(&self) -> String {
+        format!("{}/{}", self.kind.resource(), self.name)
+    }
+
+    /// Kennung über Cluster und Namespace hinweg, etwa für Zwischenspeicher und gemerkte Ports.
+    pub fn key(&self) -> String {
+        format!("{}|{}|{}", self.context, self.namespace, self.target())
+    }
+
+    /// Die Argumente für `oc VERB TARGET --namespace=… FLAGS`.
+    pub fn args(&self, verb: &[&str], flags: &[&str]) -> Vec<String> {
+        let target = self.target();
+        Oc::in_namespace(&self.context, &self.namespace, &[verb, &[target.as_str()]].concat(), flags)
+    }
+
+    /// Der Workload, wie er gerade im Cluster steht.
+    pub async fn get(&self, oc: &Oc) -> Result<Value, Error> {
+        get_json(oc, &self.context, &self.namespace, &[&self.target()]).await
+    }
+}
+
+/// Für die Oberfläche wie in den Einstellungen der lokalen Starts: `context`, `namespace` und `target`.
+impl Serialize for WorkloadRef {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_struct("WorkloadRef", 3)?;
+        out.serialize_field("context", &self.context)?;
+        out.serialize_field("namespace", &self.namespace)?;
+        out.serialize_field("target", &self.target())?;
+        out.end()
+    }
 }
 
 /// Ein Container in einem Pod. Ohne Namen nimmt `oc` den Standard-Container des Pods.
@@ -286,6 +382,21 @@ mod tests {
         let pods = vec![ready("alt", "2026-11-13T09:00:00Z"), ready("neu", "2026-11-13T11:00:00Z"), terminating, starting];
         let names: Vec<String> = candidates(pods, is_ready).iter().filter_map(|p| text(p, "/metadata/name")).collect();
         assert_eq!(names, ["neu", "alt"]);
+    }
+
+    #[test]
+    fn a_workload_is_named_like_oc_names_it() {
+        let w = WorkloadRef::parse("dev", "shop", "statefulset/kafka").unwrap();
+        assert_eq!((w.kind, w.name.as_str()), (WorkloadKind::StatefulSet, "kafka"));
+        assert_eq!((w.target(), w.key()), ("statefulset/kafka".to_string(), "dev|shop|statefulset/kafka".to_string()));
+        assert_eq!(serde_json::to_value(&w).unwrap(), json!({"context": "dev", "namespace": "shop", "target": "statefulset/kafka"}));
+        assert_eq!(serde_json::to_value(WorkloadKind::DeploymentConfig).unwrap(), json!("dc"));
+        assert_eq!(WorkloadKind::named("deploy"), WorkloadKind::named("deployment"));
+        assert!(WorkloadRef::parse("dev", "shop", "svc/kafka").is_none());
+        assert_eq!(
+            w.args(&["rollout", "restart"], &[]),
+            ["--context=dev", "rollout", "restart", "statefulset/kafka", "--namespace=shop"]
+        );
     }
 
     #[test]
