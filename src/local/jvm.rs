@@ -235,7 +235,7 @@ mod tests {
 
     use super::*;
     use crate::local::{
-        tests::{b64, fixture, plan_of, run, skipped, value, var, with_env},
+        tests::{assert_secrets_hidden, b64, fixture, plan_of, run, skipped, value, var, with_env},
         Origin,
     };
 
@@ -263,7 +263,7 @@ mod tests {
         let tool = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
         assert_eq!((tool.value.as_str(), tool.pod_value.as_deref()), ("-Dplain=1", Some("-Xmx1g")));
         assert_eq!(tool.origin, Origin::Secret { name: "jvm".into() });
-        assert!(tool.secret, "der Wert im Pod steht daneben und ist geheim");
+        assert_secrets_hidden(&p, &secrets);
         // Was nicht aus dem Secret kommt, bleibt offen.
         assert!(!var(&p, "SPRING_APPLICATION_JSON").unwrap().secret);
     }
