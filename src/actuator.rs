@@ -7,9 +7,9 @@
 //! Gibt der Dienst `/loggers` nicht frei, kann ocdeck das nachholen: Die Umgebungsvariable
 //! `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE` am Workload geht in Spring Boot vor `application.yml`.
 //! Ihr Wert sind die schon freigegebenen Endpunkte (aus `GET /actuator`) und `loggers`. Das startet
-//! die Pods neu. Eine Annotation am Workload merkt sich den vorigen Wert, bis „Freigabe beenden“
-//! ihn zurückschreibt. Solange ist `/loggers` für alle offen, die den Pod im Cluster erreichen;
-//! deshalb nur in Dev-Umgebungen.
+//! die Pods neu. Eine Annotation am Workload (`rework::EXPOSURE`) merkt sich den vorigen Wert, bis
+//! „Freigabe beenden“ ihn zurückschreibt. Solange ist `/loggers` für alle offen, die den Pod im
+//! Cluster erreichen; deshalb nur in Dev-Umgebungen.
 
 use std::{
     collections::HashMap,
@@ -29,14 +29,12 @@ use tokio::{
 use crate::{
     kube::{self, is_true, list, port_at, str_at, text, WorkloadRef},
     oc::{classify, tidy_stderr, LogEntry, Oc},
+    rework::{self, Remembered},
     Error, ErrorKind,
 };
 
 /// Spring Boot liest daraus, welche Endpunkte über HTTP erreichbar sind.
 const EXPOSURE_VAR: &str = "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE";
-/// Annotation am Workload, solange ocdeck `/loggers` freigegeben hat. Ihr Wert: der vorige Wert von
-/// `EXPOSURE_VAR` am Container, leer, wenn die Variable dort nicht stand.
-const MARK: &str = "ocdeck/exposure-before";
 
 /// Die Level von Spring Boot; FATAL kennen nur manche Log-Systeme (Log4j2), die übrigen lehnen es ab.
 const LEVELS: [&str; 7] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "OFF"];
@@ -160,15 +158,27 @@ fn exposure_with_loggers(exposed: &[String]) -> String {
     ids.join(",")
 }
 
-/// Der vorige Wert, wenn ocdeck `/loggers` am Workload freigegeben hat.
-fn marked(workload: &Value) -> Option<String> {
-    kube::annotation(workload, MARK).map(str::to_string)
+/// Der Wert von `EXPOSURE_VAR` am Container vor der Freigabe; `None`, wenn die Variable dort nicht
+/// stand. In der Annotation steht er als bloßer Text, leer für `None`.
+#[derive(Debug, PartialEq)]
+struct Before(Option<String>);
+
+impl Remembered for Before {
+    const KEY: &'static str = rework::EXPOSURE;
+
+    fn decode(text: &str) -> Option<Self> {
+        Some(Self(Some(text).filter(|v| !v.is_empty()).map(str::to_string)))
+    }
+
+    fn encode(&self) -> String {
+        self.0.clone().unwrap_or_default()
+    }
 }
 
 /// Gilt die Freigabe von ocdeck am Workload? Die Annotation allein reicht nicht: Nach
-/// `oc rollout undo` oder einem halb gescheiterten Schreiben steht sie ohne die Variable da.
+/// `oc rollout undo` steht sie ohne die Variable da.
 pub fn exposed(workload: &Value) -> bool {
-    marked(workload).is_some() && workload.pointer("/spec/template").is_some_and(pod_exposes)
+    Before::of(workload).is_some() && workload.pointer("/spec/template").is_some_and(pod_exposes)
 }
 
 /// Der Container im Pod-Template, an dem die Variable gesetzt wird: der mit dem Port des
@@ -177,12 +187,6 @@ fn container_for(workload: &Value, port: u16) -> Option<&Value> {
     list(workload, "/spec/template/spec/containers")
         .find(|c| list(c, "/ports").any(|p| port_at(p, "/containerPort") == Some(port)))
         .or_else(|| kube::app_container(workload))
-}
-
-/// Der Container im Pod-Template, der `/loggers` über `EXPOSURE_VAR` freigibt; nach einer Freigabe
-/// durch ocdeck der, an dem es die Variable gesetzt hat.
-fn exposing_container(workload: &Value) -> Option<&Value> {
-    list(workload, "/spec/template/spec/containers").find(|c| container_exposes(c))
 }
 
 /// Gibt ein Container im Pod `/loggers` über `EXPOSURE_VAR` frei? Nach der Freigabe kommen nur noch
@@ -281,30 +285,39 @@ pub async fn expose(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
         Actuator::Loggers(..) => return Ok(()),
     };
     let container = container_for(&workload, port).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
-    let before = exposure_var(container)?;
-    let mark = format!("{MARK}={}", before.unwrap_or_default());
-    oc.run(&w.args(&["annotate"], &["--overwrite", &mark])).await?;
-    let assignment = format!("{EXPOSURE_VAR}={}", exposure_with_loggers(&others));
-    let containers = format!("--containers={}", text(container, "/name").unwrap_or_default());
-    if let Err(e) = oc.run(&w.args(&["set", "env"], &[&containers, &assignment])).await {
-        let _ = oc.run(&w.args(&["annotate"], &[&format!("{MARK}-")])).await;
-        return Err(e);
-    }
-    Ok(())
+    rework::apply(oc, w, &expose_patch(container, &others)?).await
 }
 
-/// Nimmt die Freigabe von `/loggers` zurück: schreibt den Wert von vor der Freigabe zurück (oder
-/// entfernt die Variable), danach geht die Annotation; die Pods starten dabei neu. Gibt kein
-/// Container mehr frei, geht nur die Annotation.
+/// Nimmt die Freigabe von `/loggers` zurück; die Pods starten dabei neu.
 pub async fn conceal(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
-    let workload = w.get(oc).await?;
-    let Some(before) = marked(&workload) else { return Ok(()) };
-    if let Some(container) = exposing_container(&workload).and_then(|c| str_at(c, "/name")) {
-        let containers = format!("--containers={container}");
-        let assignment = if before.is_empty() { format!("{EXPOSURE_VAR}-") } else { format!("{EXPOSURE_VAR}={before}") };
-        oc.run(&w.args(&["set", "env"], &[&containers, &assignment])).await?;
+    rework::undo(oc, w, conceal_patch).await
+}
+
+/// Der Patch zum Freigeben: `EXPOSURE_VAR` am Container mit den schon freigegebenen Endpunkten
+/// (`exposed`) und `loggers`, dazu der vorige Wert in der Annotation.
+fn expose_patch(container: &Value, exposed: &[String]) -> Result<Value, Error> {
+    let before = Before(exposure_var(container)?);
+    let c = json!({
+        "name": text(container, "/name").unwrap_or_default(),
+        "env": [rework::set_env(EXPOSURE_VAR, Some(&exposure_with_loggers(exposed)))]
+    });
+    let mut patch = json!({"spec": {"template": {"spec": {"containers": [c]}}}});
+    before.remember(&mut patch);
+    Ok(patch)
+}
+
+/// Der Patch zum Zurücknehmen: der Wert von vor der Freigabe am Container, der `/loggers` freigibt
+/// (stand dort keiner, ohne die Variable), und die Annotation weg. Gibt kein Container mehr frei,
+/// geht nur die Annotation. `None`: Es ist nicht freigegeben.
+fn conceal_patch(workload: &Value) -> Option<Value> {
+    let Before(before) = Before::of(workload)?;
+    let mut patch = json!({});
+    if let Some(container) = rework::container(workload, None, container_exposes) {
+        let c = json!({"name": text(container, "/name").unwrap_or_default(), "env": [rework::set_env(EXPOSURE_VAR, before.as_deref())]});
+        patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
     }
-    oc.run(&w.args(&["annotate"], &[&format!("{MARK}-")])).await.map(|_| ())
+    Before::forget(&mut patch);
+    Some(patch)
 }
 
 /// Was das Setzen eines Levels ergab: in wie vielen Pods versucht und wo es scheiterte.
@@ -683,9 +696,10 @@ mod tests {
 
     #[test]
     fn the_previous_value_and_new_pods_are_recognized() {
-        let workload = serde_json::json!({"metadata": {"annotations": {MARK: ""}}});
-        assert_eq!(marked(&workload).as_deref(), Some(""));
-        assert_eq!(marked(&serde_json::json!({"metadata": {}})), None);
+        let workload = |before: &str| json!({"metadata": {"annotations": {rework::EXPOSURE: before}}});
+        assert_eq!(Before::of(&workload("")), Some(Before(None)));
+        assert_eq!(Before::of(&workload("health,info")), Some(Before(Some("health,info".into()))));
+        assert_eq!(Before::of(&json!({"metadata": {}})), None);
 
         let container = |env: Value| serde_json::json!({"name": "app", "env": env});
         assert_eq!(exposure_var(&container(serde_json::json!([]))), Ok(None));
@@ -697,15 +711,45 @@ mod tests {
         assert!(!pod_exposes(&pod("health,info")) && !pod_exposes(&serde_json::json!({"spec": {"containers": [{"name": "app"}]}})));
 
         // Die Annotation ohne die Variable (etwa nach `oc rollout undo`) gilt nicht als Freigabe.
-        let workload = |env: Value| serde_json::json!({"metadata": {"annotations": {MARK: ""}}, "spec": {"template": {"spec": {"containers": [
+        let workload = |env: Value| serde_json::json!({"metadata": {"annotations": {rework::EXPOSURE: ""}}, "spec": {"template": {"spec": {"containers": [
             {"name": "proxy", "ports": [{"containerPort": 15000}]},
             {"name": "app", "ports": [{"containerPort": 8080}], "env": env}]}}}});
         let on = workload(serde_json::json!([{"name": EXPOSURE_VAR, "value": "health,loggers"}]));
         assert!(exposed(&on) && !exposed(&workload(serde_json::json!([]))));
-        assert_eq!(exposing_container(&on).and_then(|c| str_at(c, "/name")), Some("app"));
         // Die Variable kommt an den Container mit dem Port des Actuators.
         assert_eq!(container_for(&on, 8080).and_then(|c| str_at(c, "/name")), Some("app"));
         assert_eq!(container_for(&on, 9999).and_then(|c| str_at(c, "/name")), Some("proxy"));
+    }
+
+    /// Variable und Annotation gehen in einem Patch hin und in einem zurück; dazwischen kann nichts
+    /// halb geschrieben stehen bleiben.
+    #[test]
+    fn exposing_and_concealing_are_one_patch_each() {
+        let containers = |c: Value| json!({"spec": {"template": {"spec": {"containers": [c]}}}});
+        let app = json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health"}]});
+        let mut expose = containers(json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health,info,loggers", "valueFrom": null}]}));
+        expose["metadata"] = json!({"annotations": {rework::EXPOSURE: "health"}});
+        assert_eq!(expose_patch(&app, &["health".into(), "info".into()]).unwrap(), expose);
+        let unset = expose_patch(&json!({"name": "app"}), &[]).unwrap();
+        assert_eq!(unset["metadata"]["annotations"][rework::EXPOSURE], "");
+        let from_map = json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]});
+        assert!(expose_patch(&from_map, &[]).is_err());
+
+        // Zurück: der vorige Wert, ohne einen die Variable heraus, und die Annotation weg.
+        let exposing = |before: &str| {
+            let mut w = containers(json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health,loggers"}]}));
+            w["metadata"] = json!({"annotations": {rework::EXPOSURE: before}});
+            w
+        };
+        let mut back = containers(json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health", "valueFrom": null}]}));
+        back["metadata"] = json!({"annotations": {rework::EXPOSURE: null}});
+        assert_eq!(conceal_patch(&exposing("health")), Some(back));
+        let unset = conceal_patch(&exposing("")).unwrap();
+        assert_eq!(unset["spec"]["template"]["spec"]["containers"][0]["env"], json!([{"name": EXPOSURE_VAR, "$patch": "delete"}]));
+        // Gibt kein Container mehr frei, geht nur die Annotation; ohne Annotation ist nichts zu tun.
+        let undone = json!({"metadata": {"annotations": {rework::EXPOSURE: ""}}, "spec": {"template": {"spec": {"containers": [{"name": "app"}]}}}});
+        assert_eq!(conceal_patch(&undone), Some(json!({"metadata": {"annotations": {rework::EXPOSURE: null}}})));
+        assert_eq!(conceal_patch(&containers(json!({"name": "app"}))), None);
     }
 
     #[test]
