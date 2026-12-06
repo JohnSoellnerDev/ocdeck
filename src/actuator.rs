@@ -27,7 +27,6 @@ use tokio::{
 };
 
 use crate::{
-    cluster,
     kube::{self, is_true, list, port_at, str_at, text, WorkloadRef},
     oc::{classify, tidy_stderr, LogEntry, Oc},
     Error, ErrorKind,
@@ -260,7 +259,7 @@ pub async fn view(oc: &Oc, endpoints: &Endpoints, w: &WorkloadRef) -> Result<Vie
             Ok(View::Ready { exposed, pods: pods.len(), levels: list.levels, loggers: list.loggers })
         }
         Ok(Actuator::Hidden { port, .. }) => {
-            let outside = if exposed { Vec::new() } else { cluster::outside(oc, &w.context, &w.namespace, pod, port).await };
+            let outside = if exposed { Vec::new() } else { kube::outside(oc, &w.context, &w.namespace, pod, port).await };
             Ok(View::Hidden { exposed, outside })
         }
         Err(e) if exposed => Ok(View::Error { exposed, message: e.message }),

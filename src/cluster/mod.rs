@@ -19,7 +19,7 @@ use crate::{
 use diagnose::Diagnosis;
 
 pub use config::{configmaps, secret, secrets, SecretValue};
-pub use network::{outside, routes, services};
+pub use network::{routes, services};
 pub use pods::{delete_pod, pod_report, pods, PodReport, Severity};
 
 /// So lange darf die Anmeldung im Browser dauern.
