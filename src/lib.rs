@@ -132,7 +132,7 @@ pub async fn launch(options: &Options) -> Result<Instance, Error> {
     // Räumt Einträge weg, deren Profile es nicht mehr gibt.
     app.remember_running();
 
-    let runtime = runtime::Runtime { port, token, pid: std::process::id() };
+    let runtime = runtime::Runtime { port, token, pid: std::process::id(), version: runtime::VERSION.into() };
     runtime::write(&app.config_dir, &runtime)?;
     watch::forward_alerts(app.clone());
     watch::crash_watch(app.clone());
