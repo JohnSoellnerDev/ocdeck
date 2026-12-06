@@ -253,7 +253,7 @@
   {:else if l}
     {#each l.entries as e (e.name)}
       {@const p = join(dir, e.name)}
-      <div class="node" class:on={selection.path === p} class:dim={e.name.startsWith('.')} style:padding-left="{depth * 14}px">
+      <div class="node" class:on={selection.path === p} style:padding-left="{depth * 14}px">
         {#if e.kind === 'dir'}
           <button class="toggle" class:open={open[p]} tabindex="-1" aria-label={open[p] ? 'Zuklappen' : 'Aufklappen'} onclick={() => toggle(p)}>
             <Icon name="chevron" size={12} />
@@ -328,7 +328,7 @@
                 <Icon name="chevron" size={12} />
               </button>
               <button class="name" data-path="/" onclick={() => guard(() => openDir('/', true))}>
-                <span class="fico dir"><Icon name="folder" size={14} /></span><span>/</span>
+                <FileEntryLabel entry={{ name: '/', kind: 'dir', link: false }} />
               </button>
             </div>
             {#if open['/']}{@render branch('/', 1)}{/if}
@@ -487,8 +487,5 @@
   .crumbs button:last-of-type {
     color: var(--fg);
     font-weight: 600;
-  }
-  .dim .name {
-    color: var(--fg2);
   }
 </style>

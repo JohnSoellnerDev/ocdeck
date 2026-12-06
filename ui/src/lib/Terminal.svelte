@@ -18,12 +18,12 @@
     const target = container;
     if (!host) return;
     const css = getComputedStyle(document.documentElement);
-    const color = (name: string) => css.getPropertyValue(name).trim();
+    const token = (name: string) => css.getPropertyValue(name).trim();
     const term = new Terminal({
-      fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
-      fontSize: 12.5,
+      fontFamily: token('--mono'),
+      fontSize: parseFloat(token('--fs-md')),
       cursorBlink: true,
-      theme: { background: color('--code'), foreground: color('--fg'), cursor: color('--fg'), selectionBackground: color('--fg3') },
+      theme: { background: token('--code'), foreground: token('--fg'), cursor: token('--fg'), selectionBackground: token('--fg3') },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);

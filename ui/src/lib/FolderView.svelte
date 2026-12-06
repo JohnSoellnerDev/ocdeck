@@ -34,6 +34,9 @@
   let dragging = $state(false);
   let picker = $state<HTMLInputElement>();
 
+  /** Mehr Einträge eines Ordners liefert der Kern nicht (`MAX_ENTRIES` in src/files.rs). */
+  const MAX_ENTRIES = 5000;
+
   const clashed = $derived(uploads.clashesIn(target, path));
   const owner = (e: FileEntry) => [e.user, e.group].filter(Boolean).join(':');
 
@@ -126,7 +129,7 @@
       <div class="cols"><span>Name</span><span class="num">Größe</span><span>Geändert</span><span>Rechte</span><span>Besitzer</span><span></span></div>
       {#each listing.entries as e (e.name)}
         {@const p = join(path, e.name)}
-        <div class="entry" class:dim={e.name.startsWith('.')} data-entry={e.name}>
+        <div class="entry" data-entry={e.name}>
           <button class="name" onclick={() => onpick(p, e)}><FileEntryLabel entry={e} /></button>
           <span class="num mut">{e.kind === 'dir' ? '' : byteSize(e.size)}</span>
           <span class="mut">{dateTime(e.modified)}</span>
@@ -146,7 +149,7 @@
       {:else}
         <p class="faint pad">Der Ordner ist leer.{locked ? '' : ' Dateien hierher ziehen, um sie hochzuladen.'}</p>
       {/each}
-      {#if listing.truncated}<p class="faint pad">Es werden nur die ersten 5000 Einträge gezeigt.</p>{/if}
+      {#if listing.truncated}<p class="faint pad">Es werden nur die ersten {MAX_ENTRIES} Einträge gezeigt.</p>{/if}
     {:else if loading}
       <p class="faint pad">lädt …</p>
     {/if}
@@ -218,8 +221,5 @@
   }
   .pad {
     padding: 12px 8px;
-  }
-  .dim .name {
-    color: var(--fg2);
   }
 </style>

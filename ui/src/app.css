@@ -718,17 +718,7 @@ button.v:hover {
   color: var(--accent);
 }
 
-/* Dateiansicht: Baum, Ordner und Datei */
-.fico {
-  display: inline-flex;
-  color: var(--fg3);
-}
-.fico.dir {
-  color: color-mix(in srgb, var(--accent) 70%, var(--fg2));
-}
-.fico.err {
-  color: var(--err);
-}
+/* Dateiansicht: Ordner und Datei */
 .fmain {
   display: flex;
   flex-direction: column;
