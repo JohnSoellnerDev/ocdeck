@@ -81,11 +81,7 @@ impl<'a> Forwards<'a> {
     /// Der Forward zu `service` oder, mit `pod`, zu einem einzelnen Pod dahinter, für die Variablen
     /// `vars`. Er kommt in den Plan.
     fn forward<'v>(&mut self, namespace: &str, service: &str, port: u16, pod: Option<&str>, vars: impl IntoIterator<Item = &'v str>) -> Link {
-        let key = match pod {
-            Some(pod) => format!("pod/{pod}"),
-            None => service.to_string(),
-        };
-        let local_port = (self.local_port)(namespace, &key, port);
+        let local_port = (self.local_port)(namespace, &Link::target_of(service, pod), port);
         let link = Link { namespace: namespace.to_string(), service: service.to_string(), port, local_port, pod: pod.map(str::to_string) };
         self.links.entry(link.clone()).or_default().extend(vars.into_iter().map(str::to_string));
         link

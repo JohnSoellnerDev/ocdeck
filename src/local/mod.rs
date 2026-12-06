@@ -100,9 +100,14 @@ pub struct Link {
 impl Link {
     /// Das Ziel für `oc port-forward`.
     pub fn target(&self) -> String {
-        match &self.pod {
+        Link::target_of(&self.service, self.pod.as_deref())
+    }
+
+    /// Das Ziel für `oc port-forward` zu `service` oder, mit `pod`, zu einem einzelnen Pod dahinter.
+    fn target_of(service: &str, pod: Option<&str>) -> String {
+        match pod {
             Some(pod) => format!("pod/{pod}"),
-            None => format!("service/{}", self.service),
+            None => format!("service/{service}"),
         }
     }
 }
@@ -204,8 +209,8 @@ struct Draft<'a> {
 }
 
 /// Rechnet den lokalen Start aus, dessen Dateien unter `run_paths` liegen. `ports` legt Ports der App
-/// auf andere lokale Ports, `local_port` liefert den lokalen Port des Forwards zu einem Service
-/// (Namespace, Name oder `pod/<Name>` für einen einzelnen Pod, Port).
+/// auf andere lokale Ports, `local_port` liefert den lokalen Port eines Forwards (Namespace, Ziel wie
+/// `Link::target`, Port).
 pub fn plan(inputs: &Inputs, run_paths: &RunPaths, ports: &BTreeMap<u16, u16>, local_port: &mut dyn FnMut(&str, &str, u16) -> u16) -> Plan {
     let mut d = Draft::read(inputs, &disk::slash_path(&run_paths.files()), local_port);
     // Vor `var_paths`: Was nur im Pod gilt (`PATH`, `HOME` …), ist kein Pfad der App. Optionen der
