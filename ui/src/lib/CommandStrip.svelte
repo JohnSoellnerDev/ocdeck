@@ -11,7 +11,7 @@
 
   const time = (ms: number) => new Date(ms).toLocaleTimeString('de-DE');
 
-  function outcome(c: CommandRecord): { text: string; tone: string } {
+  function outcome(c: CommandRecord): { text: string; tone: 'ok' | 'faint' | 'err' } {
     if (c.duration_ms == null) return { text: 'läuft', tone: 'ok' };
     if (c.exit_code === 0) return { text: `${c.duration_ms} ms`, tone: 'faint' };
     if (c.exit_code == null && !c.error) return { text: 'beendet', tone: 'faint' };
@@ -28,7 +28,7 @@
           <span class="faint">{time(c.started_ms)}</span>
           <code>{c.command}</code>
           <span class={o.tone}>{c.runs > 1 ? `${c.runs}× · ` : ''}{o.text}</span>
-          {#if c.error && c.exit_code !== 0 && c.duration_ms != null}<span class="detail">{c.error}</span>{/if}
+          {#if o.tone === 'err' && c.error}<span class="detail">{c.error}</span>{/if}
         </button>
       {/each}
     </div>

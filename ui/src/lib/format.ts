@@ -9,6 +9,9 @@ export const KIND_LABEL: Record<WorkloadInfo['kind'], string> = { deploy: 'Deplo
 
 export const SEVERITY_TONE: Record<Severity, Tone> = { ok: 'ok', warn: 'warn', error: 'err' };
 
+/** Farbe eines Zustandstexts in einer Liste: Was in Ordnung ist, tritt zurück. */
+export const statusClass = (severity: Severity) => (severity === 'ok' ? 'mut' : SEVERITY_TONE[severity]);
+
 export const STATE_LABEL: Record<FwState, string> = {
   stopped: 'aus',
   starting: 'verbindet …',

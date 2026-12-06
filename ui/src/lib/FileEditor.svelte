@@ -146,14 +146,14 @@
         aria-label="Inhalt von {baseName(path)}"
       ></textarea>
     {:else}
-      <div class="fempty">
+      <div class="empty fempty">
         <Icon name="file" size={28} />
         <p>{file.too_large ? `Die Datei ist zu groß für die Ansicht (${byteSize(file.size)}).` : 'Die Datei enthält keinen Text.'}</p>
         <button class="btn" onclick={ondownload}><Icon name="down" size={13} />Herunterladen</button>
       </div>
     {/if}
   {:else if loading}
-    <div class="fempty faint">lädt …</div>
+    <div class="empty fempty">lädt …</div>
   {/if}
 </section>
 

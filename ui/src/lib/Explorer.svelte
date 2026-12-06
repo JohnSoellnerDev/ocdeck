@@ -8,6 +8,7 @@
   import { draftForwardFor } from './draft';
   import { attempt, errorText } from './feedback.svelte';
   import Icon from './Icon.svelte';
+  import { Newest } from './latest';
   import Logs from './Logs.svelte';
   import PodPanel from './PodPanel.svelte';
   import Pods from './Pods.svelte';
@@ -20,41 +21,31 @@
     ui,
     type ExplorerTab,
   } from './state.svelte';
+  import { readJson, writeJson } from './stored';
   import type { PodInfo, RouteInfo, ServiceInfo, WorkloadInfo } from './types';
 
   const REFRESH_MS = 5000;
   const LAST_KEY = 'ocdeck-last-namespace';
+
+  /** Was im gewählten Namespace liegt. */
+  type Content = { pods: PodInfo[]; services: ServiceInfo[]; routes: RouteInfo[]; workloads: WorkloadInfo[] };
+  const NOTHING: Content = { pods: [], services: [], routes: [], workloads: [] };
 
   let namespaces = $state<string[]>([]);
   let nsProblem = $state<string | null>(null);
   let nsLoading = $state(false);
   let filter = $state('');
 
-  let pods = $state<PodInfo[]>([]);
-  let services = $state<ServiceInfo[]>([]);
-  let routes = $state<RouteInfo[]>([]);
-  let workloads = $state<WorkloadInfo[]>([]);
+  let data = $state.raw<Content>(NOTHING);
   let dataProblem = $state<string | null>(null);
+  /** Kam für den Namespace schon eine Antwort, auch ein Fehler? Vorher zeigen die Reiter keine Zahlen. */
   let dataLoaded = $state(false);
   let loading = $state(false);
   let now = $state(Date.now());
   let refresh = $state(0);
-  let request = 0;
-
-  function readJson<T>(key: string, fallback: T): T {
-    try {
-      return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback;
-    } catch {
-      return fallback;
-    }
-  }
-  function writeJson(key: string, value: unknown) {
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-      // Dann gilt es nur bis zum Neuladen.
-    }
-  }
+  // Es zählt nur die Antwort auf den letzten Abruf; ein Wechsel von Cluster oder Namespace sagt ihn ab.
+  const nsRequest = new Newest();
+  const dataRequest = new Newest();
 
   const isFav = (ns: string) => isFavorite(ui.context, ns);
 
@@ -65,33 +56,35 @@
   );
 
   const tabs = $derived<[ExplorerTab, string, number | null][]>([
-    ['pods', 'Pods', dataLoaded ? pods.length : null],
-    ['services', 'Services', dataLoaded ? services.length : null],
-    ...(routes.length > 0 ? ([['routes', 'Routes', routes.length]] as [ExplorerTab, string, number][]) : []),
+    ['pods', 'Pods', dataLoaded ? data.pods.length : null],
+    ['services', 'Services', dataLoaded ? data.services.length : null],
+    ...(data.routes.length > 0 ? ([['routes', 'Routes', data.routes.length]] as [ExplorerTab, string, number][]) : []),
     ['config', 'Konfiguration', null],
     ['logs', 'Logs', null],
     ['compare', 'Vergleich', null],
   ]);
 
-  async function loadNamespaces(context: string) {
+  function loadNamespaces(context: string) {
     nsLoading = true;
     nsProblem = null;
-    try {
-      const r = await api.namespaces(context);
-      if (ui.context !== context) return;
-      namespaces = r.namespaces;
-      const last = readJson<Record<string, string>>(LAST_KEY, {})[context];
-      const fromKubeconfig = ui.contexts.find((c) => c.name === context)?.namespace;
-      const wanted = [ui.namespace, last, fromKubeconfig].find((n) => n && namespaces.includes(n));
-      ui.namespace = wanted ?? null;
-    } catch (e) {
-      if (ui.context !== context) return;
-      namespaces = [];
-      ui.namespace = null;
-      nsProblem = errorText(e);
-    } finally {
-      if (ui.context === context) nsLoading = false;
-    }
+    void nsRequest.run(
+      () => api.namespaces(context),
+      (r) => {
+        namespaces = r.namespaces;
+        const last = readJson<Record<string, string>>(LAST_KEY, {})[context];
+        const fromKubeconfig = ui.contexts.find((c) => c.name === context)?.namespace;
+        ui.namespace = [ui.namespace, last, fromKubeconfig].find((n) => n && namespaces.includes(n)) ?? null;
+        nsLoading = false;
+      },
+      {
+        fail: (e) => {
+          namespaces = [];
+          ui.namespace = null;
+          nsProblem = errorText(e);
+          nsLoading = false;
+        },
+      },
+    );
   }
 
   function choose(ns: string) {
@@ -100,37 +93,39 @@
     writeJson(LAST_KEY, { ...readJson<Record<string, string>>(LAST_KEY, {}), [ui.context]: ns });
   }
 
-  async function load(context: string, namespace: string) {
-    const mine = ++request;
+  function load(context: string, namespace: string) {
     loading = true;
-    try {
-      // Workloads sind Beiwerk: Fehlt das Recht dafür, zeigt die Liste die Pods eben ungruppiert.
-      const [p, s, w] = await Promise.all([
-        api.pods(context, namespace),
-        api.services(context, namespace),
-        api.workloads(context, namespace).catch(() => ({ workloads: [] as WorkloadInfo[] })),
-      ]);
-      if (mine !== request) return;
-      pods = p.pods;
-      services = s.services;
-      routes = s.routes;
-      workloads = w.workloads;
-      dataProblem = null;
-      if (ui.tab === 'routes' && routes.length === 0) ui.tab = 'pods';
-    } catch (e) {
-      if (mine === request) dataProblem = errorText(e);
-    } finally {
-      if (mine === request) {
-        loading = false;
-        dataLoaded = true;
-        now = Date.now();
-      }
-    }
+    const settle = () => {
+      loading = false;
+      dataLoaded = true;
+      now = Date.now();
+    };
+    void dataRequest.run(
+      () =>
+        Promise.all([
+          api.pods(context, namespace),
+          api.services(context, namespace),
+          // Workloads sind Beiwerk: Fehlt das Recht dafür, zeigt die Liste die Pods eben ungruppiert.
+          api.workloads(context, namespace).catch(() => ({ workloads: [] as WorkloadInfo[] })),
+        ]),
+      ([p, s, w]) => {
+        data = { pods: p.pods, services: s.services, routes: s.routes, workloads: w.workloads };
+        dataProblem = null;
+        if (ui.tab === 'routes' && s.routes.length === 0) ui.tab = 'pods';
+        settle();
+      },
+      {
+        fail: (e) => {
+          dataProblem = errorText(e);
+          settle();
+        },
+      },
+    );
   }
 
   function reload() {
     refresh += 1;
-    if (ui.namespace) void load(ui.context, ui.namespace);
+    if (ui.namespace) load(ui.context, ui.namespace);
   }
 
   // Beim Öffnen und nach jedem Clusterwechsel die Namespaces laden; ein schon gewählter, etwa aus der
@@ -138,7 +133,8 @@
   $effect(() => {
     const context = ui.context;
     namespaces = [];
-    if (context) void loadNamespaces(context);
+    if (context) loadNamespaces(context);
+    return () => nsRequest.cancel();
   });
 
   // Namespace gewählt: Inhalt laden und regelmäßig auffrischen.
@@ -146,23 +142,19 @@
     const context = ui.context;
     const namespace = ui.namespace;
     untrack(() => {
-      request += 1;
-      pods = [];
-      services = [];
-      routes = [];
-      workloads = [];
+      data = NOTHING;
       dataProblem = null;
       dataLoaded = false;
       loading = false;
     });
     if (!context || !namespace) return;
-    untrack(() => void load(context, namespace));
+    untrack(() => load(context, namespace));
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && !loading) void load(context, namespace);
+      if (document.visibilityState === 'visible' && !loading) load(context, namespace);
     }, REFRESH_MS);
     return () => {
       clearInterval(timer);
-      request += 1;
+      dataRequest.cancel();
     };
   });
 </script>
@@ -176,7 +168,7 @@
     {#if nsProblem}
       <div class="note">
         <span class="err">{nsProblem}</span>
-        <button class="lnk" onclick={() => void loadNamespaces(ui.context)}><Icon name="refresh" size={13} />Erneut versuchen</button>
+        <button class="lnk" onclick={() => loadNamespaces(ui.context)}><Icon name="refresh" size={13} />Erneut versuchen</button>
       </div>
     {:else if !nsLoading && namespaces.length === 0}
       <div class="note faint">Keine Namespaces</div>
@@ -220,17 +212,17 @@
       {/if}
 
       {#if ui.tab === 'pods'}
-        {#if dataLoaded && pods.length === 0 && workloads.length === 0 && !dataProblem}
+        {#if dataLoaded && data.pods.length === 0 && data.workloads.length === 0 && !dataProblem}
           <p class="faint">Keine Pods</p>
         {:else if dataLoaded}
-          <Pods {pods} {workloads} context={ui.context} namespace={ui.namespace} {now} {reload} />
+          <Pods pods={data.pods} workloads={data.workloads} context={ui.context} namespace={ui.namespace} {now} {reload} />
         {/if}
       {:else if ui.tab === 'services'}
-        {#if dataLoaded && services.length === 0 && !dataProblem}
+        {#if dataLoaded && data.services.length === 0 && !dataProblem}
           <p class="faint">Keine Services</p>
         {/if}
         <div class="rows">
-          {#each services as s (s.name)}
+          {#each data.services as s (s.name)}
             <div class="svc" data-service={s.name}>
               <code class="grow ell">{s.name}</code>
               {#each s.ports as port (port.port)}
@@ -257,7 +249,7 @@
         </div>
       {:else if ui.tab === 'routes'}
         <div class="rows">
-          {#each routes as r (r.name)}
+          {#each data.routes as r (r.name)}
             <div class="svc">
               <code>{r.name}</code>
               <a class="grow ell" href={r.url} target="_blank" rel="noopener noreferrer" onclick={(e) => openExternal(e, r.url)}>{r.url}</a>
@@ -267,7 +259,7 @@
       {:else if ui.tab === 'config'}
         <Config context={ui.context} namespace={ui.namespace} {refresh} />
       {:else if ui.tab === 'logs'}
-        <Logs context={ui.context} namespace={ui.namespace} {pods} {workloads} />
+        <Logs context={ui.context} namespace={ui.namespace} pods={data.pods} workloads={data.workloads} />
       {:else}
         <Compare context={ui.context} namespace={ui.namespace} />
       {/if}

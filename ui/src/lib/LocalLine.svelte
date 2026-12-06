@@ -92,7 +92,7 @@
     {#if line.hint}<Info label="Was das heißt">{line.hint}</Info>{/if}
     {#if run && !run.redirect && run.links.length > 0}
       <Info label="Forwards zu den Diensten">
-        <ul class="lslist plain">
+        <ul class="forwards">
           {#each run.links as l (l.forward_id)}
             {@const up = isUp(l)}
             <li><span class="dot {up ? 'ok' : 'warn'}"></span><code>{l.service}:{l.port} → localhost:{l.local_port}</code></li>
@@ -118,14 +118,15 @@
 </div>
 
 <style>
-  .lslist.plain {
+  .forwards {
     display: flex;
     flex-direction: column;
     gap: 4px;
+    margin: 0;
     padding: 0;
     list-style: none;
   }
-  .lslist.plain li {
+  .forwards li {
     display: flex;
     align-items: center;
     gap: 7px;

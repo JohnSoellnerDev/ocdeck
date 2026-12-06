@@ -187,7 +187,28 @@ input[type='number']::-webkit-outer-spin-button {
   font-size: var(--fs-sm);
   color: var(--fg2);
 }
+.count {
+  font-size: var(--fs-2xs);
+  color: var(--fg3);
+  font-variant-numeric: tabular-nums;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.dot.off {
+  color: var(--fg3);
+  background: none;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.dot.warn {
+  animation: pulse 1.3s ease-in-out infinite;
+}
 
+/* Eintrag einer Liste am linken Rand: Profile und „Cluster“ in der Seitenleiste, Namespaces im Cluster-Browser */
 .nav {
   display: flex;
   align-items: center;
@@ -212,28 +233,6 @@ input[type='number']::-webkit-outer-spin-button {
   margin-left: -3px;
 }
 
-.count {
-  font-size: var(--fs-2xs);
-  color: var(--fg3);
-  font-variant-numeric: tabular-nums;
-}
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-  flex: none;
-}
-.dot.off {
-  color: var(--fg3);
-  background: none;
-  box-shadow: inset 0 0 0 1.5px currentColor;
-}
-
-.dot.warn {
-  animation: pulse 1.3s ease-in-out infinite;
-}
-
 /* Bedienelemente */
 .icon {
   display: inline-grid;
@@ -254,7 +253,11 @@ input[type='number']::-webkit-outer-spin-button {
 .icon.active {
   color: var(--accent);
 }
+/* Ein Symbol im Knopf steht mit Abstand vor dem Text. */
 .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: 30px;
   padding: 0 13px;
   border: 1px solid var(--line);
@@ -487,7 +490,6 @@ input[type='number']::-webkit-outer-spin-button {
 }
 
 /* Suchfeld, Tabellen, Drehen beim Laden */
-
 .search {
   display: flex;
   align-items: center;
@@ -575,7 +577,6 @@ td:last-child {
   }
 }
 
-
 /* Werkzeuge einer Zeile, sichtbar beim Überfahren */
 .tools {
   display: flex;
@@ -585,7 +586,6 @@ td:last-child {
 }
 /* `:has(.btn)`: Eine offene Rückfrage (ConfirmButton wird dabei zu `.btn`) oder ein Knopf zum Bestätigen
    bleibt stehen, auch wenn die Maus weiterzieht. Ein `.btn`, der immer da ist, gehört deshalb nicht in `.tools`. */
-.ghead:hover .tools,
 .tools:has(.btn),
 .tools:focus-within {
   opacity: 1;
@@ -640,7 +640,6 @@ td:last-child {
   align-items: start;
   padding: 4px 2px 6px 24px;
 }
-
 .k {
   padding-top: 3px;
   color: var(--fg2);
@@ -674,6 +673,10 @@ button.v:hover {
   margin: 0;
   font-size: var(--fs-xl);
 }
+/* Die Abstände setzt das Fenster selbst; in der Dateiansicht gilt `.fmain > .banner` weiter unten. */
+.win .banner {
+  margin: 0;
+}
 .win > footer {
   padding-top: 10px;
   border-top: 1px solid var(--line);
@@ -698,7 +701,7 @@ button.v:hover {
   flex: none;
   margin-top: 2px;
 }
-.lsbadge {
+.badge {
   display: inline-flex;
   align-items: center;
   height: 18px;
@@ -710,36 +713,18 @@ button.v:hover {
   font-weight: 600;
   white-space: nowrap;
 }
-.lsbadge.acc {
+.badge.acc {
   background: color-mix(in srgb, var(--accent) 17%, transparent);
   color: var(--accent);
 }
 
-.lslist {
-  margin: 0;
-  padding-left: 18px;
-  font-size: var(--fs-sm);
-}
-
-/* Dateiansicht: Baum, Ordner und Datei */
-.fico {
-  display: inline-flex;
-  color: var(--fg3);
-}
-.fico.dir {
-  color: color-mix(in srgb, var(--accent) 70%, var(--fg2));
-}
-.fico.err {
-  color: var(--err);
-}
-
+/* Dateiansicht: Ordner und Datei */
 .fmain {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
-
 .fhead {
   display: flex;
   align-items: center;
@@ -749,12 +734,6 @@ button.v:hover {
   padding: 8px 12px 8px 14px;
   border-bottom: 1px solid var(--line);
 }
-.fhead .btn.sm {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .fmeta {
   font-size: var(--fs-sm);
   color: var(--fg2);
@@ -767,20 +746,9 @@ button.v:hover {
   gap: 8px;
   margin: 10px 14px 0;
 }
-
+/* Zusammen mit `.empty`: Hinweis statt Ordner oder Datei, etwa beim Laden oder für eine zu große Datei */
 .fempty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
   gap: 12px;
-  padding: 24px;
   color: var(--fg2);
   text-align: center;
-}
-.fempty .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }

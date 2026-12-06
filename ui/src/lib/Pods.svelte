@@ -6,7 +6,7 @@
   import ConfirmButton from './ConfirmButton.svelte';
   import DebugLine from './DebugLine.svelte';
   import { Busy } from './feedback.svelte';
-  import { age, imageTag, SEVERITY_TONE } from './format';
+  import { age, imageTag, SEVERITY_TONE, statusClass } from './format';
   import Icon from './Icon.svelte';
   import LocalLine from './LocalLine.svelte';
   import { debugSession, isProtected, loadDebugSessions, localRun, showLogs, ui } from './state.svelte';
@@ -34,7 +34,7 @@
 
   const groups = $derived.by(() => {
     const out: Group[] = workloads.map((w) => ({
-      key: `${w.kind}/${w.name}`,
+      key: w.target,
       name: w.name,
       workload: w,
       pods: pods.filter((p) => p.workload === w.name),
@@ -48,17 +48,16 @@
   /** Mehr Pods lässt der Kern nicht zu (`scale_workload` in src/server/cluster.rs). */
   const MAX_REPLICAS = 50;
 
-  // Gewünschte Anzahl je Workload, solange sie noch nicht bestätigt ist.
+  // Gewünschte Anzahl je Workload (nach `target`), solange sie noch nicht bestätigt ist.
   let wanted = $state<Record<string, number>>({});
   const busy = new Busy();
 
   const ref = (w: WorkloadInfo) => workloadRef(context, namespace, w);
 
-  function step(g: Group, by: number) {
-    if (!g.workload) return;
-    const next = Math.max(0, Math.min(MAX_REPLICAS, (wanted[g.key] ?? g.workload.replicas) + by));
-    if (next === g.workload.replicas) delete wanted[g.key];
-    else wanted[g.key] = next;
+  function step(w: WorkloadInfo, by: number) {
+    const next = Math.max(0, Math.min(MAX_REPLICAS, (wanted[w.target] ?? w.replicas) + by));
+    if (next === w.replicas) delete wanted[w.target];
+    else wanted[w.target] = next;
   }
 
   async function run(action: () => Promise<unknown>, done: string) {
@@ -67,17 +66,15 @@
     return ok;
   }
 
-  async function scale(g: Group) {
-    const w = g.workload;
-    const replicas = wanted[g.key];
-    if (!w || replicas === undefined) return;
-    await run(() => api.scaleWorkload(ref(w), replicas), `${g.name} auf ${replicas} skaliert`);
-    delete wanted[g.key];
+  async function scale(w: WorkloadInfo) {
+    const replicas = wanted[w.target];
+    if (replicas === undefined) return;
+    await run(() => api.scaleWorkload(ref(w), replicas), `${w.name} auf ${replicas} skaliert`);
+    delete wanted[w.target];
   }
 
-  async function restart(g: Group) {
-    const w = g.workload;
-    if (w) await run(() => api.restartWorkload(ref(w)), `${g.name} wird neu gestartet`);
+  async function restart(w: WorkloadInfo) {
+    await run(() => api.restartWorkload(ref(w)), `${w.name} wird neu gestartet`);
   }
 
   /** Startet den Dienst mit Debugger neu und zeigt seine Logs, damit der Start zu sehen ist. */
@@ -106,17 +103,17 @@
     {#if w}
       <span class="tools">
         {#if !locked}
-          {#if wanted[g.key] !== undefined}
-            <button class="btn sm pri" disabled={busy.on} onclick={() => scale(g)}>Auf {wanted[g.key]} skalieren</button>
+          {#if wanted[w.target] !== undefined}
+            <button class="btn sm pri" disabled={busy.on} onclick={() => scale(w)}>Auf {wanted[w.target]} skalieren</button>
           {/if}
-          <button class="icon" aria-label="Einen Pod weniger" title="Einen Pod weniger" onclick={() => step(g, -1)}>
+          <button class="icon" aria-label="Einen Pod weniger" title="Einen Pod weniger" onclick={() => step(w, -1)}>
             <Icon name="minus" size={14} />
           </button>
-          <span class="num want">{wanted[g.key] ?? w.replicas}</span>
-          <button class="icon" aria-label="Einen Pod mehr" title="Einen Pod mehr" onclick={() => step(g, 1)}>
+          <span class="num want">{wanted[w.target] ?? w.replicas}</span>
+          <button class="icon" aria-label="Einen Pod mehr" title="Einen Pod mehr" onclick={() => step(w, 1)}>
             <Icon name="plus" size={14} />
           </button>
-          <ConfirmButton icon="refresh" label="Neu starten" confirm="Neu starten?" disabled={busy.on} onconfirm={() => restart(g)} />
+          <ConfirmButton icon="refresh" label="Neu starten" confirm="Neu starten?" disabled={busy.on} onconfirm={() => restart(w)} />
           {#if !w.debug && !debugSession(ref(w)) && !w.local}
             <ConfirmButton icon="bug" label="Debuggen" confirm="Mit Debugger neu starten?" disabled={busy.on} onconfirm={() => startDebug(w)} />
           {/if}
@@ -152,11 +149,10 @@
     <LocalLine {w} {context} {namespace} {reload} />
   {/if}
   {#each g.pods as p (p.name)}
-    {@const tone = SEVERITY_TONE[p.severity]}
     <button class="prow" data-pod={p.name} class:on={ui.pod === p.name} onclick={() => (ui.pod = p.name)}>
-      <span class="dot {tone}"></span>
+      <span class="dot {SEVERITY_TONE[p.severity]}"></span>
       <code class="ell" title={p.name}>{p.name}</code>
-      <span class="status ell {tone === 'ok' ? 'mut' : tone}">{p.status}</span>
+      <span class="status ell {statusClass(p.severity)}">{p.status}</span>
       <span class="num">{p.ready}</span>
       <span class="num mut">{p.restarts}</span>
       <span class="num mut">{age(p.created, now)}</span>
@@ -185,6 +181,9 @@
     margin-top: 6px;
     padding: 6px 4px 2px 8px;
     border-top: 1px solid var(--line);
+  }
+  .ghead:hover .tools {
+    opacity: 1;
   }
   .want {
     min-width: 20px;
