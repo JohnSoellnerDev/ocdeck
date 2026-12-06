@@ -31,6 +31,9 @@ pub struct Project {
 /// Ordner, die beim Suchen nach der Hauptklasse nicht interessieren.
 const SKIP_DIRS: &[&str] = &[".git", ".idea", ".run", ".gradle", ".mvn", "target", "build", "out", "node_modules", "dist", "bin"];
 const MAX_FILES: usize = 40_000;
+/// So tief sucht ocdeck nach Quelltexten: genug für `modul/src/main/java/` und ein tiefes Paket,
+/// ohne sich in tiefen Ordnerbäumen zu verlieren.
+const MAX_DEPTH: usize = 14;
 const MAX_SOURCE: u64 = 512 * 1024;
 
 /// Sucht die Hauptklasse (bevorzugt mit `@SpringBootApplication`) und ihr Modul. `hint` ist der
@@ -86,7 +89,7 @@ fn simple(s: &str) -> String {
 }
 
 fn collect_sources(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 14 || out.len() >= MAX_FILES {
+    if depth > MAX_DEPTH || out.len() >= MAX_FILES {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else { return };
@@ -164,7 +167,7 @@ fn iml_module(project: &Path, dir: &Path) -> Option<String> {
 }
 
 /// Die artifactId eines Maven-Projekts, nicht die seines Eltern-Projekts.
-pub fn artifact_id(pom: &str) -> Option<String> {
+fn artifact_id(pom: &str) -> Option<String> {
     let mut text = pom.to_string();
     while let (Some(a), Some(b)) = (text.find("<!--"), text.find("-->")) {
         if b < a {
@@ -337,7 +340,7 @@ impl RunConfig<'_> {
 }
 
 /// Dateinamen der beiden Konfigurationen in `.run/`.
-pub fn file_names(id: &str) -> (String, String) {
+fn file_names(id: &str) -> (String, String) {
     (format!("ocdeck-{id}.run.xml"), format!("ocdeck-{id}-vorbereiten.run.xml"))
 }
 
@@ -391,6 +394,9 @@ fn git_dir(project: &Path) -> Option<PathBuf> {
     Some(common.unwrap_or(path))
 }
 
+/// So viele zuletzt geöffnete Projekte bietet die Oberfläche an.
+const MAX_RECENT: usize = 30;
+
 /// Projekte, die IntelliJ zuletzt geöffnet hat, neueste zuerst.
 pub fn recent_projects() -> Vec<String> {
     let Some(home) = dirs::home_dir() else { return Vec::new() };
@@ -419,7 +425,7 @@ pub fn recent_projects() -> Vec<String> {
             out.push(path);
         }
     }
-    out.truncate(30);
+    out.truncate(MAX_RECENT);
     out
 }
 
