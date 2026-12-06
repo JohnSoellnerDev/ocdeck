@@ -789,6 +789,12 @@ async fn stream(run: &mut Run<'_>, pod: &PodContainer, pipe: Pipe, host: &str) -
     }
 }
 
+/// Ein lokaler Port, den gerade niemand hält, für einen Forward, den nur ocdeck selbst anspricht
+/// (zum Debug-Agenten, zum Weiterleiter beim Umleiten).
+pub fn free_port() -> Result<u16, Error> {
+    TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::io(format!("Kein freier lokaler Port: {e}")))
+}
+
 /// Prüft, ob der lokale Port frei ist. Liefert sonst eine Beschreibung, wer ihn hält.
 async fn port_in_use(port: u16) -> Option<String> {
     match TcpListener::bind(("127.0.0.1", port)) {

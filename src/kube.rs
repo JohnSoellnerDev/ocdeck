@@ -292,6 +292,12 @@ pub fn is_ready(pod: &Value) -> bool {
     is_running(pod) && condition(pod, "Ready", "True").is_some()
 }
 
+/// Läuft der Pod, wird nicht gerade beendet und läuft in ihm ein Container (kein Init-Container),
+/// dessen Spezifikation `runs` erfüllt? Bereit muss der Pod nicht sein.
+pub fn runs_container(pod: &Value, runs: fn(&Value) -> bool) -> bool {
+    is_running(pod) && containers(pod).any(|c| !c.init && runs(c.spec) && c.running())
+}
+
 /// Die Pods, für die `choose` gilt, der jüngste zuerst.
 pub fn candidates(mut pods: Vec<Value>, choose: fn(&Value) -> bool) -> Vec<Value> {
     pods.retain(choose);
