@@ -130,8 +130,17 @@ pub fn expand_path(path: &str) -> Result<PathBuf, Error> {
     }
 }
 
+/// Löst die Platzhalter auf und schreibt den Block in die Properties-Datei des Profils.
+pub async fn write(oc: &Oc, profile: &Profile) -> Result<PathBuf, Error> {
+    if profile.properties_file.is_empty() {
+        return Err(Error::invalid("Für dieses Profil ist keine Properties-Datei eingetragen."));
+    }
+    let resolved = resolve(oc, profile).await?;
+    write_file(&profile.properties_file, &profile.name, &resolved.text, resolved.sensitive)
+}
+
 /// Schreibt den Block in die Datei. Eine vorhandene Datei wird nur ersetzt, wenn sie von ocdeck stammt.
-pub fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Result<PathBuf, Error> {
+fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Result<PathBuf, Error> {
     let target = expand_path(path)?;
     let err = |e: io::Error| Error::io(format!("{} lässt sich nicht schreiben: {e}", target.display()));
     match fs::File::open(&target) {

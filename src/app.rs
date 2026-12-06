@@ -5,8 +5,16 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{broadcast, Notify};
 
 use crate::{
-    actuator, cluster, debug, events::Event, files, forward::ForwardManager, localrun, notify, oc::Oc, profiles::Store,
+    actuator, cluster, debug,
+    events::Event,
+    files,
+    forward::ForwardManager,
+    localrun, notify,
+    oc::Oc,
+    profiles::{Started, Store},
+    props,
     settings::SettingsStore,
+    Error,
 };
 
 pub struct App {
@@ -51,10 +59,28 @@ impl App {
         let _ = self.events.send(Event::Profiles);
     }
 
+    /// Startet die Forwards eines Profils und schreibt seine Properties-Datei, falls eine eingetragen ist.
+    /// Scheitert nur die Datei, läuft das Profil trotzdem; der Grund steht dann in `warning`.
+    pub async fn start_profile(&self, id: &str) -> Result<Started, Error> {
+        let profile = self.store.get(id)?;
+        if profile.forwards.is_empty() {
+            return Err(Error::invalid("Dieses Profil hat noch keine Forwards."));
+        }
+        self.forwards.start_profile(&profile);
+        self.profiles_changed();
+        let file = if profile.properties_file.is_empty() { None } else { Some(props::write(&self.oc, &profile).await) };
+        let (written, warning) = match file {
+            Some(Ok(path)) => (Some(path.display().to_string()), None),
+            Some(Err(e)) => (None, Some(format!("Die Properties-Datei wurde nicht geschrieben: {e}"))),
+            None => (None, None),
+        };
+        Ok(Started { profile: profile.into(), written, warning })
+    }
+
     /// Weist auf ein Problem hin: in der Oberfläche und, wenn eingeschaltet, als Mitteilung des Systems.
     pub fn alert(&self, text: String) {
         let _ = self.events.send(Event::Notice { text: text.clone() });
-        if self.settings.get().notifications {
+        if self.settings.get().prefs.notifications {
             notify::send("ocdeck", &text);
         }
     }

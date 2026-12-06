@@ -121,7 +121,7 @@ pub async fn launch(options: &Options) -> Result<Instance, Error> {
     });
 
     let remembered = app.settings.get();
-    if remembered.restore {
+    if remembered.prefs.restore {
         for (profile_id, forward_id) in &remembered.running {
             let Ok(profile) = app.store.get(profile_id) else { continue };
             if let Some(forward) = profile.forwards.iter().find(|f| &f.id == forward_id) {

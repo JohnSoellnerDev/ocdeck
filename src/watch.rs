@@ -74,14 +74,14 @@ pub fn crash_watch(app: Arc<App>) {
         let mut reported: HashMap<String, Instant> = HashMap::new();
         loop {
             tokio::time::sleep(interval).await;
-            let settings = app.settings.get();
-            if !settings.notifications {
+            let prefs = app.settings.get().prefs;
+            if !prefs.notifications {
                 continue;
             }
             // Cluster ohne Anmeldung oder Verbindung: Ihre übrigen Favoriten warten bis zum nächsten
             // Durchlauf, die der anderen Cluster kommen trotzdem dran.
             let mut down: HashSet<&str> = HashSet::new();
-            for fav in &settings.favorites {
+            for fav in &prefs.favorites {
                 if down.contains(fav.context.as_str()) {
                     continue;
                 }
