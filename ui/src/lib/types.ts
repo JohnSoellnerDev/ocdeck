@@ -53,17 +53,7 @@ export type ContainerDetail = {
   last: Termination | null;
 };
 
-export type PodDetail = {
-  name: string;
-  status: string;
-  severity: Severity;
-  ready: string;
-  restarts: number;
-  created: string | null;
-  node: string | null;
-  workload: string | null;
-  containers: ContainerDetail[];
-};
+export type PodDetail = PodInfo & { node: string | null; containers: ContainerDetail[] };
 
 export type EventInfo = { warning: boolean; reason: string; message: string; count: number; time: string | null };
 

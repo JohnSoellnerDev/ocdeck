@@ -1,4 +1,4 @@
-//! Pods: ihr Zustand wie in `oc get pods`, ihre Container und ihre Ereignisse.
+//! Pods: ihr Zustand wie in `oc get pods`, ihre Container und Ereignisse, und sie löschen.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -64,14 +64,12 @@ pub struct ContainerDetail {
     pub last: Option<Termination>,
 }
 
+/// Ein Pod mit allem, was die Liste zeigt, und seinen Containern.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct PodDetail {
-    pub name: String,
     #[serde(flatten)]
-    pub state: PodState,
-    pub created: Option<String>,
+    pub pod: PodInfo,
     pub node: Option<String>,
-    pub workload: Option<String>,
     pub containers: Vec<ContainerDetail>,
 }
 
@@ -187,18 +185,18 @@ fn owner_workload(pod: &Value) -> Option<String> {
     }
 }
 
+fn pod_info(p: &Value) -> PodInfo {
+    PodInfo {
+        name: text(p, "/metadata/name").unwrap_or_default(),
+        state: pod_state(p),
+        created: text(p, "/metadata/creationTimestamp"),
+        images: list(p, "/spec/containers").filter_map(|c| text(c, "/image")).collect(),
+        workload: owner_workload(p),
+    }
+}
+
 fn parse_pods(v: &Value) -> Vec<PodInfo> {
-    let mut out: Vec<PodInfo> = items(v)
-        .filter_map(|p| {
-            Some(PodInfo {
-                name: text(p, "/metadata/name")?,
-                state: pod_state(p),
-                created: text(p, "/metadata/creationTimestamp"),
-                images: list(p, "/spec/containers").filter_map(|c| text(c, "/image")).collect(),
-                workload: owner_workload(p),
-            })
-        })
-        .collect();
+    let mut out: Vec<PodInfo> = items(v).map(pod_info).filter(|p| !p.name.is_empty()).collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
@@ -235,24 +233,17 @@ fn pod_detail(p: &Value) -> PodDetail {
             let (state, severity) = c.status.map_or_else(|| ("noch nicht gestartet".into(), Severity::Warn), container_state);
             ContainerDetail {
                 name: c.name.to_string(),
-                image: text(c.spec, "/image").unwrap_or_default(),
+                image: c.image().to_string(),
                 init: c.init,
                 ready: c.ready(),
                 restarts: c.status.and_then(|s| u64_at(s, "/restartCount")).unwrap_or(0),
                 state,
                 severity,
-                last: c.status.and_then(|s| s.pointer("/lastState/terminated")).map(termination),
+                last: c.state_at("/lastState/terminated").map(termination),
             }
         })
         .collect();
-    PodDetail {
-        name: text(p, "/metadata/name").unwrap_or_default(),
-        state: pod_state(p),
-        created: text(p, "/metadata/creationTimestamp"),
-        node: text(p, "/spec/nodeName"),
-        workload: owner_workload(p),
-        containers,
-    }
+    PodDetail { pod: pod_info(p), node: text(p, "/spec/nodeName"), containers }
 }
 
 /// Ereignisse, neueste zuerst, höchstens 40.
@@ -391,7 +382,7 @@ mod tests {
                         "message": " SMTP_HOST fehlt\n"}}}]}
         });
         let d = pod_detail(&json);
-        assert_eq!(d.state, state("CrashLoopBackOff", Severity::Error, "0/1", 7));
+        assert_eq!(d.pod.state, state("CrashLoopBackOff", Severity::Error, "0/1", 7));
         assert_eq!(d.node.as_deref(), Some("node-1"));
         assert_eq!(d.containers.len(), 2);
         let migrate = &d.containers[0];
