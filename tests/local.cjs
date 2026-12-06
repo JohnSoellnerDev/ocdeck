@@ -18,6 +18,12 @@ const APP_PORT = 18380;
 const MGMT_PORT = 18381;
 /** Frist ohne lokale App, nach der ocdeck zurückholt (im Betrieb 10 Minuten). */
 const GONE_SECS = 20;
+/**
+ * Eine Variable, die über `$(…)` einen Wert aus einem Secret enthält. Sie steht nur während des Tests am
+ * Deployment und nicht in dev/orders.yaml: So läuft der Test auch auf einem Übungs-Cluster, den
+ * dev/cluster-up.sh vorher angelegt hat, und die anderen Tests sehen checkout-api wie dort beschrieben.
+ */
+const SECRET_INSIDE = 'DB_LOGIN';
 
 const { api, get, whileProtected } = client(PORT);
 const deploy = (name) => JSON.parse(oc('get', `deploy/${name}`, '-n', NS, '-o', 'json'));
@@ -56,6 +62,12 @@ async function cleanup() {
   } catch {
     // Der Cluster ist dann ohnehin nicht erreichbar.
   }
+  // Für sich: Auch wenn das Skalieren scheitert, soll die Variable nicht stehen bleiben.
+  try {
+    oc('set', 'env', '-n', NS, 'deploy/checkout-api', `${SECRET_INSIDE}-`);
+  } catch {
+    // Ohne Cluster oder Deployment bleibt auch die Variable nicht zurück.
+  }
 }
 
 run(
@@ -68,6 +80,9 @@ run(
     let app = null;
     const stopApp = () => app?.stop('SIGKILL');
 
+    // `oc set env` hängt sie hinten an, hinter DB_PASSWORD: `$(…)` kennt nur Variablen, die davor stehen.
+    // Schon vor dem Hochskalieren, damit es bei einem Rollout bleibt.
+    oc('set', 'env', '-n', NS, 'deploy/checkout-api', `${SECRET_INSIDE}=checkout/$(DB_PASSWORD)`);
     // Die beiden Übungsdienste laufen nur während der Tests (siehe dev/orders.yaml).
     oc('scale', '-n', NS, '--replicas=1', 'deploy/checkout-api', 'deploy/kitchen-worker');
     for (const d of ['checkout-api', 'kitchen-worker', 'shipping-api', 'orders-api']) oc('rollout', 'status', `deploy/${d}`, '-n', NS, '--timeout=300s');
@@ -84,6 +99,11 @@ run(
       JSON.stringify([v('PRICE_LABEL'), v('TEAM')]),
     );
     check('Werte aus Secrets stehen verdeckt in der Vorschau', v('DB_PASSWORD')?.secret === true && v('DB_PASSWORD').value === '••••••');
+    check(
+      '… auch in einer Variablen, die einen davon über $(…) enthält',
+      v(SECRET_INSIDE)?.secret === true && v(SECRET_INSIDE).value === '••••••' && v(SECRET_INSIDE).origin.kind === 'workload',
+      JSON.stringify(v(SECRET_INSIDE)),
+    );
     check(
       'Jede Variable nennt ihre Herkunft',
       JSON.stringify([v('DB_PASSWORD')?.origin, v('CURRENCY')?.origin, v('PRICE_LABEL')?.origin, v('TEAM')?.origin, v('SERVER_PORT')?.origin.kind]) ===
@@ -181,6 +201,7 @@ run(
       (fs.statSync(envFile).mode & 0o777) === 0o600 && envValues.DB_PASSWORD === 's3cr#t "quoted"',
       `${(fs.statSync(envFile).mode & 0o777).toString(8)} ${envValues.DB_PASSWORD}`,
     );
+    check('… auch dort, wo es in einer anderen Variablen steht', envValues[SECRET_INSIDE] === 'checkout/s3cr#t "quoted"', envValues[SECRET_INSIDE]);
     const filesDir = path.join(configDir, 'local/checkout-api/files');
     const props = fs.readFileSync(path.join(filesDir, 'config/application.properties'), 'utf8');
     check(
