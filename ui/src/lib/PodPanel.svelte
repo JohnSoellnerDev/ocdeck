@@ -4,7 +4,7 @@
   import { api, ApiError } from './api';
   import ConfirmButton from './ConfirmButton.svelte';
   import { attempt, errorText, notify } from './feedback.svelte';
-  import { age, imageTag, SEVERITY_TONE } from './format';
+  import { age, imageTag, SEVERITY_TONE, statusClass } from './format';
   import Icon from './Icon.svelte';
   import { isProtected, showLogs, ui } from './state.svelte';
   import type { Diagnosis, EventInfo, PodDetail } from './types';
@@ -132,7 +132,7 @@
           {#if c.init}<span class="faint">init</span>{/if}
           <span class="faint ell" title={c.image}>{imageTag(c.image)}</span>
           <span class="sp"></span>
-          <span class={c.severity === 'ok' ? 'mut' : 'warn'}>{c.state}</span>
+          <span class={statusClass(c.severity)}>{c.state}</span>
         </div>
         {#if c.last}
           <div class="last">
