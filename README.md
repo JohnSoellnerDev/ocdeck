@@ -80,8 +80,9 @@ cargo install --git https://github.com/JohnSoellnerDev/ocdeck --locked ocdeck
 
 ocdeck landet in `~/.cargo/bin` (unter Windows `%USERPROFILE%\.cargo\bin`); rustup hat diesen
 Ordner schon in den PATH aufgenommen. Für eine bestimmte Version hängst du zum Beispiel
-`--tag v0.9.0` an. Zum Aktualisieren führst du denselben Befehl noch einmal aus. Läuft ocdeck
-dabei im Hintergrund weiter, beende es danach mit `ocdeck quit` (siehe [Befehlszeile](#befehlszeile)).
+`--tag v0.9.0` an. Zum Aktualisieren beendest du ein laufendes ocdeck mit `ocdeck quit` und führst
+denselben Befehl noch einmal aus. Unter Windows lässt sich die Datei eines laufenden Programms nicht
+ersetzen, und auch sonst lehnten `ocdeck up` und `ocdeck local` das alte ab (siehe [Befehlszeile](#befehlszeile)).
 
 ### Fertiges Programm
 
