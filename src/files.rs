@@ -18,13 +18,12 @@ use futures_util::{stream, Stream, StreamExt};
 use serde::Serialize;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::{Child, ChildStderr, ChildStdout},
-    task::JoinHandle,
+    process::{Child, ChildStdout},
 };
 
 use crate::{
     kube::PodContainer,
-    oc::{classify, tidy_stderr, with_stdin, LogEntry, Oc, RUN_TIMEOUT},
+    oc::{wait_output, waiting_failed, with_stdin, LogEntry, Oc, Stderr, RUN_TIMEOUT},
     Error, ErrorKind,
 };
 
@@ -275,7 +274,7 @@ pub fn parse_listing(out: &str) -> Vec<Listing> {
 }
 
 /// Übersetzt die Fehlerausgabe der Skripte und von `oc exec` in eine Meldung.
-pub fn explain(stderr: &str, status: Option<ExitStatus>) -> Error {
+pub fn explain(stderr: &str, status: ExitStatus) -> Error {
     let marker = stderr.lines().find_map(|l| l.trim().strip_prefix("ocdeck:"));
     let (kind, message) = match marker {
         Some("missing") => (ErrorKind::NotFound, "Das gibt es im Container nicht (mehr)."),
@@ -305,11 +304,7 @@ pub fn explain(stderr: &str, status: Option<ExitStatus>) -> Error {
             } else if s.contains("container not found") || s.contains("completed pod") || s.contains("is not running") {
                 (ErrorKind::Other, "Der Container läuft gerade nicht.")
             } else {
-                let message = match tidy_stderr(stderr) {
-                    m if m.is_empty() => status.map(|s| format!("oc endete mit {s}")).unwrap_or_else(|| "oc ist gescheitert.".into()),
-                    m => m,
-                };
-                return Error::new(classify(stderr), message);
+                return crate::oc::explain(stderr, status);
             }
         }
     };
@@ -322,7 +317,7 @@ fn split_stat(line: &str) -> (Option<u64>, Option<u64>) {
 }
 
 async fn exec(oc: &Oc, target: &PodContainer, script: &str, args: &[&str]) -> Result<Vec<u8>, Error> {
-    oc.run_raw(RUN_TIMEOUT, &target.exec(&[], &sh(script, args)), |stderr, status| explain(stderr, Some(status))).await
+    oc.run_raw(RUN_TIMEOUT, &target.exec(&[], &sh(script, args)), explain).await
 }
 
 /// Listet Ordner; ohne Pfad das Arbeitsverzeichnis des Containers.
@@ -416,30 +411,14 @@ where
         drop(stdin);
         Ok::<(), String>(())
     });
-    let output = match tokio::time::timeout(UPLOAD_TIMEOUT, child.wait_with_output()).await {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => {
-            let message = format!("Fehler beim Warten auf oc: {e}");
-            entry.finish(None, Some(message.clone()));
-            return Err(Error::other(message));
-        }
-        Err(_) => {
-            let message = format!("Nach {} Minuten abgebrochen", UPLOAD_TIMEOUT.as_secs() / 60);
-            entry.finish(None, Some(message.clone()));
-            return Err(Error::new(ErrorKind::Unreachable, message));
-        }
-    };
-    if !output.status.success() {
-        let error = explain(&String::from_utf8_lossy(&output.stderr), Some(output.status));
-        entry.finish(output.status.code(), Some(error.message.clone()));
-        return Err(error);
-    }
+    let too_slow = format!("Nach {} Minuten abgebrochen", UPLOAD_TIMEOUT.as_secs() / 60);
+    let output = wait_output(child, &mut entry, UPLOAD_TIMEOUT, too_slow, explain).await?;
+    let code = output.status.code();
     if let Ok(Err(e)) = feed.await {
         let message = format!("Die Übertragung brach ab, die Datei im Container ist unvollständig: {e}");
-        entry.finish(output.status.code(), Some(message.clone()));
-        return Err(Error::other(message));
+        return Err(entry.fail(code, Error::other(message)));
     }
-    entry.finish(output.status.code(), None);
+    entry.finish(code, None);
     let (size, modified) = split_stat(&String::from_utf8_lossy(&output.stdout));
     Ok(Written { size, modified })
 }
@@ -472,8 +451,9 @@ impl Download {
         }
     }
 
-    fn args(&self, dry: bool) -> Vec<String> {
-        self.target.exec(&[], &sh(OUT, &[&self.path, if self.dir { "1" } else { "0" }, if dry { "1" } else { "0" }]))
+    /// Die Argumente für `OUT`; mit `dry` wird nur geprüft.
+    fn out_args(&self, dry: bool) -> [&str; 3] {
+        [&self.path, if self.dir { "1" } else { "0" }, if dry { "1" } else { "0" }]
     }
 }
 
@@ -500,23 +480,7 @@ impl Tickets {
 /// Prüft, ob sich der Download starten lässt, damit Fehler in der Oberfläche erscheinen und
 /// nicht erst als abgebrochener Download im Browser.
 pub async fn check_download(oc: &Oc, download: &Download) -> Result<(), Error> {
-    oc.run_raw(RUN_TIMEOUT, &download.args(true), |stderr, status| explain(stderr, Some(status))).await.map(|_| ())
-}
-
-/// Liest höchstens `cap` Bytes und verwirft den Rest, damit der Prozess nie an einer vollen Pipe hängt.
-fn drain(mut reader: ChildStderr, cap: usize) -> JoinHandle<String> {
-    tokio::spawn(async move {
-        let mut kept = Vec::new();
-        let mut buffer = [0u8; 4096];
-        while let Ok(n) = reader.read(&mut buffer).await {
-            if n == 0 {
-                break;
-            }
-            let room = cap.saturating_sub(kept.len());
-            kept.extend_from_slice(&buffer[..n.min(room)]);
-        }
-        String::from_utf8_lossy(&kept).into_owned()
-    })
+    exec(oc, &download.target, OUT, &download.out_args(true)).await.map(|_| ())
 }
 
 /// Hält einen laufenden Download und trägt ihn ins Befehlsprotokoll ein, sobald er endet,
@@ -525,34 +489,35 @@ struct Pump {
     entry: LogEntry,
     child: Child,
     stdout: ChildStdout,
-    stderr: Option<JoinHandle<String>>,
-    first: Option<Bytes>,
+    stderr: Stderr,
+    /// `oc exec` ist beendet; der Strom liefert nichts mehr.
     done: bool,
 }
 
 impl Pump {
-    async fn finish(&mut self) {
+    /// Wartet auf das Ende von `oc exec` und trägt es ein. Scheiterte der Befehl, gibt es den Fehler.
+    async fn finish(&mut self) -> Option<Error> {
         self.done = true;
-        let status = self.child.wait().await.ok();
-        let stderr = match self.stderr.take() {
-            Some(handle) => handle.await.unwrap_or_default(),
-            None => String::new(),
+        let status = match self.child.wait().await {
+            Ok(status) => status,
+            Err(e) => return Some(self.entry.fail(None, waiting_failed(e))),
         };
-        let failed = status.is_none_or(|s| !s.success());
-        let message = failed.then(|| explain(&stderr, status).message);
-        self.entry.finish(status.and_then(|s| s.code()), message);
+        if status.success() {
+            self.entry.finish(status.code(), None);
+            return None;
+        }
+        let stderr = self.stderr.text().await;
+        Some(self.entry.fail(status.code(), explain(&stderr, status)))
     }
 
     async fn next(mut self) -> Option<(Result<Bytes, std::io::Error>, Self)> {
-        if let Some(first) = self.first.take() {
-            return Some((Ok(first), self));
-        }
         if self.done {
             return None;
         }
         let mut buffer = vec![0u8; 64 * 1024];
         match self.stdout.read(&mut buffer).await {
             Ok(0) => {
+                // Ein Fehler am Ende steht nur im Protokoll: Der Browser hat schon Daten bekommen.
                 self.finish().await;
                 None
             }
@@ -571,10 +536,8 @@ impl Pump {
 impl Drop for Pump {
     fn drop(&mut self) {
         // Der Browser hat abgebrochen; `kill_on_drop` beendet `oc exec`. Steht das Ende schon im
-        // Protokoll (ein Fehler vor dem ersten Byte), ändert das nichts mehr.
-        if !self.done {
-            self.entry.finish(None, Some("Download abgebrochen".into()));
-        }
+        // Protokoll, ändert das nichts mehr.
+        self.entry.finish(None, Some("Download abgebrochen".into()));
     }
 }
 
@@ -584,40 +547,31 @@ pub async fn download(
     oc: &Oc,
     download: &Download,
 ) -> Result<impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static, Error> {
-    let (mut child, entry) = oc.start(&download.args(false), |_| {})?;
+    let (mut child, entry) = oc.start(&download.target.exec(&[], &sh(OUT, &download.out_args(false))), |_| {})?;
     let mut stdout = child.stdout.take().expect("Ausgabe ist umgeleitet");
-    let stderr = drain(child.stderr.take().expect("Fehlerausgabe ist umgeleitet"), 16 * 1024);
-    let mut first = vec![0u8; 64 * 1024];
-    let read = tokio::time::timeout(RUN_TIMEOUT, stdout.read(&mut first)).await;
-    let mut pump = Pump { entry, child, stdout, stderr: Some(stderr), first: None, done: false };
-    match read {
+    let stderr = Stderr::drain(child.stderr.take().expect("Fehlerausgabe ist umgeleitet"));
+    let mut buffer = vec![0u8; 64 * 1024];
+    let read = tokio::time::timeout(RUN_TIMEOUT, stdout.read(&mut buffer)).await;
+    let mut pump = Pump { entry, child, stdout, stderr, done: false };
+    let first = match read {
         Ok(Ok(0)) => {
             // Leere Datei oder ein Fehler vor dem ersten Byte.
-            let status = pump.child.wait().await.ok();
-            if status.is_none_or(|s| !s.success()) {
-                let stderr = pump.stderr.take().expect("noch nicht gelesen").await.unwrap_or_default();
-                let error = explain(&stderr, status);
-                pump.entry.finish(status.and_then(|s| s.code()), Some(error.message.clone()));
+            if let Some(error) = pump.finish().await {
                 return Err(error);
             }
-            pump.finish().await;
+            None
         }
         Ok(Ok(n)) => {
-            first.truncate(n);
-            pump.first = Some(Bytes::from(first));
+            buffer.truncate(n);
+            Some(Ok(Bytes::from(buffer)))
         }
-        Ok(Err(e)) => {
-            let message = format!("Fehler beim Lesen von oc: {e}");
-            pump.entry.finish(None, Some(message.clone()));
-            return Err(Error::other(message));
-        }
+        Ok(Err(e)) => return Err(pump.entry.fail(None, Error::other(format!("Fehler beim Lesen von oc: {e}")))),
         Err(_) => {
             let message = format!("Keine Antwort nach {} Sekunden", RUN_TIMEOUT.as_secs());
-            pump.entry.finish(None, Some(message.clone()));
-            return Err(Error::new(ErrorKind::Unreachable, message));
+            return Err(pump.entry.fail(None, Error::new(ErrorKind::Unreachable, message)));
         }
-    }
-    Ok(stream::unfold(pump, Pump::next))
+    };
+    Ok(stream::iter(first).chain(stream::unfold(pump, Pump::next)))
 }
 
 /// `Content-Disposition` für einen Dateinamen mit beliebigen Zeichen (RFC 6266 und 5987).
@@ -731,7 +685,7 @@ mod tests {
 
     #[test]
     fn errors_say_what_went_wrong() {
-        let msg = |stderr: &str| explain(stderr, None);
+        let msg = |stderr: &str| explain(stderr, ExitStatus::default());
         assert_eq!(msg("ocdeck:missing\ncommand terminated with exit code 3").kind, ErrorKind::NotFound);
         assert_eq!(msg("ocdeck:changed\n").kind, ErrorKind::Conflict);
         assert_eq!(msg("ocdeck:exists\n").kind, ErrorKind::Conflict);

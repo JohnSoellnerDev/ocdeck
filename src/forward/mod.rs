@@ -658,8 +658,7 @@ impl Supervisor {
             }
         }
         let message = last_error.unwrap_or_else(|| "oc port-forward wurde beendet".to_string());
-        entry.finish(code, Some(message.clone()));
-        Error::new(classify(&message), message).into()
+        entry.fail(code, Error::new(classify(&message), message)).into()
     }
 }
 
