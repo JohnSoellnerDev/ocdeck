@@ -122,10 +122,12 @@ async fn serve(options: &Options, open_browser: bool) -> Result<(), Error> {
     result
 }
 
-/// Liefert das laufende ocdeck oder startet eines im Hintergrund.
+/// Liefert das laufende ocdeck oder startet eines im Hintergrund, für eine Aktion, deren Antwort
+/// die Befehlszeile liest.
 async fn ensure_running(options: &Options) -> Result<Runtime, Error> {
     let dir = &options.config_dir;
     if let Some(rt) = runtime::running(dir).await {
+        rt.same_version()?;
         return Ok(rt);
     }
     let exe = std::env::current_exe().map_err(|e| Error::io(format!("Eigener Programmpfad unbekannt: {e}")))?;

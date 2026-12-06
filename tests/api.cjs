@@ -812,6 +812,8 @@ run(
     fs.writeFileSync(runtimeFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(runtimeFile, 'utf8')), version: '0.0.1' }));
     const dOther = cli(daemonDir, ['up', 'SIT payments'], PORTS.apiBackground);
     check('Läuft eine andere Version, nennt ocdeck up den Ausweg, bevor es etwas auslöst', dOther.status !== 0 && /läuft ocdeck 0\.0\.1, .*`ocdeck quit`/.test(dOther.stderr), dOther.stderr);
+    const dOtherStatus = cli(daemonDir, ['status'], PORTS.apiBackground);
+    check('ocdeck status zeigt auch bei einer anderen Version, was es lesen kann', /localhost:18181\s+aktiv/.test(dOtherStatus.stdout), dOtherStatus.stdout + dOtherStatus.stderr);
     const dQuit = cli(daemonDir, ['quit'], PORTS.apiBackground);
     const quitClean = await until(async () => !(await portOpen(API_PORT)) && paymentForwards() === 0, 5000);
     check('ocdeck quit beendet es samt Forwards', dQuit.status === 0 && !!quitClean, dQuit.stdout + dQuit.stderr);
