@@ -46,6 +46,7 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - run: npm ci
       - run: npm run check
+      - run: npm test
       - run: npm run build
       # Die Dateinamen in ui/dist tragen einen Hash ihres Inhalts: Weicht der Build vom eingecheckten ab,
       # gibt es geänderte, gelöschte oder neue Dateien.

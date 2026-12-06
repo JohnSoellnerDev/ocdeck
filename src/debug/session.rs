@@ -79,6 +79,15 @@ impl Drop for Entry {
     }
 }
 
+/// Die Ports einer Sitzung, bevor sie beginnt (siehe `Sessions::prepare`).
+pub(super) struct Prepared {
+    port: u16,
+    tunnel: u16,
+    /// Der Port der IDE stand so noch nicht in den Einstellungen: Vorher stand dort dieser (`None`:
+    /// keiner). `None`: Die Einstellungen blieben unverändert.
+    previous_port: Option<Option<u16>>,
+}
+
 /// Die Debug-Sitzungen dieses Laufs von ocdeck.
 pub struct Sessions {
     open: Arc<Mutex<HashMap<String, Entry>>>,
@@ -98,51 +107,84 @@ impl Sessions {
 
     /// Startet den Forward zum Agenten und die Brücke zur IDE, falls sie noch nicht laufen.
     pub fn connect(&self, forwards: &ForwardManager, settings: &SettingsStore, w: &WorkloadRef) -> Result<Session, Error> {
+        let prepared = self.prepare(settings, w)?;
+        Ok(self.attach(forwards, w, prepared))
+    }
+
+    /// Alles, was an einer Sitzung scheitern kann, bevor sie beginnt: der Port der IDE (gemerkt in
+    /// den Einstellungen) und ein freier lokaler Port für den Forward (`attach` sucht ihn kurz vor
+    /// dem Start noch einmal). Läuft die Sitzung schon, gelten ihre Ports.
+    pub(super) fn prepare(&self, settings: &SettingsStore, w: &WorkloadRef) -> Result<Prepared, Error> {
         let id = w.key();
-        let key = Key::new(Owner::Debug, &id);
-        let to_agent = |local_port: u16| Spec {
-            key: key.clone(),
-            context: w.context().to_string(),
-            namespace: w.namespace().to_string(),
-            target: w.target(),
-            remote_port: REMOTE_PORT,
-            local_port,
-            host: None,
-            // Der Forward zeigt auf den jüngsten Pod, in dem der Agent läuft. Bereit muss er nicht sein:
-            // Mit `suspend=y` wird er das erst, wenn der Debugger verbunden ist.
-            choose: |pod| kube::runs_container(pod, has_agent),
-            drain: false,
-        };
-        let mut open = self.open.lock().unwrap();
-        if let Some(entry) = open.get_mut(&id) {
-            // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
-            forwards.launch(to_agent(entry.session.tunnel));
-            if entry.bridge.is_finished() {
-                entry.bridge = self.spawn_bridge(key, &entry.session, forwards.states());
-            }
-            return Ok(entry.session.clone());
+        // Die Sperre hält bis zum Merken des Ports, damit kein anderer Workload denselben bekommt.
+        let open = self.open.lock().unwrap();
+        if let Some(entry) = open.get(&id) {
+            return Ok(Prepared { port: entry.session.port, tunnel: entry.session.tunnel, previous_port: None });
         }
         let in_use: Vec<u16> = open.values().map(|e| e.session.port).collect();
         let port = ide_port(&id, &settings.get().debug_ports, &in_use).ok_or_else(|| Error::invalid("Zu viele Debug-Sitzungen."))?;
-        if settings.get().debug_ports.get(&id) != Some(&port) {
+        let tunnel = ports::free()?;
+        let previous = settings.get().debug_ports.get(&id).copied();
+        let previous_port = (previous != Some(port)).then_some(previous);
+        if previous_port.is_some() {
             settings.update(|s| {
                 s.debug_ports.insert(id.clone(), port);
             })?;
         }
-        let tunnel = ports::free()?;
+        Ok(Prepared { port, tunnel, previous_port })
+    }
+
+    /// Nimmt zurück, was `prepare` gemerkt hat, wenn die Sitzung nicht zustande kam: Der Port der IDE
+    /// steht wieder wie vorher in den Einstellungen. Hat inzwischen ein anderer Start die Sitzung
+    /// geöffnet, gilt deren Port und bleibt.
+    pub(super) fn rollback(&self, settings: &SettingsStore, w: &WorkloadRef, prepared: Prepared) {
+        let id = w.key();
+        // Die Sperre hält wie in `prepare` bis nach dem Schreiben der Einstellungen.
+        let open = self.open.lock().unwrap();
+        if open.contains_key(&id) {
+            return;
+        }
+        if let Some(old) = prepared.previous_port {
+            let _ = settings.update(|s| match old {
+                Some(p) => {
+                    s.debug_ports.insert(id, p);
+                }
+                None => {
+                    s.debug_ports.remove(&id);
+                }
+            });
+        }
+    }
+
+    /// Startet Forward und Brücke mit den Ports aus `prepare`; scheitern kann das nicht mehr. Läuft
+    /// die Sitzung inzwischen schon, bleibt sie und wird nur neu angesetzt.
+    pub(super) fn attach(&self, forwards: &ForwardManager, w: &WorkloadRef, prepared: Prepared) -> Session {
+        let id = w.key();
+        let key = Key::new(Owner::Debug, &id);
+        let mut open = self.open.lock().unwrap();
+        if let Some(entry) = open.get_mut(&id) {
+            // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
+            forwards.launch(to_agent(w, &key, entry.session.tunnel));
+            if entry.bridge.is_finished() {
+                entry.bridge = self.spawn_bridge(key, &entry.session, forwards.states());
+            }
+            return entry.session.clone();
+        }
+        // Seit `prepare` kann ein anderes Programm den Port genommen haben: kurz vor dem Start neu.
+        let tunnel = ports::free().unwrap_or(prepared.tunnel);
         let session = Session {
             workload: w.clone(),
-            port,
+            port: prepared.port,
             forward_id: id.clone(),
             ide: Ide::Waiting,
             tunnel,
         };
-        forwards.launch(to_agent(tunnel));
+        forwards.launch(to_agent(w, &key, tunnel));
         let bridge = self.spawn_bridge(key, &session, forwards.states());
         open.insert(id, Entry { session: session.clone(), bridge });
         drop(open);
         let _ = self.events.send(Event::Debug);
-        Ok(session)
+        session
     }
 
     fn spawn_bridge(&self, key: Key, session: &Session, forwards: States) -> JoinHandle<()> {
@@ -180,6 +222,23 @@ impl Link {
             drop(open);
             let _ = self.events.send(Event::Debug);
         }
+    }
+}
+
+/// Der Forward zum Agenten im Pod des Workloads, lokal auf `local_port`.
+fn to_agent(w: &WorkloadRef, key: &Key, local_port: u16) -> Spec {
+    Spec {
+        key: key.clone(),
+        context: w.context().to_string(),
+        namespace: w.namespace().to_string(),
+        target: w.target(),
+        remote_port: REMOTE_PORT,
+        local_port,
+        host: None,
+        // Der Forward zeigt auf den jüngsten Pod, in dem der Agent läuft. Bereit muss er nicht sein:
+        // Mit `suspend=y` wird er das erst, wenn der Debugger verbunden ist.
+        choose: |pod| kube::runs_container(pod, has_agent),
+        drain: false,
     }
 }
 
