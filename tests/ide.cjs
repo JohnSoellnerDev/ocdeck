@@ -1,7 +1,7 @@
 // Eine IDE, die wie IntelliJ im Modus „Listen to remote JVM“ auf localhost wartet. Sie grüßt jede
 // Verbindung mit dem JDWP-Gruß, fragt nach der Antwort die Version der JVM ab und lässt sie dann
 // weiterlaufen, wie IntelliJ nach dem Verbinden: Mit `suspend=y` wartet die JVM sonst. Sie zählt,
-// wie oft eine echte JVM geantwortet hat. Genutzt von api.cjs und e2e.cjs.
+// wie oft eine echte JVM geantwortet hat. Genutzt von api.cjs und e2e/cluster.cjs.
 'use strict';
 
 const net = require('node:net');
