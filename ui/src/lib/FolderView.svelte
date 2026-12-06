@@ -25,7 +25,7 @@
     onremove: (path: string, dir: boolean) => void;
     uploads: Uploads;
     /** Einen Ordner neu lesen, nachdem sich darin etwas geändert hat. */
-    onchanged: (dir: string) => Promise<void>;
+    onchanged: (dir: string) => Promise<unknown>;
   };
 
   let { target, path, listing, loading, locked, crumbs, onpick, ondownload, onremove, uploads, onchanged }: Props = $props();
