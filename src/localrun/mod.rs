@@ -30,7 +30,8 @@ use crate::{
     forward::{free_port, Extra},
     hosts::{self, Target},
     kube::{self, WorkloadRef},
-    local::{self, HostRoute, Link},
+    disk,
+    local::{HostRoute, Link, RunPaths},
     oc::now_ms,
     rework,
     takeover::{self, Pool},
@@ -210,7 +211,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
             run: Run {
                 id: id.to_string(),
                 workload: w.clone(),
-                env_file: local::slash_path(&computed.env_file),
+                env_file: disk::slash_path(&computed.paths.env_file),
                 links: Vec::new(),
                 hosts: Vec::new(),
                 redirect: None,
@@ -249,8 +250,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
     let tunnel = free_port()?;
     if let Some(patch) = patch {
         if !old.ports.is_empty() {
-            let scratch = app.config_dir.join("local");
-            takeover::put_configmap(&app.oc, w, workload, &scratch).await?;
+            takeover::put_configmap(&app.oc, w, workload, &RunPaths::new(&app.config_dir, id).dir).await?;
         }
         rework::apply(&app.oc, w, &patch).await?;
     }

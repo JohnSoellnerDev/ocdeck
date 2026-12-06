@@ -17,7 +17,7 @@ use crate::{
     events::Event,
     hosts, intellij,
     kube::{self, WorkloadRef},
-    local::{self, HostRoute, Link, LocalFile, Note, Skipped, Var},
+    local::{self, HostRoute, Link, LocalFile, Note, RunPaths, Skipped, Var},
     settings::LocalSetup,
     takeover, Error,
 };
@@ -44,19 +44,13 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 120 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// Pfad der Env-Datei eines lokalen Starts.
-fn env_path(config_dir: &Path, id: &str) -> PathBuf {
-    config_dir.join("local").join(format!("{id}.env"))
-}
-
 /// Ergebnis der Berechnung mit den Pfaden, unter denen es landet.
 pub struct Computed {
     pub plan: local::Plan,
     pub workload: Value,
     /// Der Container, wie er ohne Umleitung aussieht (siehe `takeover::original_container`).
     pub container: Value,
-    pub env_file: PathBuf,
-    pub files_dir: PathBuf,
+    pub paths: RunPaths,
 }
 
 /// Holt alles aus dem Cluster und rechnet den lokalen Start aus. Neue lokale Ports für Dienste
@@ -83,8 +77,7 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
         }
     }
 
-    let files_dir = local::dir_of(&app.config_dir, id).join("files");
-    let files_text = local::slash_path(&files_dir);
+    let paths = RunPaths::new(&app.config_dir, id);
     let mut known = app.settings.get().local_ports;
     let mut taken: Vec<u16> = known.values().copied().collect();
     taken.extend(ports.values().copied());
@@ -120,7 +113,7 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
             services: &services,
             pods: &pods,
         };
-        plan = local::plan(&inputs, &files_text, ports, &mut alloc);
+        plan = local::plan(&inputs, &paths, ports, &mut alloc);
         round += 1;
         let missing: Vec<(String, String)> = plan.unknown_services.iter().filter(|k| !tried.contains(*k)).cloned().collect();
         let want_pods: Vec<(String, String)> = plan.wants_pods.iter().filter(|k| !pods.contains_key(*k)).cloned().collect();
@@ -145,7 +138,7 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
     if !added.is_empty() {
         let _ = app.settings.update(|s| s.local_ports.extend(added));
     }
-    Ok(Computed { plan, workload, container, env_file: env_path(&app.config_dir, id), files_dir })
+    Ok(Computed { plan, workload, container, paths })
 }
 
 /// Schreibt Env-Datei und Dateien aus dem Pod.
@@ -155,13 +148,14 @@ pub fn write(computed: &Computed, w: &WorkloadRef) -> Result<(), Error> {
         "ocdeck: {target} in {namespace} ({context})\nVon ocdeck geschrieben und bei jedem Start neu erzeugt. Änderungen gehen verloren.\nNur für dich lesbar: Sie enthält Werte aus Secrets."
     );
     let err = |e: std::io::Error| Error::io(format!("Die Dateien für den lokalen Start lassen sich nicht schreiben: {e}"));
-    disk::write_private(&computed.env_file, local::env_file(&header, &computed.plan.vars).as_bytes()).map_err(err)?;
-    if !computed.plan.hosts.is_empty() {
-        let (jar, list) = local::agent_paths(&local::slash_path(&computed.files_dir));
-        disk::write_private(Path::new(&jar), &hosts::agent_jar()).map_err(err)?;
-        disk::write_private(Path::new(&list), hosts::hosts_file(&computed.plan.hosts, hosts::distinct_loopback()).as_bytes()).map_err(err)?;
+    let (plan, paths) = (&computed.plan, &computed.paths);
+    let env_file = intellij::env_file(&header, plan.vars.iter().map(|v| (v.name.as_str(), v.value.as_str())));
+    disk::write_private(&paths.env_file, env_file.as_bytes()).map_err(err)?;
+    if !plan.hosts.is_empty() {
+        disk::write_private(&paths.agent_jar(), &hosts::agent_jar()).map_err(err)?;
+        disk::write_private(&paths.hosts_list(), hosts::hosts_file(&plan.hosts, hosts::distinct_loopback()).as_bytes()).map_err(err)?;
     }
-    local::write_files(&computed.files_dir, &computed.plan.files).map_err(err)
+    paths.write_files(&plan.files).map_err(err)
 }
 
 /// Was ein lokaler Start übernähme, für die Oberfläche. Werte aus Secrets sind verdeckt.
@@ -206,7 +200,7 @@ pub async fn preview(app: &App, w: &WorkloadRef, ports: BTreeMap<u16, u16>) -> R
     let id = new_id(&settings.local, w);
     let setup = settings.local.get(&id).filter(|s| s.workload().as_ref() == Some(w)).cloned();
     let ports = if ports.is_empty() { setup.as_ref().map(|s| s.ports.clone()).unwrap_or_default() } else { ports };
-    let Computed { mut plan, workload, container, env_file, files_dir } = compute(app, &id, w, &ports).await?;
+    let Computed { mut plan, workload, container, paths } = compute(app, &id, w, &ports).await?;
     for var in plan.vars.iter_mut().filter(|v| v.secret) {
         var.value = HIDDEN.into();
         if let Some(pod_value) = &mut var.pod_value {
@@ -233,9 +227,9 @@ pub async fn preview(app: &App, w: &WorkloadRef, ports: BTreeMap<u16, u16>) -> R
         debug: debug::is_active(&workload),
         protected: app.settings.is_protected(&w.context),
         projects: intellij::recent_projects(),
-        env_file: local::slash_path(&env_file),
-        files_dir: local::slash_path(&files_dir),
-        files_dir_short: local::short_path(&files_dir, dirs::home_dir().as_deref()),
+        env_file: disk::slash_path(&paths.env_file),
+        files_dir: disk::slash_path(&paths.files()),
+        files_dir_short: disk::short_path(&paths.files(), dirs::home_dir().as_deref()),
     })
 }
 
@@ -285,7 +279,7 @@ pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, E
     };
     let computed = compute(app, &id, w, &setup.ports).await?;
     write(&computed, w)?;
-    let env_file = local::slash_path(&computed.env_file);
+    let env_file = disk::slash_path(&computed.paths.env_file);
     let mut written = Vec::new();
     if !setup.project.is_empty() {
         let project = PathBuf::from(&setup.project);
@@ -304,7 +298,7 @@ pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, E
         let prepare = intellij::prepare_command(&app.config_dir, app.oc.bin(), &id)?;
         let config = intellij::RunConfig { id: &id, main_class: &setup.main_class, module: &setup.module, env_file: &env_file, prepare: &prepare };
         let paths = intellij::write(&project, &config).map_err(|e| Error::io(format!("Die Run-Konfiguration lässt sich nicht schreiben: {e}")))?;
-        written = paths.iter().map(|p| local::slash_path(p)).collect();
+        written = paths.iter().map(|p| disk::slash_path(p)).collect();
     }
     app.settings.update(|s| {
         s.local.insert(id.clone(), setup.clone());
@@ -321,8 +315,7 @@ pub async fn remove(app: &Arc<App>, id: &str) -> Result<(), Error> {
     if let Some(setup) = removed.filter(|s| !s.project.is_empty()) {
         intellij::remove(Path::new(&setup.project), id);
     }
-    let _ = std::fs::remove_file(env_path(&app.config_dir, id));
-    let _ = std::fs::remove_dir_all(local::dir_of(&app.config_dir, id));
+    RunPaths::new(&app.config_dir, id).remove();
     let _ = app.events.send(Event::Local);
     Ok(())
 }

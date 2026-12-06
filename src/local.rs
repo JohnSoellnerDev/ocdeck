@@ -9,8 +9,8 @@
 //! schreibt ocdeck auf `localhost` mit einem Forward um. Pfade zu den eingebundenen Dateien zeigen
 //! danach auf die Kopien. Das Ergebnis landet in einer Env-Datei, die IntelliJ beim Start liest.
 //!
-//! Die Werte aus dem Cluster holt `localrun::setup::compute`; hier wird daraus der Plan (`plan`), und
-//! `env_file`/`write_files` bringen ihn auf die Platte.
+//! Die Werte aus dem Cluster holt `localrun::setup::compute`; hier wird daraus der Plan (`plan`).
+//! Wo er auf dem Rechner landet, sagt `RunPaths`.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -22,7 +22,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    disk,
+    disk, intellij,
     kube::{self, is_true, list, port_at, str_at, text},
 };
 
@@ -236,12 +236,12 @@ fn mounted_volumes<'a>(workload: &'a Value, container: &'a Value) -> Vec<(&'a Va
         .collect()
 }
 
-/// Rechnet den lokalen Start aus. `files_dir` ist der Ordner für die Dateien aus dem Pod, `ports`
-/// legt Ports der App auf andere lokale Ports, `local_port` liefert den lokalen Port des Forwards
-/// zu einem Service (Namespace, Name, Port).
+/// Rechnet den lokalen Start aus, dessen Dateien unter `run_paths` liegen. `ports` legt Ports der App
+/// auf andere lokale Ports, `local_port` liefert den lokalen Port des Forwards zu einem Service
+/// (Namespace, Name, Port).
 pub fn plan(
     inputs: &Inputs,
-    files_dir: &str,
+    run_paths: &RunPaths,
     ports: &BTreeMap<u16, u16>,
     local_port: &mut dyn FnMut(&str, &str, u16) -> u16,
 ) -> Plan {
@@ -254,7 +254,7 @@ pub fn plan(
     // auf dem Rechner auch gibt.
     let (files, mounts) = mounted_files(inputs, &mut plan.notes);
     plan.files = files;
-    let files_dir = files_dir.trim_end_matches('/');
+    let files_dir = disk::slash_path(&run_paths.files());
     let local_of = |pod: &str| format!("{files_dir}{pod}");
     let copied: Vec<String> = plan.files.iter().map(|f| f.pod_path.clone()).collect();
     let available = |path: &str| {
@@ -277,7 +277,7 @@ pub fn plan(
     spring_locations(&paths, &referenced, &plan.files, &mut vars, &mut plan.notes);
     app_ports(ports, &mut vars);
 
-    vars.retain(|v| match env_file_problem(v) {
+    vars.retain(|v| match intellij::env_problem(&v.name, &v.value) {
         Some(reason) => {
             skip(&mut plan.skipped, v.name.clone(), reason);
             false
@@ -285,7 +285,7 @@ pub fn plan(
         None => true,
     });
     if !plan.hosts.is_empty() {
-        kafka_agent(files_dir, &mut vars);
+        kafka_agent(run_paths, &mut vars);
     }
 
     // Was es im Pod nicht gab, hat ocdeck angelegt („neu“); sonst ist angepasst, was am Ende anders
@@ -530,8 +530,8 @@ fn app_ports(ports: &BTreeMap<u16, u16>, vars: &mut Vec<Var>) {
 }
 
 /// Die Namen von Kafka löst der Agent von ocdeck auf (siehe `hosts.rs`); er liegt neben den Dateien.
-fn kafka_agent(files_dir: &str, vars: &mut Vec<Var>) {
-    let (jar, hosts) = agent_paths(files_dir);
+fn kafka_agent(paths: &RunPaths, vars: &mut Vec<Var>) {
+    let (jar, hosts) = (disk::slash_path(&paths.agent_jar()), disk::slash_path(&paths.hosts_list()));
     let word = quote_word(&format!("-javaagent:{jar}={hosts}")).unwrap_or_else(|| format!("-javaagent:{jar}={hosts}"));
     match vars.iter_mut().find(|v| v.name == "JAVA_TOOL_OPTIONS") {
         Some(v) => {
@@ -933,13 +933,6 @@ fn is_host_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'
 }
 
-/// Agent und Namensliste für einen lokalen Start: neben dem Ordner der Kopien.
-pub fn agent_paths(files_dir: &str) -> (String, String) {
-    let files_dir = files_dir.trim_end_matches('/');
-    let base = files_dir.strip_suffix("/files").unwrap_or(files_dir);
-    (format!("{base}/ocdeck-hosts.jar"), format!("{base}/hosts.txt"))
-}
-
 /// Der Eintrag, zu dem eine Adresse gehört: die Zeile davor, in Optionen und JSON nur der letzte
 /// Eintrag (`-Da=1 -Db=host:1` gehört zu `-Db`).
 fn key_before(before: &str) -> &str {
@@ -1210,62 +1203,52 @@ fn missing_file(path: &str) -> String {
     format!("Datei {path} fehlt auf dem Rechner")
 }
 
-/// Die Env-Datei für IntelliJ. Ihr Leser kennt keine Escapes: Jeder Wert steht in doppelten
-/// Anführungszeichen, das letzte schließt ihn ab; Kommentare dürfen kein `=` enthalten.
-pub fn env_file(header: &str, vars: &[Var]) -> String {
-    let mut out = String::new();
-    for line in header.lines() {
-        out.push_str("# ");
-        out.push_str(&line.replace('=', ":"));
-        out.push('\n');
-    }
-    // `plan` hat solche Variablen schon als übersprungen gemeldet; hier nur, damit die Datei nie bricht.
-    for v in vars.iter().filter(|v| env_file_problem(v).is_none()) {
-        out.push_str(&format!("{}=\"{}\"\n", v.name, v.value));
-    }
-    out
+/// Wo ein lokaler Start auf dem Rechner liegt: die Env-Datei `local/<id>.env` und daneben der
+/// eigene Ordner `local/<id>/` mit den Kopien der Dateien aus dem Pod und dem Agenten für Kafka.
+pub struct RunPaths {
+    /// Die Env-Datei, die IntelliJ beim Start liest.
+    pub env_file: PathBuf,
+    pub dir: PathBuf,
 }
 
-/// Warum eine Variable nicht in die Env-Datei passt: Ein Wert darf nicht über mehrere Zeilen gehen,
-/// und ein Name nicht enthalten, woran der Leser Name, Wert und Kommentar erkennt.
-fn env_file_problem(v: &Var) -> Option<&'static str> {
-    if v.name.is_empty() || v.name.contains(['=', '\n', '\r', ' ', '#']) {
-        Some("der Name passt nicht in die Env-Datei")
-    } else if v.value.contains(['\n', '\r']) {
-        Some("mehrzeilig, passt nicht in die Env-Datei")
-    } else {
-        None
+impl RunPaths {
+    pub fn new(config_dir: &Path, id: &str) -> Self {
+        let local = config_dir.join("local");
+        RunPaths { env_file: local.join(format!("{id}.env")), dir: local.join(id) }
     }
-}
 
-/// Schreibt die Dateien aus dem Pod unter `dir`; was dort vorher lag, verschwindet.
-pub fn write_files(dir: &Path, files: &[LocalFile]) -> io::Result<()> {
-    if dir.exists() {
-        fs::remove_dir_all(dir)?;
+    /// Die Kopien der Dateien aus dem Pod, unter ihrem Pfad im Pod.
+    pub fn files(&self) -> PathBuf {
+        self.dir.join("files")
     }
-    fs::create_dir_all(dir)?;
-    for f in files.iter().filter(|f| safe_path(&f.pod_path)) {
-        disk::write_private(&dir.join(f.pod_path.trim_start_matches('/')), &f.content)?;
+
+    /// Der Agent, der in der lokalen App die Namen von Kafka auflöst (siehe `hosts.rs`).
+    pub fn agent_jar(&self) -> PathBuf {
+        self.dir.join("ocdeck-hosts.jar")
     }
-    Ok(())
-}
 
-/// Ordner für die Dateien eines lokalen Starts.
-pub fn dir_of(config_dir: &Path, id: &str) -> PathBuf {
-    config_dir.join("local").join(id)
-}
+    /// Die Namen für den Agenten und wohin sie zeigen.
+    pub fn hosts_list(&self) -> PathBuf {
+        self.dir.join("hosts.txt")
+    }
 
-/// Pfad als Text mit `/`, auch auf Windows: Java nimmt beides.
-pub fn slash_path(p: &Path) -> String {
-    p.display().to_string().replace('\\', "/")
-}
+    /// Schreibt die Dateien aus dem Pod unter `files`; was dort vorher lag, verschwindet.
+    pub fn write_files(&self, files: &[LocalFile]) -> io::Result<()> {
+        let dir = self.files();
+        if dir.exists() {
+            fs::remove_dir_all(&dir)?;
+        }
+        fs::create_dir_all(&dir)?;
+        for f in files.iter().filter(|f| safe_path(&f.pod_path)) {
+            disk::write_private(&dir.join(f.pod_path.trim_start_matches('/')), &f.content)?;
+        }
+        Ok(())
+    }
 
-/// Pfad zum Anzeigen: der Benutzerordner als `~`.
-pub fn short_path(p: &Path, home: Option<&Path>) -> String {
-    match home.and_then(|h| p.strip_prefix(h).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", slash_path(rest)),
-        None => slash_path(p),
+    /// Entfernt Env-Datei und Ordner.
+    pub fn remove(&self) {
+        let _ = fs::remove_file(&self.env_file);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -1385,7 +1368,12 @@ mod tests {
                 next
             })
         };
-        plan(&inputs, "/home/me/ocdeck/local/checkout-api/files", ports, &mut alloc)
+        plan(&inputs, &RunPaths::new(Path::new("/home/me/ocdeck"), "checkout-api"), ports, &mut alloc)
+    }
+
+    /// Ein lokaler Start im Ordner `/l`.
+    fn at_l() -> RunPaths {
+        RunPaths { env_file: PathBuf::from("/l.env"), dir: PathBuf::from("/l") }
     }
 
     fn var<'a>(p: &'a Plan, name: &str) -> Option<&'a Var> {
@@ -1467,7 +1455,7 @@ mod tests {
         let empty = HashMap::new();
         let services = HashMap::new();
         let inputs = Inputs { namespace: "shop", workload: &workload, container: &workload["spec"]["template"]["spec"]["containers"][0], configmaps: &empty, secrets: &empty, services: &services, pods: &HashMap::new() };
-        let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
+        let p = plan(&inputs, &at_l(), &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
         assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dfrom.opts=1");
         let built = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
         assert!(built.changed && built.pod_value.is_none(), "im Pod gab es JAVA_TOOL_OPTIONS nicht: {built:?}");
@@ -1492,7 +1480,7 @@ mod tests {
         let empty = HashMap::new();
         let services = HashMap::new();
         let inputs = Inputs { namespace: "shop", workload: &workload, container: &workload["spec"]["template"]["spec"]["containers"][0], configmaps: &empty, secrets: &empty, services: &services, pods: &HashMap::new() };
-        let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
+        let p = plan(&inputs, &at_l(), &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
         assert_eq!(p.vars.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), vec!["GUT"]);
         let reason = |name: &str| p.skipped.iter().find(|s| s.name == name).map(|s| s.reason.as_str());
         assert_eq!(reason("MIT LEERZEICHEN"), Some("der Name passt nicht in die Env-Datei"));
@@ -1512,7 +1500,7 @@ mod tests {
         let empty = HashMap::new();
         let services = HashMap::new();
         let inputs = Inputs { namespace: "shop", workload: &workload, container: &workload["spec"]["template"]["spec"]["containers"][0], configmaps: &empty, secrets: &empty, services: &services, pods: &HashMap::new() };
-        let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
+        let p = plan(&inputs, &at_l(), &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
         let json = var(&p, "SPRING_APPLICATION_JSON").unwrap();
         assert_eq!(json.value, "{ \"b\": \"2\", \"a\": 1 }");
         assert!(!json.changed && json.pod_value.is_none(), "{json:?}");
@@ -1545,7 +1533,7 @@ mod tests {
         let empty = HashMap::new();
         let inputs = Inputs { namespace: "shop", workload, container: &workload["spec"]["template"]["spec"]["containers"][0], configmaps: &empty, secrets: &empty, services, pods };
         let mut next = 15000;
-        plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| {
+        plan(&inputs, &at_l(), &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| {
             next += 1;
             next
         })
@@ -1603,21 +1591,6 @@ mod tests {
         let p = kafka_plan(&workload, &services, &pods);
         assert!(p.hosts.is_empty());
         assert!(var(&p, "JAVA_TOOL_OPTIONS").is_none());
-    }
-
-    #[test]
-    fn agent_files_sit_next_to_the_copies() {
-        assert_eq!(agent_paths("/x/local/app/files"), ("/x/local/app/ocdeck-hosts.jar".to_string(), "/x/local/app/hosts.txt".to_string()));
-        assert_eq!(agent_paths("/x/local/app/files/"), ("/x/local/app/ocdeck-hosts.jar".to_string(), "/x/local/app/hosts.txt".to_string()));
-    }
-
-    #[test]
-    fn short_paths_start_at_home() {
-        let home = Path::new("/home/du");
-        assert_eq!(short_path(Path::new("/home/du/.config/ocdeck/local/app/files"), Some(home)), "~/.config/ocdeck/local/app/files");
-        assert_eq!(short_path(Path::new("/home/du"), Some(home)), "~");
-        assert_eq!(short_path(Path::new("/home/dux/files"), Some(home)), "/home/dux/files");
-        assert_eq!(short_path(Path::new("/srv/files"), None), "/srv/files");
     }
 
     #[test]
@@ -1721,7 +1694,7 @@ mod tests {
             services: &services,
             pods: &HashMap::new(),
         };
-        let p = plan(&inputs, "/l/files", &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
+        let p = plan(&inputs, &at_l(), &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
         let names: Vec<&str> = p.vars.iter().map(|v| v.name.as_str()).collect();
         assert!(!names.contains(&"SERVER_SSL_KEY_STORE") && !names.contains(&"TRUST_MISSING"), "{names:?}");
         let skipped = |name: &str| p.skipped.iter().find(|s| s.name == name).map(|s| s.reason.clone()).unwrap_or_default();
@@ -1788,9 +1761,10 @@ mod tests {
             LocalFile { pod_path: "/ok/a.txt".into(), secret: false, content: b"a".to_vec() },
             LocalFile { pod_path: "/ok/..\\..\\b.txt".into(), secret: false, content: b"b".to_vec() },
         ];
-        write_files(&dir, &files).unwrap();
-        assert!(dir.join("ok/a.txt").is_file());
-        assert_eq!(fs::read_dir(dir.join("ok")).unwrap().count(), 1);
+        let paths = RunPaths::new(&dir, "app");
+        paths.write_files(&files).unwrap();
+        assert!(paths.files().join("ok/a.txt").is_file());
+        assert_eq!(fs::read_dir(paths.files().join("ok")).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1815,38 +1789,6 @@ mod tests {
         assert_eq!(spring_arg("--add-opens=java.base/java.lang=ALL-UNNAMED"), None);
         assert_eq!(quantity("1500m"), Some(1.5));
         assert_eq!(quantity("2Gi"), Some(2147483648.0));
-    }
-
-    /// Liest eine Env-Datei so, wie IntelliJ es tut.
-    fn parse_env_file(text: &str) -> BTreeMap<String, String> {
-        let mut map = BTreeMap::new();
-        for line in text.lines() {
-            if line.trim_start().starts_with('#') {
-                continue;
-            }
-            let Some((k, v)) = line.split_once('=') else { continue };
-            let v = v.trim();
-            let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v);
-            map.insert(k.trim().to_string(), v.to_string());
-        }
-        map
-    }
-
-    #[test]
-    fn the_env_file_reads_back_like_intellij_reads_it() {
-        let vars = vec![
-            Var { name: "A".into(), value: "x # y".into(), source: String::new(), secret: false, changed: false, pod_value: None },
-            Var { name: "B".into(), value: "\"quoted\"".into(), source: String::new(), secret: false, changed: false, pod_value: None },
-            Var { name: "C".into(), value: String::new(), source: String::new(), secret: false, changed: false, pod_value: None },
-            Var { name: "D".into(), value: "zwei\nzeilen".into(), source: String::new(), secret: false, changed: false, pod_value: None },
-        ];
-        let text = env_file("ocdeck: a=b\nzweite Zeile", &vars);
-        assert!(text.starts_with("# ocdeck: a:b\n# zweite Zeile\n"));
-        let back = parse_env_file(&text);
-        assert_eq!(back.get("A").map(String::as_str), Some("x # y"));
-        assert_eq!(back.get("B").map(String::as_str), Some("\"quoted\""));
-        assert_eq!(back.get("C").map(String::as_str), Some(""));
-        assert!(!back.contains_key("D"));
     }
 
     #[test]

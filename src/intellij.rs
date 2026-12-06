@@ -234,6 +234,34 @@ fn resolve_program(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Die Env-Datei aus Namen und Werten. IntelliJs Leser kennt keine Escapes: Jeder Wert steht in
+/// doppelten Anführungszeichen, das letzte schließt ihn ab; Kommentare dürfen kein `=` enthalten.
+pub fn env_file<'a>(header: &str, vars: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let mut out = String::new();
+    for line in header.lines() {
+        out.push_str("# ");
+        out.push_str(&line.replace('=', ":"));
+        out.push('\n');
+    }
+    // `local::plan` hat solche Variablen schon als übersprungen gemeldet; hier nur, damit die Datei nie bricht.
+    for (name, value) in vars.into_iter().filter(|(name, value)| env_problem(name, value).is_none()) {
+        out.push_str(&format!("{name}=\"{value}\"\n"));
+    }
+    out
+}
+
+/// Warum eine Variable nicht in die Env-Datei passt: Ein Wert darf nicht über mehrere Zeilen gehen,
+/// und ein Name nicht enthalten, woran der Leser Name, Wert und Kommentar erkennt.
+pub fn env_problem(name: &str, value: &str) -> Option<&'static str> {
+    if name.is_empty() || name.contains(['=', '\n', '\r', ' ', '#']) {
+        Some("der Name passt nicht in die Env-Datei")
+    } else if value.contains(['\n', '\r']) {
+        Some("mehrzeilig, passt nicht in die Env-Datei")
+    } else {
+        None
+    }
+}
+
 pub struct RunConfig<'a> {
     /// Kennung des lokalen Starts, z. B. `orders-api`.
     pub id: &'a str,
@@ -418,6 +446,7 @@ fn parse_recent(text: &str, home: &str) -> Vec<(u64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn temp() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ocdeck-ij-{}", uuid::Uuid::new_v4().simple()));
@@ -493,6 +522,33 @@ mod tests {
         remove(&root, "orders-api");
         assert!(!paths[0].exists() && !paths[1].exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Liest eine Env-Datei so, wie IntelliJ es tut.
+    fn parse_env_file(text: &str) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        for line in text.lines() {
+            if line.trim_start().starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let v = v.trim();
+            let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v);
+            map.insert(k.trim().to_string(), v.to_string());
+        }
+        map
+    }
+
+    #[test]
+    fn the_env_file_reads_back_like_intellij_reads_it() {
+        let vars = [("A", "x # y"), ("B", "\"quoted\""), ("C", ""), ("D", "zwei\nzeilen"), ("E F", "1")];
+        let text = env_file("ocdeck: a=b\nzweite Zeile", vars);
+        assert!(text.starts_with("# ocdeck: a:b\n# zweite Zeile\n"));
+        let back = parse_env_file(&text);
+        assert_eq!(back.get("A").map(String::as_str), Some("x # y"));
+        assert_eq!(back.get("B").map(String::as_str), Some("\"quoted\""));
+        assert_eq!(back.get("C").map(String::as_str), Some(""));
+        assert_eq!(back.keys().collect::<Vec<_>>(), vec!["A", "B", "C"]);
     }
 
     #[test]
