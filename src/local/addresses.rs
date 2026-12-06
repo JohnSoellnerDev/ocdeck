@@ -23,40 +23,57 @@ struct KafkaUse {
     host: String,
 }
 
+/// Ein Service, auf den ein Hostname zeigt.
+struct ServiceName {
+    namespace: String,
+    name: String,
+    /// Der Hostname ist mit `.svc` geschrieben, meint also sicher einen Service, auch in einem
+    /// anderen Namespace; nur dann holt ocdeck einen Service nach, den es noch nicht kennt.
+    explicit: bool,
+}
+
 /// Die Forwards des lokalen Starts und was ocdeck dafür über die Services weiß.
 pub(super) struct Forwards<'a> {
     namespace: &'a str,
     services: &'a HashMap<(String, String), Value>,
     local_port: &'a mut dyn FnMut(&str, &str, u16) -> u16,
     pub(super) links: BTreeSet<Link>,
-    /// Adressen von Kafka; sie bleiben stehen und bekommen Routen (siehe `kafka_routes`).
+    /// Adressen von Kafka; sie bleiben stehen und bekommen Routen (siehe `route_kafka`).
     kafka: BTreeSet<KafkaUse>,
+    /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel; `route_kafka` legt sie an.
+    pub(super) hosts: Vec<HostRoute>,
     pub(super) missing: Missing,
 }
 
 impl<'a> Forwards<'a> {
     pub(super) fn new(inputs: &'a Inputs<'a>, local_port: &'a mut dyn FnMut(&str, &str, u16) -> u16) -> Self {
-        Forwards { namespace: inputs.namespace, services: inputs.services, local_port, links: BTreeSet::new(), kafka: BTreeSet::new(), missing: Missing::default() }
+        Forwards {
+            namespace: inputs.namespace,
+            services: inputs.services,
+            local_port,
+            links: BTreeSet::new(),
+            kafka: BTreeSet::new(),
+            hosts: Vec::new(),
+            missing: Missing::default(),
+        }
     }
 
-    fn ports(&self, namespace: &str, name: &str) -> Option<Vec<u16>> {
-        let svc = self.services.get(&(namespace.to_string(), name.to_string()))?;
+    /// Die Ports des Services, falls ocdeck ihn kennt.
+    fn ports(&self, s: &ServiceName) -> Option<Vec<u16>> {
+        let svc = self.services.get(&(s.namespace.clone(), s.name.clone()))?;
         Some(list(svc, "/spec/ports").filter_map(|p| port_at(p, "/port")).collect())
     }
 
-    /// Ein Hostname als (Namespace, Service), falls er auf einen Service im Cluster zeigt.
-    /// `bare`: auch ein Name ohne Namespace zählt. Das dritte Feld sagt, ob der Name mit `.svc`
-    /// geschrieben ist, also sicher einen Service meint, auch in einem anderen Namespace; nur dann
-    /// holt ocdeck einen Service nach, den es noch nicht kennt.
-    fn resolve(&self, host: &str, bare: bool) -> Option<(String, String, bool)> {
+    /// Der Service, auf den ein Hostname im Cluster zeigt. `bare`: auch ein Name ohne Namespace zählt.
+    fn resolve(&self, host: &str, bare: bool) -> Option<ServiceName> {
         let labels: Vec<&str> = host.split('.').collect();
-        let (name, ns, explicit) = match labels.as_slice() {
+        let (name, namespace, explicit) = match labels.as_slice() {
             [name] if bare => (*name, self.namespace, false),
             [name, ns] if *ns == self.namespace => (*name, *ns, false),
             [name, ns, "svc"] | [name, ns, "svc", "cluster", "local"] => (*name, *ns, true),
             _ => return None,
         };
-        Some((ns.to_string(), name.to_string(), explicit))
+        Some(ServiceName { namespace: namespace.to_string(), name: name.to_string(), explicit })
     }
 
     /// Der Forward zu `service` oder, mit `pod`, zu einem einzelnen Pod dahinter. Er kommt in den Plan.
@@ -72,7 +89,7 @@ impl<'a> Forwards<'a> {
     }
 
     /// Schreibt Adressen von Services auf `localhost:<Port des Forwards>` um. Adressen von Kafka
-    /// bleiben stehen (siehe `kafka_routes`); `hint` ist der Name der Variablen.
+    /// bleiben stehen (siehe `route_kafka`); `hint` ist der Name der Variablen.
     fn rewrite(&mut self, s: &str, hint: &str) -> String {
         let mut out = String::with_capacity(s.len());
         let mut i = 0;
@@ -110,10 +127,10 @@ impl<'a> Forwards<'a> {
     fn local_address(&mut self, host: &str, port: Option<u16>, before: &str, hint: &str) -> Option<u16> {
         let bare = before.ends_with("//") || before.ends_with('@') || port.is_some();
         let host = host.trim_end_matches('.');
-        let (ns, name, explicit) = self.resolve(host, bare)?;
-        let Some(ports) = self.ports(&ns, &name) else {
-            if explicit {
-                self.missing.services.insert((ns, name));
+        let service = self.resolve(host, bare)?;
+        let Some(ports) = self.ports(&service) else {
+            if service.explicit {
+                self.missing.services.insert((service.namespace, service.name));
             }
             return None;
         };
@@ -125,18 +142,18 @@ impl<'a> Forwards<'a> {
             None
         };
         let wanted = port.or(default).filter(|p| ports.contains(p))?;
-        if port.is_some_and(|p| p >= FIRST_UNPRIVILEGED_PORT) && is_kafka(hint, before, &name) {
-            self.kafka.insert(KafkaUse { namespace: ns, service: name, port: wanted, host: host.to_ascii_lowercase() });
+        if port.is_some_and(|p| p >= FIRST_UNPRIVILEGED_PORT) && is_kafka(hint, before, &service.name) {
+            self.kafka.insert(KafkaUse { namespace: service.namespace, service: service.name, port: wanted, host: host.to_ascii_lowercase() });
             return None;
         }
-        Some(self.forward(&ns, &name, wanted, None).local_port)
+        Some(self.forward(&service.namespace, &service.name, wanted, None).local_port)
     }
 
     /// Die Namen von Kafka mit ihrem Ziel: der Service, wie er in der Konfiguration steht, und die
     /// Broker dahinter. Kafka nennt dem Client nach dem ersten Kontakt die Broker mit ihrem Namen im
     /// Cluster (`kafka-0.kafka-brokers.ns.svc`); das sind die Pods mit `hostname` und `subdomain`
     /// (StatefulSet mit Headless-Service), also gehen alle üblichen Schreibweisen dieser Namen an sie.
-    fn kafka_routes(&mut self, pods: &HashMap<(String, String), Vec<Value>>) -> Vec<HostRoute> {
+    fn route_kafka(&mut self, pods: &HashMap<(String, String), Vec<Value>>) {
         let services = self.services;
         let mut routes: BTreeSet<HostRoute> = BTreeSet::new();
         for u in std::mem::take(&mut self.kafka) {
@@ -160,7 +177,7 @@ impl<'a> Forwards<'a> {
                 }
             }
         }
-        routes.into_iter().collect()
+        self.hosts = routes.into_iter().collect();
     }
 }
 
@@ -180,7 +197,7 @@ impl Draft<'_> {
                 }
             }
         }
-        self.hosts = self.forwards.kafka_routes(self.inputs.pods);
+        self.forwards.route_kafka(self.inputs.pods);
     }
 
     /// Variablen wie `DB_HOST=postgres` mit `DB_PORT=5432` daneben: Der Host wird `localhost`, der
@@ -192,15 +209,15 @@ impl Draft<'_> {
         for suffix in HOST_SUFFIXES {
             for (name, host) in &self.vars {
                 let Some(prefix) = name.strip_suffix(suffix) else { continue };
-                let Some((ns, service, _)) = self.forwards.resolve(host.value.trim(), true) else { continue };
-                let Some(ports) = self.forwards.ports(&ns, &service) else { continue };
+                let Some(service) = self.forwards.resolve(host.value.trim(), true) else { continue };
+                let Some(ports) = self.forwards.ports(&service) else { continue };
                 let port_var = format!("{prefix}_PORT");
                 let port = self.vars.get(&port_var).and_then(|p| p.value.trim().parse::<u16>().ok()).filter(|p| ports.contains(p));
                 let Some(port) = port else {
-                    self.report.note(name.clone(), format!("zeigt auf den Dienst {service}, der Port dazu ist unklar; nicht umgeschrieben"));
+                    self.report.note(name.clone(), format!("zeigt auf den Dienst {}, der Port dazu ist unklar; nicht umgeschrieben", service.name));
                     continue;
                 };
-                let local = self.forwards.forward(&ns, &service, port, None).local_port;
+                let local = self.forwards.forward(&service.namespace, &service.name, port, None).local_port;
                 done.insert(name.clone(), "localhost".into());
                 done.entry(port_var).or_insert(local.to_string());
             }

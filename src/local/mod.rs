@@ -180,16 +180,11 @@ impl Report {
 struct Draft<'a> {
     inputs: &'a Inputs<'a>,
     /// Die Werte wie im Pod: für `$(NAME)` in Befehl und Argumenten und um Angepasstes daneben zu zeigen.
-    pod: HashMap<String, String>,
+    in_pod: HashMap<String, String>,
     vars: BTreeMap<String, Var>,
     files: Vec<LocalFile>,
     copies: Copies,
     forwards: Forwards<'a>,
-    /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel.
-    hosts: Vec<HostRoute>,
-    /// Variablen, deren Pfade ihr eigener Schritt schon Wort für Wort umgeschrieben hat; `var_paths`
-    /// lässt sie aus.
-    rewritten: BTreeSet<&'static str>,
     report: Report,
 }
 
@@ -214,9 +209,7 @@ pub fn plan(inputs: &Inputs, run_paths: &RunPaths, ports: &BTreeMap<u16, u16>, l
     d.app_ports(ports);
     d.drop_unwritable();
     // Zuletzt: Fiele `JAVA_TOOL_OPTIONS` danach noch weg, ginge der Agent mit.
-    if !d.hosts.is_empty() {
-        d.kafka_agent(run_paths);
-    }
+    d.kafka_agent(run_paths);
     d.finish()
 }
 
@@ -226,11 +219,11 @@ impl<'a> Draft<'a> {
     fn read(inputs: &'a Inputs<'a>, files_dir: &str, local_port: &'a mut dyn FnMut(&str, &str, u16) -> u16) -> Self {
         let mut report = Report::default();
         let vars = pod::env_vars(inputs, &mut report);
-        let pod = vars.values().map(|v| (v.name.clone(), v.value.clone())).collect();
+        let in_pod = vars.values().map(|v| (v.name.clone(), v.value.clone())).collect();
         let (files, mounts) = pod::mounted_files(inputs, &mut report);
         let copies = Copies::new(files_dir, mounts, &files);
         let forwards = Forwards::new(inputs, local_port);
-        Draft { inputs, pod, vars, files, copies, forwards, hosts: Vec::new(), rewritten: BTreeSet::new(), report }
+        Draft { inputs, in_pod, vars, files, copies, forwards, report }
     }
 
     /// Setzt eine Variable; gibt es sie noch nicht, legt ocdeck sie mit `source` an.
@@ -280,17 +273,17 @@ impl<'a> Draft<'a> {
     /// Der fertige Plan. Nur hier entscheidet sich, was als angepasst gilt: Was es im Pod nicht gab,
     /// hat ocdeck angelegt („neu“); sonst ist angepasst, was am Ende anders dasteht als im Pod.
     fn finish(self) -> Plan {
-        let Draft { pod, vars, files, forwards, hosts, report, .. } = self;
+        let Draft { in_pod, vars, files, forwards, report, .. } = self;
         let vars = vars
             .into_values()
             .map(|mut v| {
-                v.pod_value = pod.get(&v.name).filter(|before| **before != v.value).cloned();
-                v.changed = v.pod_value.is_some() || !pod.contains_key(&v.name);
+                v.pod_value = in_pod.get(&v.name).filter(|before| **before != v.value).cloned();
+                v.changed = v.pod_value.is_some() || !in_pod.contains_key(&v.name);
                 v
             })
             .collect();
         let links = forwards.links.into_iter().collect();
-        Plan { vars, files, links, hosts, skipped: report.skipped, notes: report.notes, missing: forwards.missing }
+        Plan { vars, files, links, hosts: forwards.hosts, skipped: report.skipped, notes: report.notes, missing: forwards.missing }
     }
 }
 

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Draft, LocalFile};
+use super::{jvm::OWN_PATHS, Draft, LocalFile};
 use crate::disk;
 
 /// Endungen von Dateien, in denen ocdeck Adressen und Pfade umschreibt.
@@ -16,6 +16,7 @@ const MAX_REWRITE: usize = 1 << 20;
 
 /// Wo ein lokaler Start auf dem Rechner liegt: die Env-Datei `local/<id>.env` und daneben der
 /// eigene Ordner `local/<id>/` mit den Kopien der Dateien aus dem Pod und dem Agenten für Kafka.
+/// Dort legt auch das Umleiten seine Zwischendateien ab.
 pub struct RunPaths {
     /// Die Env-Datei, die IntelliJ beim Start liest.
     pub env_file: PathBuf,
@@ -145,7 +146,7 @@ impl Draft<'_> {
     /// Secret, das der Nutzer nicht lesen darf), fällt sie weg: Dann gilt die Konfiguration der App.
     pub(super) fn var_paths(&mut self) {
         self.vars.retain(|name, v| {
-            if self.rewritten.contains(name.as_str()) {
+            if OWN_PATHS.contains(&name.as_str()) {
                 return true;
             }
             let (out, missing) = self.copies.rewrite(&v.value);
