@@ -69,7 +69,7 @@ impl Options {
 pub fn config_dir(given: Option<PathBuf>) -> Result<PathBuf, Error> {
     given
         .or_else(|| dirs::config_dir().map(|d| d.join("ocdeck")))
-        .ok_or_else(|| Error::io("Kein Ordner für die Einstellungen gefunden. Bitte --config-dir angeben."))
+        .ok_or_else(|| Error::io(format!("Kein Ordner für die Einstellungen gefunden. Bitte --config-dir oder {} angeben.", Options::CONFIG_DIR_VAR)))
 }
 
 /// Ein laufendes ocdeck.
