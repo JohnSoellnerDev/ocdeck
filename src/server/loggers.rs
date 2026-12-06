@@ -13,21 +13,16 @@ pub(super) async fn view(State(app): State<AppState>, Query(q): Query<Scope>) ->
 }
 
 pub(super) async fn expose(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let w = q.workload()?;
-    app.settings.ensure_writable(w.context())?;
-    actuator::expose(&app.oc, &w).await?;
+    actuator::expose(&app.oc, &q.workload_to_change(&app.settings)?).await?;
     ok()
 }
 
 pub(super) async fn conceal(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let w = q.workload()?;
-    app.settings.ensure_writable(w.context())?;
-    actuator::conceal(&app.oc, &w).await?;
+    actuator::conceal(&app.oc, &q.workload_to_change(&app.settings)?).await?;
     ok()
 }
 
 pub(super) async fn set_level(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult<Applied> {
-    let (w, logger, level) = (q.workload()?, q.logger()?, q.level()?);
-    app.settings.ensure_writable(w.context())?;
-    Ok(Json(actuator::set_level(&app.oc, &app.actuators, &w, logger, level).await?))
+    let (logger, level) = (q.logger()?, q.level()?);
+    Ok(Json(actuator::set_level(&app.oc, &app.actuators, &q.workload_to_change(&app.settings)?, logger, level).await?))
 }

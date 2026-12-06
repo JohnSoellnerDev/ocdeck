@@ -5,7 +5,8 @@
 //! damit keine `oc`-Befehle auslösen. Das Terminal läuft über einen WebSocket, der keine
 //! eigenen Köpfe kennt; dort kommt das Token als Parameter und die Herkunft wird geprüft.
 //! Downloads holt der Browser über einen Link; der trägt einen Schein, der nur einmal gilt.
-//! Alle drei Prüfungen stehen hier, damit kein Handler in den Untermodulen sie umgehen kann.
+//! Alle drei Prüfungen stehen in dieser Datei: `guard` lässt das Terminal und den Download ohne
+//! Token-Kopf durch, und die beiden Handler, die das selbst prüfen, stehen gleich daneben.
 
 mod cluster;
 mod debug;
@@ -148,8 +149,7 @@ async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Quer
     if !origin_ok || q.token.as_deref() != Some(app.token.as_str()) {
         return Err(denied());
     }
-    let target = q.pod_container()?;
-    app.settings.ensure_writable(target.context())?;
+    let target = q.pod_container_to_change(&app.settings)?;
     let oc = app.oc.clone();
     Ok(upgrade.on_upgrade(move |socket| shell::session(socket, oc, target)))
 }
