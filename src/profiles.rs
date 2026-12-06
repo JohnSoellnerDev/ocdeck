@@ -13,7 +13,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{disk, Error};
+use crate::{disk, kube::WorkloadKind, Error};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Forward {
@@ -73,9 +73,6 @@ struct FileFormat {
     profiles: Vec<Profile>,
 }
 
-const TARGET_KINDS: &[&str] =
-    &["svc", "service", "pod", "deploy", "deployment", "sts", "statefulset", "dc", "deploymentconfig"];
-
 fn is_dns_name(s: &str, allow_dots: bool) -> bool {
     let edge = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     !s.is_empty()
@@ -99,8 +96,10 @@ pub fn valid_context(s: &str) -> bool {
     !s.is_empty() && s.len() <= 300 && !s.starts_with('-') && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// Ziel eines Forwards: Service, Pod oder Workload, wie `oc port-forward` sie nimmt.
 pub fn valid_target(s: &str) -> bool {
-    s.split_once('/').is_some_and(|(kind, name)| TARGET_KINDS.contains(&kind) && is_dns_name(name, true))
+    let known = |kind: &str| matches!(kind, "svc" | "service" | "pod") || WorkloadKind::named(kind).is_some();
+    s.split_once('/').is_some_and(|(kind, name)| known(kind) && is_dns_name(name, true))
 }
 
 /// IPv4-Adresse oder Hostname. Der Wert landet in einem Befehl, der im Pod läuft; erlaubt sind deshalb nur
@@ -317,6 +316,7 @@ mod tests {
     fn targets_must_name_a_resource_and_never_look_like_an_option() {
         assert!(valid_target("svc/postgres"));
         assert!(valid_target("deploy/payment-api"));
+        assert!(valid_target("statefulset/kafka"));
         assert!(valid_target("pod/payment-api-7c9d8b6f4-x2kqp"));
         assert!(!valid_target("postgres"));
         assert!(!valid_target("svc/"));

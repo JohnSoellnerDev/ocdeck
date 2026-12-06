@@ -36,7 +36,7 @@ use tokio::{
 };
 
 use crate::{
-    kube::{self, i64_at, list, port_at, str_at, text, u64_at, PortRef},
+    kube::{self, i64_at, list, port_at, str_at, text, u64_at, PortRef, WorkloadKind, WorkloadRef},
     oc::{now_ms, Oc},
     Error,
 };
@@ -348,19 +348,19 @@ pub fn relay_problem(pods: &[Value]) -> Option<String> {
 }
 
 /// Legt die ConfigMap mit dem Weiterleiter an oder bringt sie auf den Stand dieser Version.
-pub async fn put_configmap(oc: &Oc, context: &str, namespace: &str, workload: &Value, scratch: &Path) -> Result<(), Error> {
+pub async fn put_configmap(oc: &Oc, w: &WorkloadRef, workload: &Value, scratch: &Path) -> Result<(), Error> {
     let file = scratch.join(format!("relay-{}.json", uuid::Uuid::new_v4().simple()));
     crate::disk::write_private(&file, configmap(workload).to_string().as_bytes())
         .map_err(|e| Error::io(format!("{} lässt sich nicht schreiben: {e}", file.display())))?;
     let path = file.display().to_string();
-    let result = oc.run(&Oc::in_namespace(context, namespace, &["apply"], &["-f", &path])).await;
+    let result = oc.run(&Oc::in_namespace(&w.context, &w.namespace, &["apply"], &["-f", &path])).await;
     let _ = std::fs::remove_file(&file);
     result.map(|_| ())
 }
 
-pub async fn delete_configmap(oc: &Oc, context: &str, namespace: &str, workload_name: &str) {
-    let name = configmap_name(workload_name);
-    let _ = oc.run(&Oc::in_namespace(context, namespace, &["delete", "configmap", &name], &["--ignore-not-found", "--wait=false"])).await;
+pub async fn delete_configmap(oc: &Oc, w: &WorkloadRef) {
+    let name = configmap_name(&w.name);
+    let _ = oc.run(&Oc::in_namespace(&w.context, &w.namespace, &["delete", "configmap", &name], &["--ignore-not-found", "--wait=false"])).await;
 }
 
 /// Holt einen Workload zurück in den Cluster: Patch und ConfigMap. Mit `expected` (Nutzer,
@@ -368,23 +368,22 @@ pub async fn delete_configmap(oc: &Oc, context: &str, namespace: &str, workload_
 /// war er nicht (mehr) so umgeleitet, geschieht nichts. Ein Fehler heißt: Er ist noch umgeleitet,
 /// außer bei `NotFound` (es gibt ihn nicht mehr).
 /// Lassen sich danach nur die Pods mit dem Weiterleiter nicht löschen, kommt das als Hinweis zurück.
-pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expected: Option<(&str, u64)>) -> Result<Option<String>, Error> {
-    let workload = kube::get_json(oc, context, namespace, &[target]).await?;
+pub async fn restore(oc: &Oc, w: &WorkloadRef, expected: Option<(&str, u64)>) -> Result<Option<String>, Error> {
+    let workload = w.get(oc).await?;
     let Some(old) = before(&workload) else { return Ok(None) };
     if expected.is_some_and(|(user, since)| old.user != user || old.since != since) {
         return Ok(None);
     }
     let Some(patch) = stop_patch(&workload) else { return Ok(None) };
-    crate::debug::apply(oc, context, namespace, target, &patch).await?;
-    let name = text(&workload, "/metadata/name").unwrap_or_default();
-    delete_configmap(oc, context, namespace, &name).await;
+    crate::debug::apply(oc, w, &patch).await?;
+    delete_configmap(oc, w).await;
     // Ein StatefulSet ersetzt einen Pod, der nicht bereit ist, nicht von selbst durch das alte
     // Template; der Weiterleiter ist ohne ocdeck nie bereit. Also seine Pods löschen.
-    if target.starts_with("statefulset/") && !old.ports.is_empty() {
-        if let Err(e) = delete_relay_pods(oc, context, namespace, &workload).await {
+    if w.kind == WorkloadKind::StatefulSet && !old.ports.is_empty() {
+        if let Err(e) = delete_relay_pods(oc, w, &workload).await {
             return Ok(Some(format!(
-                "{name} ist zurück im Cluster, aber die Pods mit dem Weiterleiter ließen sich nicht löschen; das StatefulSet ersetzt sie nicht von selbst. {}",
-                e.message
+                "{} ist zurück im Cluster, aber die Pods mit dem Weiterleiter ließen sich nicht löschen; das StatefulSet ersetzt sie nicht von selbst. {}",
+                w.name, e.message
             )));
         }
     }
@@ -392,11 +391,11 @@ pub async fn restore(oc: &Oc, context: &str, namespace: &str, target: &str, expe
 }
 
 /// Löscht alle Pods mit dem Weiterleiter, auch wenn einer scheitert; der Fehler ist der erste.
-async fn delete_relay_pods(oc: &Oc, context: &str, namespace: &str, workload: &Value) -> Result<(), Error> {
-    let pods = kube::pods_of(oc, context, namespace, workload).await?;
+async fn delete_relay_pods(oc: &Oc, w: &WorkloadRef, workload: &Value) -> Result<(), Error> {
+    let pods = kube::pods_of(oc, &w.context, &w.namespace, workload).await?;
     let mut result = Ok(());
     for name in pods.iter().filter(|p| carries_relay(p)).filter_map(|p| str_at(p, "/metadata/name")) {
-        let deleted = oc.run(&Oc::in_namespace(context, namespace, &["delete", "pod", name], &["--ignore-not-found", "--wait=false"])).await;
+        let deleted = oc.run(&Oc::in_namespace(&w.context, &w.namespace, &["delete", "pod", name], &["--ignore-not-found", "--wait=false"])).await;
         result = result.and(deleted.map(|_| ()));
     }
     result
@@ -721,7 +720,8 @@ mod tests {
         std::fs::write(&fake_oc, script).unwrap();
         std::fs::set_permissions(&fake_oc, std::fs::Permissions::from_mode(0o755)).unwrap();
         let oc = Oc::new(fake_oc.display().to_string(), tokio::sync::broadcast::channel(16).0);
-        let returned = restore(&oc, "dev", "shop", "statefulset/orders-api", None).await;
+        let orders = WorkloadRef { context: "dev".into(), namespace: "shop".into(), kind: WorkloadKind::StatefulSet, name: "orders-api".into() };
+        let returned = restore(&oc, &orders, None).await;
         let deleted = std::fs::read_to_string(dir.join("deleted")).unwrap_or_default();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(deleted.contains("orders-api-0") && deleted.contains("orders-api-1"), "{deleted}");

@@ -40,7 +40,7 @@ use tokio::{
 use crate::{
     events::Event,
     forward::{Extra, ForwardManager, Key, States},
-    kube::{self, list, text, PodContainer},
+    kube::{self, list, text, PodContainer, WorkloadRef},
     oc::Oc,
     profiles::valid_resource_name,
     settings::SettingsStore,
@@ -220,10 +220,10 @@ pub fn stop_patch(workload: &Value) -> Option<Value> {
 /// Secret über `envFrom` oder aus dem Image? Gefragt wird zuerst der laufende Pod selbst; geht das
 /// nicht (kein `printenv` im Image, kein Recht auf `oc exec`), werden die Quellen von `envFrom`
 /// durchgesehen. Was im Image steht, bleibt dann unbemerkt.
-pub async fn set_elsewhere(oc: &Oc, context: &str, namespace: &str, container: &Value, pod: Option<&Value>) -> bool {
+pub async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<&Value>) -> bool {
     let name = text(container, "/name").unwrap_or_default();
     if let Some(pod) = pod.and_then(|p| text(p, "/metadata/name")).filter(|_| valid_resource_name(&name)) {
-        let target = PodContainer { context: context.into(), namespace: namespace.into(), pod, container: Some(name) };
+        let target = PodContainer { context: w.context.clone(), namespace: w.namespace.clone(), pod, container: Some(name) };
         match oc.run(&target.exec(&[], &["printenv", VAR])).await {
             Ok(value) => return !value.trim().is_empty(),
             // printenv endet mit 1, wenn es die Variable nicht gibt.
@@ -245,7 +245,7 @@ pub async fn set_elsewhere(oc: &Oc, context: &str, namespace: &str, container: &
         }
         // Nur die Schlüssel; Werte aus Secrets braucht es dafür nicht.
         let keys = r#"go-template={{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}"#;
-        if let Ok(out) = oc.run(&Oc::in_namespace(context, namespace, &["get", kind, &source_name], &["-o", keys])).await {
+        if let Ok(out) = oc.run(&Oc::in_namespace(&w.context, &w.namespace, &["get", kind, &source_name], &["-o", keys])).await {
             if out.lines().any(|l| l.trim() == key) {
                 return true;
             }
@@ -271,9 +271,8 @@ pub fn replacing(value: &Value, current: Option<&Value>) -> Value {
 
 /// Wendet einen Strategic-Merge-Patch am Workload an, beim Debuggen wie beim Umleiten (`takeover`).
 /// Das startet seine Pods neu.
-pub async fn apply(oc: &Oc, context: &str, namespace: &str, target: &str, patch: &Value) -> Result<(), Error> {
-    let body = patch.to_string();
-    oc.run(&Oc::in_namespace(context, namespace, &["patch", target], &["--type=strategic", "-p", &body])).await.map(|_| ())
+pub async fn apply(oc: &Oc, w: &WorkloadRef, patch: &Value) -> Result<(), Error> {
+    oc.run(&w.args(&["patch"], &["--type=strategic", "-p", &patch.to_string()])).await.map(|_| ())
 }
 
 /// Wie weit die IDE ist.
@@ -291,10 +290,8 @@ pub enum Ide {
 /// Eine Debug-Sitzung: der Forward zum Agenten und die Verbindung zur IDE.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Session {
-    pub context: String,
-    pub namespace: String,
-    /// z. B. `deployment/payment-api`.
-    pub target: String,
+    #[serde(flatten)]
+    pub workload: WorkloadRef,
     /// Hier lauscht die IDE.
     pub port: u16,
     /// Kennung des Forwards beim `ForwardManager` (Profil `debug`).
@@ -334,18 +331,11 @@ impl Sessions {
     }
 
     /// Startet den Forward zum Agenten und die Brücke zur IDE, falls sie noch nicht laufen.
-    pub fn connect(
-        &self,
-        forwards: &ForwardManager,
-        settings: &SettingsStore,
-        context: &str,
-        namespace: &str,
-        target: &str,
-    ) -> Result<Session, Error> {
-        let id = kube::workload_key(context, namespace, target);
+    pub fn connect(&self, forwards: &ForwardManager, settings: &SettingsStore, w: &WorkloadRef) -> Result<Session, Error> {
+        let (id, target) = (w.key(), w.target());
         let key: Key = (FORWARD_PROFILE.into(), id.clone());
         // Der Forward zeigt auf den jüngsten Pod mit Agent, auch wenn der noch nicht bereit ist.
-        let to_agent = |local_port: u16| Extra { context, namespace, target, remote_port: REMOTE_PORT, local_port, choose: is_target, drain: false };
+        let to_agent = |local_port: u16| Extra { context: &w.context, namespace: &w.namespace, target: &target, remote_port: REMOTE_PORT, local_port, choose: is_target, drain: false };
         let mut open = self.open.lock().unwrap();
         if let Some(entry) = open.get_mut(&id) {
             // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
@@ -367,9 +357,7 @@ impl Sessions {
             .map_err(|e| Error::io(format!("Kein freier lokaler Port: {e}")))?
             .port();
         let session = Session {
-            context: context.into(),
-            namespace: namespace.into(),
-            target: target.into(),
+            workload: w.clone(),
             port,
             forward_id: id.clone(),
             ide: Ide::Waiting,
@@ -386,8 +374,8 @@ impl Sessions {
         tokio::spawn(bridge(link))
     }
 
-    pub async fn disconnect(&self, forwards: &ForwardManager, context: &str, namespace: &str, target: &str) {
-        let id = kube::workload_key(context, namespace, target);
+    pub async fn disconnect(&self, forwards: &ForwardManager, w: &WorkloadRef) {
+        let id = w.key();
         let removed = self.open.lock().unwrap().remove(&id);
         if let Some(entry) = removed {
             // Mit dem Eintrag endet auch die Brücke.

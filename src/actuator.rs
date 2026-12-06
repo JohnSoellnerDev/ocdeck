@@ -26,7 +26,7 @@ use tokio::{
 };
 
 use crate::{
-    kube::{self, is_true, list, port_at, str_at, text},
+    kube::{self, is_true, list, port_at, str_at, text, WorkloadRef},
     oc::{classify, tidy_stderr, LogEntry, Oc},
     Error, ErrorKind,
 };
@@ -182,21 +182,13 @@ pub fn exposure_var(container: &Value) -> Result<Option<String>, Error> {
 }
 
 /// Gibt `/loggers` am Workload frei. Das startet seine Pods neu.
-pub async fn expose(
-    oc: &Oc,
-    context: &str,
-    namespace: &str,
-    target: &str,
-    container: &str,
-    exposed: &[String],
-    before: Option<&str>,
-) -> Result<(), Error> {
+pub async fn expose(oc: &Oc, w: &WorkloadRef, container: &str, exposed: &[String], before: Option<&str>) -> Result<(), Error> {
     let mark = format!("{MARK}={}", before.unwrap_or_default());
-    oc.run(&Oc::in_namespace(context, namespace, &["annotate", target], &["--overwrite", &mark])).await?;
+    oc.run(&w.args(&["annotate"], &["--overwrite", &mark])).await?;
     let assignment = format!("{EXPOSURE_VAR}={}", exposure_with_loggers(exposed));
     let containers = format!("--containers={container}");
-    if let Err(e) = oc.run(&Oc::in_namespace(context, namespace, &["set", "env", target], &[&containers, &assignment])).await {
-        let _ = oc.run(&Oc::in_namespace(context, namespace, &["annotate", target], &[&format!("{MARK}-")])).await;
+    if let Err(e) = oc.run(&w.args(&["set", "env"], &[&containers, &assignment])).await {
+        let _ = oc.run(&w.args(&["annotate"], &[&format!("{MARK}-")])).await;
         return Err(e);
     }
     Ok(())
@@ -204,20 +196,13 @@ pub async fn expose(
 
 /// Schreibt den Wert von vor der Freigabe an `container` zurück (oder entfernt die Variable) und
 /// danach die Annotation. Das startet die Pods neu. Ohne `container` nur die Annotation.
-pub async fn conceal(
-    oc: &Oc,
-    context: &str,
-    namespace: &str,
-    target: &str,
-    container: Option<&str>,
-    before: &str,
-) -> Result<(), Error> {
+pub async fn conceal(oc: &Oc, w: &WorkloadRef, container: Option<&str>, before: &str) -> Result<(), Error> {
     if let Some(container) = container {
         let containers = format!("--containers={container}");
         let assignment = if before.is_empty() { format!("{EXPOSURE_VAR}-") } else { format!("{EXPOSURE_VAR}={before}") };
-        oc.run(&Oc::in_namespace(context, namespace, &["set", "env", target], &[&containers, &assignment])).await?;
+        oc.run(&w.args(&["set", "env"], &[&containers, &assignment])).await?;
     }
-    oc.run(&Oc::in_namespace(context, namespace, &["annotate", target], &[&format!("{MARK}-")])).await.map(|_| ())
+    oc.run(&w.args(&["annotate"], &[&format!("{MARK}-")])).await.map(|_| ())
 }
 
 /// Ports und Pfade, unter denen der Actuator liegen kann, die wahrscheinlichsten zuerst.
