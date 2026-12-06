@@ -72,8 +72,10 @@ pub enum Window {
     Since(u32),
 }
 
-/// `oc logs` über alle Container des Pods.
+/// `oc logs` über alle Container des Pods. `pod` nennt deshalb keinen Container: `--container`
+/// nimmt `oc` nicht zusammen mit `--all-containers`.
 fn log_args(pod: &PodContainer, window: Window, extra: &[&str]) -> Vec<String> {
+    debug_assert!(pod.container().is_none());
     let window = match window {
         Window::Tail(n) => format!("--tail={n}"),
         Window::Since(secs) => format!("--since={secs}s"),
