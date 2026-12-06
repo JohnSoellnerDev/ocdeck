@@ -40,7 +40,6 @@ fn file(dir: &Path) -> PathBuf {
 pub(crate) fn write(dir: &Path, runtime: &Runtime) -> Result<(), Error> {
     let path = file(dir);
     let text = serde_json::to_string(runtime).map_err(|e| Error::io(e.to_string()))?;
-    // Auf Windows liegt der Ordner unter %APPDATA%, das nur der eigene Nutzer lesen darf.
     disk::write_private(&path, text.as_bytes()).map_err(|e| Error::io(format!("{} lässt sich nicht schreiben: {e}", path.display())))
 }
 
@@ -125,7 +124,8 @@ impl Runtime {
         }
         let (status, body) = self.request(method, path).await?;
         if status == 200 {
-            serde_json::from_str(&body).map_err(|e| Error::other(format!("Unerwartete Antwort von ocdeck: {e}")))
+            serde_json::from_str(&body)
+                .map_err(|e| Error::other(format!("Unerwartete Antwort von ocdeck ({e}). Läuft noch eine andere Version? Dann hilft `ocdeck quit`.")))
         } else {
             Err(serde_json::from_str::<Failed>(&body).map_or_else(|_| unexpected(), |f| Error::other(f.error.message)))
         }
