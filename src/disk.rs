@@ -1,10 +1,12 @@
-//! Dateien schreiben, ohne dass je eine halbe liegen bleibt, JSON lesen und Pfade als Text.
+//! Dateien schreiben, ohne dass je eine halbe liegen bleibt, JSON-Dateien lesen und halten, Pfade
+//! als Text.
 
 use std::{
     ffi::OsString,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use serde::{de::DeserializeOwned, Serialize};
@@ -12,7 +14,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use crate::Error;
 
 /// Schreibt erst in eine Nachbardatei und benennt dann um. `private`: Nur der eigene Nutzer darf
-/// die Datei lesen. Den Ordner muss es schon geben.
+/// die Datei lesen; auf Windows hängt das am Ordner. Den Ordner muss es schon geben.
 pub fn replace(path: &Path, content: &[u8], private: bool) -> io::Result<()> {
     // Der ganze Name bleibt stehen, mit einer Endung, die sonst niemand benutzt: `a.yml` und
     // `a.properties` im selben Ordner bekommen so verschiedene Nachbarn, und keiner heißt wie eine
@@ -58,6 +60,37 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
         Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| Error::io(format!("{} ist beschädigt: {e}", path.display()))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::io(format!("{} lässt sich nicht lesen: {e}", path.display()))),
+    }
+}
+
+/// Eine JSON-Datei mit ihrem Inhalt im Speicher, etwa die Einstellungen. Eine Änderung gilt erst,
+/// wenn sie auf der Platte steht.
+pub struct JsonFile<T> {
+    path: PathBuf,
+    data: Mutex<T>,
+}
+
+impl<T: Clone + PartialEq + Default + Serialize + DeserializeOwned> JsonFile<T> {
+    /// Ohne Datei gilt der Standardwert.
+    pub fn load(path: PathBuf) -> Result<Self, Error> {
+        let data = read_json(&path)?.unwrap_or_default();
+        Ok(Self { path, data: Mutex::new(data) })
+    }
+
+    pub fn read<R>(&self, look: impl FnOnce(&T) -> R) -> R {
+        look(&self.data.lock().unwrap())
+    }
+
+    /// Ändert den Inhalt und schreibt ihn. Scheitert `edit` oder das Schreiben, bleibt alles, wie es war.
+    pub fn change<R>(&self, edit: impl FnOnce(&mut T) -> Result<R, Error>) -> Result<R, Error> {
+        let mut data = self.data.lock().unwrap();
+        let mut next = data.clone();
+        let result = edit(&mut next)?;
+        if next != *data {
+            write_json(&self.path, &next).map_err(|e| Error::io(format!("{} lässt sich nicht schreiben: {e}", self.path.display())))?;
+            *data = next;
+        }
+        Ok(result)
     }
 }
 
