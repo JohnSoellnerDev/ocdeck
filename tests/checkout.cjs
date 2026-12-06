@@ -1,7 +1,7 @@
 // Der Dienst checkout-api, wie er bei einem Entwickler auf dem Rechner liegt: ein Maven-Projekt für
 // IntelliJ, der Schritt vor dem Start aus seiner Run-Konfiguration und die App selbst, gestartet mit den
 // Werten der Env-Datei. Dazu, was der Cluster davon sieht: wer auf eine Anfrage an den Service antwortet
-// und ob ocdeck ihn gerade umleitet. Genutzt von local.cjs und e2e.cjs.
+// und ob ocdeck ihn gerade umleitet. Genutzt von local.cjs und e2e/local.cjs.
 'use strict';
 
 const { execFileSync, spawnSync } = require('node:child_process');
