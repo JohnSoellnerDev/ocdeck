@@ -12,6 +12,7 @@
 //! deshalb nur in Dev-Umgebungen.
 
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -26,53 +27,81 @@ use tokio::{
 };
 
 use crate::{
+    cluster,
     kube::{self, is_true, list, port_at, str_at, text, WorkloadRef},
     oc::{classify, tidy_stderr, LogEntry, Oc},
     Error, ErrorKind,
 };
 
 /// Spring Boot liest daraus, welche Endpunkte über HTTP erreichbar sind.
-pub const EXPOSURE_VAR: &str = "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE";
+const EXPOSURE_VAR: &str = "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE";
 /// Annotation am Workload, solange ocdeck `/loggers` freigegeben hat. Ihr Wert: der vorige Wert von
 /// `EXPOSURE_VAR` am Container, leer, wenn die Variable dort nicht stand.
-pub const MARK: &str = "ocdeck/exposure-before";
+const MARK: &str = "ocdeck/exposure-before";
 
 /// Die Level von Spring Boot; FATAL kennen nur manche Log-Systeme (Log4j2), die übrigen lehnen es ab.
-pub const LEVELS: [&str; 7] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "OFF"];
+const LEVELS: [&str; 7] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "OFF"];
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(15);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Die Liste aller Logger kann groß werden; mehr ist sicher keine Antwort des Actuators.
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 /// Jeder Port bekommt beim Suchen einen eigenen Forward, alle zugleich; mehr probiert ocdeck nicht aus.
 const MAX_CANDIDATES: usize = 5;
+/// So viele Pods bekommen einen neuen Level zugleich, jeder über einen eigenen Forward.
+const PODS_AT_ONCE: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Logger {
-    pub name: String,
+    name: String,
     /// Ausdrücklich gesetzter Level; sonst erbt der Logger.
-    pub configured: Option<String>,
-    pub effective: Option<String>,
+    configured: Option<String>,
+    effective: Option<String>,
     /// Eine Gruppe von Spring Boot wie `web` oder `sql`.
-    pub group: bool,
+    group: bool,
 }
 
 /// Wo der Actuator eines Dienstes antwortet.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Endpoint {
-    pub port: u16,
+struct Endpoint {
+    port: u16,
     /// Pfad bis vor `/loggers`, meist `/actuator`.
-    pub base: String,
+    base: String,
+}
+
+/// Wo die Actuators der Workloads antworten, sobald sie einmal gefunden wurden.
+#[derive(Default)]
+pub struct Endpoints(Mutex<HashMap<String, Endpoint>>);
+
+impl Endpoints {
+    fn remember(&self, w: &WorkloadRef, endpoint: Endpoint) {
+        self.0.lock().unwrap().insert(w.key(), endpoint);
+    }
+
+    /// Der gemerkte Endpunkt des Workloads, sonst der in `pod` gefundene.
+    async fn get_or_find(&self, oc: &Oc, w: &WorkloadRef, pod: &Value) -> Result<Endpoint, Error> {
+        let known = self.0.lock().unwrap().get(&w.key()).cloned();
+        if let Some(endpoint) = known {
+            return Ok(endpoint);
+        }
+        match find(oc, &w.context, &w.namespace, pod).await? {
+            Actuator::Loggers(endpoint, _) => {
+                self.remember(w, endpoint.clone());
+                Ok(endpoint)
+            }
+            Actuator::Hidden { .. } => Err(Error::invalid("Der Dienst gibt /actuator/loggers nicht frei.")),
+        }
+    }
 }
 
 /// Die Antwort von `GET …/loggers`.
 #[derive(Debug)]
-pub struct Loggers {
-    pub levels: Vec<String>,
-    pub loggers: Vec<Logger>,
+struct Loggers {
+    levels: Vec<String>,
+    loggers: Vec<Logger>,
 }
 
 /// Was der Actuator eines Pods bietet.
-pub enum Actuator {
+enum Actuator {
     Loggers(Endpoint, Loggers),
     /// Den Actuator gibt es auf `port`, `/loggers` ist aber nicht freigegeben. `exposed`: die Endpunkte,
     /// die er sonst freigibt.
@@ -88,7 +117,7 @@ pub fn valid_level(level: &str) -> bool {
 }
 
 /// Liest die Antwort von `GET /actuator/loggers`. `None`, wenn sie nicht von dort stammt.
-pub fn parse_loggers(body: &str) -> Option<Loggers> {
+fn parse_loggers(body: &str) -> Option<Loggers> {
     let v: Value = serde_json::from_str(body).ok()?;
     let levels: Vec<String> = v.get("levels")?.as_array()?.iter().filter_map(|l| l.as_str().map(str::to_string)).collect();
     let mut loggers: Vec<Logger> = v
@@ -111,7 +140,7 @@ pub fn parse_loggers(body: &str) -> Option<Loggers> {
 
 /// Die freigegebenen Endpunkte aus `GET /actuator`, etwa `health` und `info`. `None`, wenn die
 /// Antwort nicht vom Actuator stammt.
-pub fn parse_exposure(body: &str) -> Option<Vec<String>> {
+fn parse_exposure(body: &str) -> Option<Vec<String>> {
     let v: Value = serde_json::from_str(body).ok()?;
     let links = v.get("_links")?.as_object()?;
     // Neben jedem Endpunkt stehen Vorlagen wie `health-path`; die sind keine eigenen Endpunkte.
@@ -126,14 +155,14 @@ pub fn parse_exposure(body: &str) -> Option<Vec<String>> {
 }
 
 /// Der Wert für `EXPOSURE_VAR`: was schon freigegeben ist, und `loggers`.
-pub fn exposure_with_loggers(exposed: &[String]) -> String {
+fn exposure_with_loggers(exposed: &[String]) -> String {
     let mut ids: Vec<&str> = exposed.iter().map(String::as_str).filter(|id| *id != "loggers").collect();
     ids.push("loggers");
     ids.join(",")
 }
 
 /// Der vorige Wert, wenn ocdeck `/loggers` am Workload freigegeben hat.
-pub fn marked(workload: &Value) -> Option<String> {
+fn marked(workload: &Value) -> Option<String> {
     kube::annotation(workload, MARK).map(str::to_string)
 }
 
@@ -145,7 +174,7 @@ pub fn exposed(workload: &Value) -> bool {
 
 /// Der Container im Pod-Template, an dem die Variable gesetzt wird: der mit dem Port des
 /// Actuators, sonst der erste.
-pub fn container_for(workload: &Value, port: u16) -> Option<&Value> {
+fn container_for(workload: &Value, port: u16) -> Option<&Value> {
     list(workload, "/spec/template/spec/containers")
         .find(|c| list(c, "/ports").any(|p| port_at(p, "/containerPort") == Some(port)))
         .or_else(|| kube::app_container(workload))
@@ -153,13 +182,13 @@ pub fn container_for(workload: &Value, port: u16) -> Option<&Value> {
 
 /// Der Container im Pod-Template, der `/loggers` über `EXPOSURE_VAR` freigibt; nach einer Freigabe
 /// durch ocdeck der, an dem es die Variable gesetzt hat.
-pub fn exposing_container(workload: &Value) -> Option<&Value> {
+fn exposing_container(workload: &Value) -> Option<&Value> {
     list(workload, "/spec/template/spec/containers").find(|c| container_exposes(c))
 }
 
 /// Gibt ein Container im Pod `/loggers` über `EXPOSURE_VAR` frei? Nach der Freigabe kommen nur noch
 /// solche Pods in Frage; die alten verschwinden mit dem Neustart.
-pub fn pod_exposes(pod: &Value) -> bool {
+fn pod_exposes(pod: &Value) -> bool {
     list(pod, "/spec/containers").any(container_exposes)
 }
 
@@ -171,7 +200,7 @@ fn container_exposes(container: &Value) -> bool {
 
 /// `EXPOSURE_VAR`, wie es am Container steht. Kommt der Wert aus einer ConfigMap oder einem Secret,
 /// ändert ocdeck ihn nicht: Zurückschreiben ließe sich nur der Wert, nicht die Quelle.
-pub fn exposure_var(container: &Value) -> Result<Option<String>, Error> {
+fn exposure_var(container: &Value) -> Result<Option<String>, Error> {
     match kube::named(container, "/env", EXPOSURE_VAR) {
         None => Ok(None),
         Some(e) if e.get("valueFrom").is_some() => {
@@ -181,12 +210,83 @@ pub fn exposure_var(container: &Value) -> Result<Option<String>, Error> {
     }
 }
 
-/// Gibt `/loggers` am Workload frei. Das startet seine Pods neu.
-pub async fn expose(oc: &Oc, w: &WorkloadRef, container: &str, exposed: &[String], before: Option<&str>) -> Result<(), Error> {
+fn no_ready_pod() -> Error {
+    Error::new(ErrorKind::NoPod, "Gerade ist kein Pod bereit.")
+}
+
+/// Die bereiten Pods, deren Logger ocdeck ändern kann. Hat ocdeck `/loggers` freigegeben, nur die
+/// mit der Freigabe; die übrigen gehen mit dem Neustart.
+async fn logger_pods(oc: &Oc, w: &WorkloadRef, workload: &Value) -> Result<Vec<Value>, Error> {
+    let mut pods = kube::ready_pods(oc, &w.context, &w.namespace, workload).await?;
+    if exposed(workload) {
+        pods.retain(pod_exposes);
+    }
+    Ok(pods)
+}
+
+/// Was die Oberfläche über die Logger eines Dienstes erfährt. `exposed`: Die Freigabe von ocdeck
+/// gilt; nur dann gibt es `starting` und `error`.
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum View {
+    /// Die Logger aus dem neuesten bereiten Pod; ein neuer Level gilt in allen `pods`.
+    Ready { exposed: bool, pods: usize, levels: Vec<String>, loggers: Vec<Logger> },
+    /// Der Actuator gibt `/loggers` nicht frei. `outside` nennt Routes und Ingresses, über die eine
+    /// Freigabe auch von außerhalb des Clusters erreichbar wäre.
+    Hidden { exposed: bool, outside: Vec<String> },
+    /// Nach der Freigabe ist noch kein neuer Pod bereit.
+    Starting { exposed: bool },
+    /// Das Lesen scheiterte. Das kommt nicht als Fehler, damit die Oberfläche die Freigabe trotzdem
+    /// beenden kann.
+    Error { exposed: bool, message: String },
+}
+
+/// Die Logger eines Dienstes, gelesen aus seinem neuesten bereiten Pod.
+pub async fn view(oc: &Oc, endpoints: &Endpoints, w: &WorkloadRef) -> Result<View, Error> {
+    let workload = w.get(oc).await?;
+    let exposed = exposed(&workload);
+    let pods = logger_pods(oc, w, &workload).await?;
+    let Some(pod) = pods.first() else {
+        let wanted = kube::u64_at(&workload, "/spec/replicas").unwrap_or(1);
+        return match (exposed, wanted) {
+            (true, 0) => Ok(View::Error { exposed, message: "Der Dienst hat keine Pods.".into() }),
+            (true, _) => Ok(View::Starting { exposed }),
+            _ => Err(no_ready_pod()),
+        };
+    };
+    match find(oc, &w.context, &w.namespace, pod).await {
+        Ok(Actuator::Loggers(endpoint, list)) => {
+            endpoints.remember(w, endpoint);
+            Ok(View::Ready { exposed, pods: pods.len(), levels: list.levels, loggers: list.loggers })
+        }
+        Ok(Actuator::Hidden { port, .. }) => {
+            let outside = if exposed { Vec::new() } else { cluster::outside(oc, &w.context, &w.namespace, pod, port).await };
+            Ok(View::Hidden { exposed, outside })
+        }
+        Err(e) if exposed => Ok(View::Error { exposed, message: e.message }),
+        Err(e) => Err(e),
+    }
+}
+
+/// Gibt `/loggers` am Workload frei; seine Pods starten dabei neu.
+pub async fn expose(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
+    let workload = w.get(oc).await?;
+    if exposed(&workload) {
+        return Ok(());
+    }
+    let pods = kube::ready_pods(oc, &w.context, &w.namespace, &workload).await?;
+    let pod = pods.first().ok_or_else(no_ready_pod)?;
+    let (port, others) = match find(oc, &w.context, &w.namespace, pod).await? {
+        Actuator::Hidden { port, exposed } => (port, exposed),
+        // Schon freigegeben; nichts zu tun.
+        Actuator::Loggers(..) => return Ok(()),
+    };
+    let container = container_for(&workload, port).ok_or_else(|| Error::other("Der Workload hat keinen Container."))?;
+    let before = exposure_var(container)?;
     let mark = format!("{MARK}={}", before.unwrap_or_default());
     oc.run(&w.args(&["annotate"], &["--overwrite", &mark])).await?;
-    let assignment = format!("{EXPOSURE_VAR}={}", exposure_with_loggers(exposed));
-    let containers = format!("--containers={container}");
+    let assignment = format!("{EXPOSURE_VAR}={}", exposure_with_loggers(&others));
+    let containers = format!("--containers={}", text(container, "/name").unwrap_or_default());
     if let Err(e) = oc.run(&w.args(&["set", "env"], &[&containers, &assignment])).await {
         let _ = oc.run(&w.args(&["annotate"], &[&format!("{MARK}-")])).await;
         return Err(e);
@@ -194,10 +294,13 @@ pub async fn expose(oc: &Oc, w: &WorkloadRef, container: &str, exposed: &[String
     Ok(())
 }
 
-/// Schreibt den Wert von vor der Freigabe an `container` zurück (oder entfernt die Variable) und
-/// danach die Annotation. Das startet die Pods neu. Ohne `container` nur die Annotation.
-pub async fn conceal(oc: &Oc, w: &WorkloadRef, container: Option<&str>, before: &str) -> Result<(), Error> {
-    if let Some(container) = container {
+/// Nimmt die Freigabe von `/loggers` zurück: schreibt den Wert von vor der Freigabe zurück (oder
+/// entfernt die Variable), danach geht die Annotation; die Pods starten dabei neu. Gibt kein
+/// Container mehr frei, geht nur die Annotation.
+pub async fn conceal(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
+    let workload = w.get(oc).await?;
+    let Some(before) = marked(&workload) else { return Ok(()) };
+    if let Some(container) = exposing_container(&workload).and_then(|c| str_at(c, "/name")) {
         let containers = format!("--containers={container}");
         let assignment = if before.is_empty() { format!("{EXPOSURE_VAR}-") } else { format!("{EXPOSURE_VAR}={before}") };
         oc.run(&w.args(&["set", "env"], &[&containers, &assignment])).await?;
@@ -205,9 +308,43 @@ pub async fn conceal(oc: &Oc, w: &WorkloadRef, container: Option<&str>, before: 
     oc.run(&w.args(&["annotate"], &[&format!("{MARK}-")])).await.map(|_| ())
 }
 
+/// Was das Setzen eines Levels ergab: in wie vielen Pods versucht und wo es scheiterte.
+#[derive(Serialize)]
+pub struct Applied {
+    pods: usize,
+    failed: Vec<Failure>,
+}
+
+#[derive(Serialize)]
+struct Failure {
+    pod: String,
+    message: String,
+}
+
+/// Setzt den Level eines Loggers in allen bereiten Pods des Dienstes; `level: None` setzt ihn
+/// zurück. Scheitert es überall, ist das der Fehler.
+pub async fn set_level(oc: &Oc, endpoints: &Endpoints, w: &WorkloadRef, logger: &str, level: Option<&str>) -> Result<Applied, Error> {
+    let workload = w.get(oc).await?;
+    let pods = logger_pods(oc, w, &workload).await?;
+    let first = pods.first().ok_or_else(no_ready_pod)?;
+    let endpoint = endpoints.get_or_find(oc, w, first).await?;
+    let names: Vec<String> = pods.iter().filter_map(|p| text(p, "/metadata/name")).collect();
+    let mut results = Vec::with_capacity(names.len());
+    for batch in names.chunks(PODS_AT_ONCE) {
+        let set = batch.iter().map(|pod| set_level_in(oc, &w.context, &w.namespace, pod, &endpoint, logger, level));
+        results.extend(join_all(set).await);
+    }
+    let mut failed: Vec<(&String, Error)> = names.iter().zip(results).filter_map(|(pod, r)| Some((pod, r.err()?))).collect();
+    if !failed.is_empty() && failed.len() == names.len() {
+        return Err(failed.remove(0).1);
+    }
+    let failed = failed.into_iter().map(|(pod, e)| Failure { pod: pod.clone(), message: e.message }).collect();
+    Ok(Applied { pods: names.len(), failed })
+}
+
 /// Ports und Pfade, unter denen der Actuator liegen kann, die wahrscheinlichsten zuerst.
 /// Grundlage sind die Ports der Container und die üblichen Umgebungsvariablen von Spring Boot.
-pub fn candidates(pod: &Value) -> Vec<Endpoint> {
+fn candidates(pod: &Value) -> Vec<Endpoint> {
     let containers: Vec<&Value> = list(pod, "/spec/containers").collect();
     let env = |name: &str| containers.iter().find_map(|c| kube::named(c, "/env", name)).and_then(|e| str_at(e, "/value"));
     // Der Pfad landet in der Anfragezeile: nur sichtbare Zeichen, kein Leerzeichen, kein Zeilenumbruch.
@@ -426,7 +563,7 @@ async fn probe(oc: &Oc, context: &str, namespace: &str, pod: &str, port: u16, ba
 
 /// Sucht den Actuator in `pod` (JSON des Pods) und liefert ihn mit der Liste der Logger.
 /// Alle Ports werden zugleich ausprobiert, jeder über einen eigenen Forward.
-pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Result<Actuator, Error> {
+async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Result<Actuator, Error> {
     let name = text(pod, "/metadata/name").unwrap_or_default();
     let candidates = candidates(pod);
     let mut ports: Vec<u16> = Vec::new();
@@ -468,7 +605,7 @@ pub async fn find(oc: &Oc, context: &str, namespace: &str, pod: &Value) -> Resul
 }
 
 /// Setzt den Level eines Loggers in einem Pod. `level: None` setzt ihn zurück.
-pub async fn set_level(
+async fn set_level_in(
     oc: &Oc,
     context: &str,
     namespace: &str,
@@ -570,6 +707,17 @@ mod tests {
         // Die Variable kommt an den Container mit dem Port des Actuators.
         assert_eq!(container_for(&on, 8080).and_then(|c| str_at(c, "/name")), Some("app"));
         assert_eq!(container_for(&on, 9999).and_then(|c| str_at(c, "/name")), Some("proxy"));
+    }
+
+    #[test]
+    fn the_view_names_its_state_as_the_interface_expects() {
+        let ready = View::Ready { exposed: false, pods: 2, levels: vec!["INFO".into()], loggers: Vec::new() };
+        assert_eq!(serde_json::to_value(ready).unwrap(), json!({"state": "ready", "exposed": false, "pods": 2, "levels": ["INFO"], "loggers": []}));
+        assert_eq!(serde_json::to_value(View::Starting { exposed: true }).unwrap(), json!({"state": "starting", "exposed": true}));
+        let hidden = View::Hidden { exposed: false, outside: vec!["Route shop".into()] };
+        assert_eq!(serde_json::to_value(hidden).unwrap(), json!({"state": "hidden", "exposed": false, "outside": ["Route shop"]}));
+        let error = View::Error { exposed: true, message: "kaputt".into() };
+        assert_eq!(serde_json::to_value(error).unwrap(), json!({"state": "error", "exposed": true, "message": "kaputt"}));
     }
 
     #[test]

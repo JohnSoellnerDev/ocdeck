@@ -9,7 +9,7 @@
 //! schreibt ocdeck auf `localhost` mit einem Forward um. Pfade zu den eingebundenen Dateien zeigen
 //! danach auf die Kopien. Das Ergebnis landet in einer Env-Datei, die IntelliJ beim Start liest.
 //!
-//! Die Werte aus dem Cluster holt `localrun::compute`; hier wird daraus der Plan (`plan`), und
+//! Die Werte aus dem Cluster holt `localrun::setup::compute`; hier wird daraus der Plan (`plan`), und
 //! `env_file`/`write_files` bringen ihn auf die Platte.
 
 use std::{

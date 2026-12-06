@@ -1,16 +1,11 @@
 //! Das laufende ocdeck: was die Schnittstelle und die Abläufe im Hintergrund gemeinsam brauchen.
 
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use tokio::sync::{broadcast, Notify};
 
 use crate::{
-    actuator, debug, events::Event, files, forward::ForwardManager, localrun, notify, oc::Oc, profiles::Store,
+    actuator, cluster, debug, events::Event, files, forward::ForwardManager, localrun, notify, oc::Oc, profiles::Store,
     settings::SettingsStore,
 };
 
@@ -25,16 +20,14 @@ pub struct App {
     /// Port der Schnittstelle auf 127.0.0.1.
     pub port: u16,
     pub config_dir: PathBuf,
-    /// Je Kontext: Kennt der Cluster die OpenShift-Projekte?
-    pub openshift: Mutex<HashMap<String, bool>>,
+    pub openshift: cluster::OpenShift,
     /// Wird ausgelöst, wenn ocdeck sich beenden soll (`ocdeck quit`).
     pub quit: Notify,
     /// Offene Download-Links für Dateien aus Containern.
     pub downloads: files::Tickets,
     /// Forwards zu Debug-Agenten in Pods.
     pub debug: debug::Sessions,
-    /// Wo der Actuator eines Workloads antwortet, sobald er einmal gefunden wurde.
-    pub actuators: Mutex<HashMap<String, actuator::Endpoint>>,
+    pub actuators: actuator::Endpoints,
     /// Lokale Starts mit ihren Forwards und Umleitungen.
     pub local: localrun::Runs,
 }
