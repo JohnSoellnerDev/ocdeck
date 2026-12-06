@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    kube::{self, items, list, str_at, text, u64_at, WorkloadKind},
+    kube::{self, items, list, str_at, text, u64_at, WorkloadKind, WorkloadRef},
     oc::Oc,
     Error, ErrorKind,
 };
@@ -20,7 +20,7 @@ use diagnose::Diagnosis;
 
 pub use config::{configmaps, secret, secrets, SecretValue};
 pub use network::{outside, routes, services};
-pub use pods::{pod_report, pods, PodReport, Severity};
+pub use pods::{delete_pod, pod_report, pods, PodReport, Severity};
 
 /// So lange darf die Anmeldung im Browser dauern.
 const LOGIN_WAIT: Duration = Duration::from_secs(180);
@@ -187,6 +187,17 @@ pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool)
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// Startet die Pods eines Workloads neu. DeploymentConfigs kennen kein `restart`; dort löst ein
+/// neuer Rollout dasselbe aus.
+pub async fn restart(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
+    let action = if w.kind == WorkloadKind::DeploymentConfig { "latest" } else { "restart" };
+    oc.run(&w.args(&["rollout", action], &[])).await.map(|_| ())
+}
+
+pub async fn scale(oc: &Oc, w: &WorkloadRef, replicas: u32) -> Result<(), Error> {
+    oc.run(&w.args(&["scale"], &[&format!("--replicas={replicas}")])).await.map(|_| ())
 }
 
 #[cfg(test)]

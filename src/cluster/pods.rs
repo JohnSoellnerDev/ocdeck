@@ -260,6 +260,11 @@ pub async fn pods(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<PodInfo
     Ok(parse_pods(&kube::get_json(oc, context, namespace, &["pods"]).await?))
 }
 
+/// Löscht einen Pod. Auf sein Ende wartet ocdeck nicht: Das kann bis zum Ablauf der Gnadenfrist dauern.
+pub async fn delete_pod(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<(), Error> {
+    oc.run(&Oc::in_namespace(context, namespace, &["delete", "pod", name], &["--wait=false"])).await.map(|_| ())
+}
+
 /// Details, Ereignisse und Diagnose eines Pods. Lassen sich die Ereignisse nicht lesen (etwa ohne
 /// Recht dazu), bleibt deren Liste leer.
 pub async fn pod_report(oc: &Oc, context: &str, namespace: &str, name: &str) -> Result<PodReport, Error> {

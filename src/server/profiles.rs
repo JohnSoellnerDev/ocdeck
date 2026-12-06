@@ -105,17 +105,8 @@ pub(super) async fn create(State(app): State<AppState>, Json(input): Json<Profil
 }
 
 pub(super) async fn update(State(app): State<AppState>, Path(id): Path<String>, Json(input): Json<ProfileInput>) -> ApiResult<ProfileView> {
-    let was_running = app.forwards.is_profile_running(&id);
     let profile = app.store.update(&id, input)?;
-    // Laufende Forwards mit den neuen Einstellungen neu aufbauen. Die Zustände auch sonst vergessen:
-    // Gelöschte Forwards sollen nicht als „gestoppt“ stehen bleiben.
-    if was_running {
-        app.forwards.stop_profile(&id).await;
-    }
-    app.forwards.forget_profile(&id);
-    if was_running {
-        app.forwards.start_profile(&profile);
-    }
+    app.forwards.reload_profile(&profile).await;
     app.profiles_changed();
     Ok(Json(profile.into()))
 }
