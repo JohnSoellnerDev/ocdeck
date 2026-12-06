@@ -10,6 +10,7 @@
   import { ancestors, baseName, join, parent } from './filepath';
   import FolderView from './FolderView.svelte';
   import Icon from './Icon.svelte';
+  import { Newest } from './latest';
   import Modal from './Modal.svelte';
   import { isProtected, type PodSession } from './state.svelte';
   import type { FileEntry, Listing } from './types';
@@ -24,8 +25,8 @@
 
   let dirs = $state<Record<string, Listing>>({});
   let open = $state<Record<string, boolean>>({});
-  /** Ordner, die gerade gelesen werden, mit dem Abruf, auf den man warten kann. */
-  let loading = $state<Record<string, Promise<void> | undefined>>({});
+  /** Ordner, die gerade gelesen werden, mit dem Abruf, auf den man warten kann. Er sagt, ob er geklappt hat. */
+  let loading = $state<Record<string, Promise<boolean> | undefined>>({});
   let problem = $state<string | null>(null);
   let starting = $state(true);
   let refreshing = $state(false);
@@ -39,9 +40,8 @@
   /** Was nach einer Rückfrage zu ungespeicherten Änderungen geschehen soll. */
   let pending = $state<(() => void) | null>(null);
   let jump = $state('');
-  // Zählt jeden Neubeginn (anderer Container, erneuter Versuch); eine Antwort, die danach noch kommt,
-  // gehört zum alten Stand und fällt weg.
-  let generation = 0;
+  // Jeder Neubeginn (anderer Container, erneuter Versuch) sagt den vorigen ab.
+  const beginRequest = new Newest();
 
   const uploads = new Uploads((at, dir) => {
     // Ein Upload in einen Container, der nicht mehr gezeigt wird, ändert am Baum nichts.
@@ -55,19 +55,21 @@
   const reload = (paths: string[]) => read(paths, paths);
 
   /**
-   * Fragt `wanted` ab und wartet, bis alle `paths` gelesen sind. Für jeden Ordner gilt nur der letzte
-   * Abruf; nach einem Neubeginn (`loading = {}`) keiner der alten mehr.
+   * Fragt `wanted` ab und wartet, bis alle `paths` gelesen sind; sagt, ob dabei kein Abruf scheiterte.
+   * Für jeden Ordner gilt nur der letzte Abruf; nach einem Neubeginn (`loading = {}`) keiner der alten mehr.
    */
-  async function read(wanted: string[], paths: string[]) {
+  async function read(wanted: string[], paths: string[]): Promise<boolean> {
     if (wanted.length > 0) {
-      const job: Promise<void> = files
+      const job: Promise<boolean> = files
         .list(target, [...new Set(wanted)])
         .then(
           (r) => {
             for (const l of r.listings) if (loading[l.path] === job) dirs[l.path] = l;
+            return true;
           },
           (e) => {
             if (wanted.some((p) => loading[p] === job)) notify(errorText(e), 'err');
+            return false;
           },
         )
         .finally(() => {
@@ -75,38 +77,53 @@
         });
       for (const p of wanted) loading[p] = job;
     }
-    await Promise.all(paths.map((p) => loading[p]));
+    const done = await Promise.all(paths.map((p) => loading[p]));
+    return !done.includes(false);
   }
 
   /** Beginnt im Arbeitsverzeichnis des Containers, mit dem Weg dorthin aufgeklappt. */
-  async function begin() {
-    const mine = ++generation;
+  function begin() {
     dirs = {};
     open = {};
     loading = {};
     problem = null;
     starting = true;
     selection = { path: '/', dir: true };
-    try {
-      const r = await files.list(target, ['.', '/']);
-      if (mine !== generation) return;
-      const [work, root] = r.listings;
-      dirs['/'] = root;
-      dirs[work.path] = work;
-      const chain = ancestors(work.path);
-      const missing = chain.filter((p) => !dirs[p]);
-      if (missing.length > 0) await load(missing);
-      if (mine !== generation) return;
-      for (const p of chain) open[p] = true;
-      selection = { path: work.path, dir: true };
-    } catch (e) {
-      if (mine === generation) problem = errorText(e);
-    } finally {
-      if (mine === generation) starting = false;
-    }
+    // Abgesagt wird nur das Anwenden. Bis dahin fragt der Abruf nur, und zwar den Container, mit dem er begann.
+    const at = target;
+    void beginRequest.run(
+      async () => {
+        const [work, root] = (await files.list(at, ['.', '/'])).listings;
+        const between = ancestors(work.path).filter((p) => p !== '/' && p !== work.path);
+        let rest: Listing[] = [];
+        let failed: string | null = null;
+        // Scheitert der Weg dorthin, beginnt die Ansicht trotzdem; der Baum bleibt dort leer.
+        if (between.length > 0) {
+          try {
+            rest = (await files.list(at, between)).listings;
+          } catch (e) {
+            failed = errorText(e);
+          }
+        }
+        return { work, listings: [root, work, ...rest], failed };
+      },
+      ({ work, listings, failed }) => {
+        for (const l of listings) dirs[l.path] = l;
+        for (const p of ancestors(work.path)) open[p] = true;
+        selection = { path: work.path, dir: true };
+        starting = false;
+        if (failed) notify(failed, 'err');
+      },
+      {
+        fail: (e) => {
+          problem = errorText(e);
+          starting = false;
+        },
+      },
+    );
   }
 
-  void begin();
+  begin();
 
   /** Fragt nach, bevor ungespeicherte Änderungen verloren gingen. */
   function guard(action: () => void) {
@@ -153,10 +170,15 @@
     if (path.length > 1) path = path.replace(/\/+$/, '');
     if (path === '/') return guard(() => openDir('/'));
     const dir = parent(path);
-    await load([dir]);
-    const entry = dirs[dir]?.entries.find((x) => x.name === baseName(path));
+    // Den Fehler hat `read` schon gemeldet; eine Meldung hier verdrängte ihn. Eine ältere Liste des Ordners
+    // gilt dann nicht mehr.
+    if (!(await load([dir]))) return;
+    const listing = dirs[dir];
+    // Fehlt sie trotzdem, hat die Ansicht inzwischen neu begonnen oder ein neuerer Abruf den Ordner übernommen.
+    if (!listing) return;
+    const entry = listing.entries.find((x) => x.name === baseName(path));
     if (!entry) {
-      notify(dirs[dir]?.error ?? `${path} gibt es nicht`, 'err');
+      notify(listing.error ?? `${path} gibt es nicht`, 'err');
       return;
     }
     jump = '';
@@ -232,7 +254,7 @@
     select.value = container;
     guard(() => {
       container = next;
-      void begin();
+      begin();
     });
   }
 </script>
@@ -246,7 +268,7 @@
   {:else if l}
     {#each l.entries as e (e.name)}
       {@const p = join(dir, e.name)}
-      <div class="node" class:on={selection.path === p} class:dim={e.name.startsWith('.')} style:padding-left="{depth * 14}px">
+      <div class="node" class:on={selection.path === p} style:padding-left="{depth * 14}px">
         {#if e.kind === 'dir'}
           <button class="toggle" class:open={open[p]} tabindex="-1" aria-label={open[p] ? 'Zuklappen' : 'Aufklappen'} onclick={() => toggle(p)}>
             <Icon name="chevron" size={12} />
@@ -303,12 +325,12 @@
     {/if}
 
     {#if problem}
-      <div class="fempty">
+      <div class="empty fempty">
         <span class="err">{problem}</span>
         <button class="btn sm" onclick={begin}>Erneut versuchen</button>
       </div>
     {:else if starting}
-      <div class="fempty faint">lädt …</div>
+      <div class="empty fempty">lädt …</div>
     {:else}
       <div class="body">
         <div class="treepane">
@@ -321,7 +343,7 @@
                 <Icon name="chevron" size={12} />
               </button>
               <button class="name" data-path="/" onclick={() => guard(() => openDir('/', true))}>
-                <span class="fico dir"><Icon name="folder" size={14} /></span><span>/</span>
+                <FileEntryLabel entry={{ name: '/', kind: 'dir', link: false }} />
               </button>
             </div>
             {#if open['/']}{@render branch('/', 1)}{/if}
@@ -341,7 +363,9 @@
               ondownload={download}
               onremove={remove}
               {uploads}
-              onchanged={(dir) => reload([dir])}
+              onchanged={async (dir) => {
+                await reload([dir]);
+              }}
             />
           {:else}
             <FileEditor
@@ -480,8 +504,5 @@
   .crumbs button:last-of-type {
     color: var(--fg);
     font-weight: 600;
-  }
-  .dim .name {
-    color: var(--fg2);
   }
 </style>

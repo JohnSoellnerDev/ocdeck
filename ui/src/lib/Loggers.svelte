@@ -201,9 +201,6 @@
     max-height: 70vh;
     padding: 18px 20px;
   }
-  .logwin .banner {
-    margin: 0;
-  }
   .list {
     display: flex;
     flex-direction: column;
