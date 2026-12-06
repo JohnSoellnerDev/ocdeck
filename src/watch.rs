@@ -12,7 +12,7 @@ use crate::{
     app::{duration_from_env, App},
     cluster::{self, Severity},
     events::Event,
-    forward::FwState,
+    forward::{FwState, Key},
     ErrorKind,
 };
 
@@ -30,16 +30,18 @@ pub fn forward_alerts(app: Arc<App>) {
     let delay = duration_from_env("OCDECK_ALERT_SECS", ALERT_AFTER);
     let mut events = app.events.subscribe();
     tokio::spawn(async move {
-        let mut last: HashMap<(String, String), FwState> = HashMap::new();
+        let mut last: HashMap<Key, FwState> = HashMap::new();
         // Je unterbrochenem Forward die Wartezeit bis zur Meldung.
-        let mut waiting: HashMap<(String, String), AbortHandle> = HashMap::new();
+        let mut waiting: HashMap<Key, AbortHandle> = HashMap::new();
         loop {
             let status = match events.recv().await {
                 Ok(Event::Forward(s)) => s,
                 Ok(_) | Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
-            let key = (status.profile_id.clone(), status.forward_id.clone());
+            // Die Meldung nennt das Profil; Forwards außerhalb der Profile meldet ocdeck nicht.
+            let Some(profile_id) = status.key.owner.profile().map(str::to_string) else { continue };
+            let key = status.key;
             let before = last.insert(key.clone(), status.state);
             if matches!(status.state, FwState::Active | FwState::Stopped | FwState::Starting) {
                 // Wieder da, gestoppt oder vom Nutzer neu gestartet: Die Unterbrechung ist vorbei, die Wartezeit verfällt.
@@ -51,13 +53,12 @@ pub fn forward_alerts(app: Arc<App>) {
             if before != Some(FwState::Active) {
                 continue;
             }
-            let (app, (profile_id, forward_id)) = (app.clone(), key.clone());
+            let (app, watched) = (app.clone(), key.clone());
             let wait = tokio::spawn(async move {
                 tokio::time::sleep(delay).await;
-                let now = app.forwards.statuses().into_iter().find(|s| s.profile_id == profile_id && s.forward_id == forward_id);
-                let Some(now) = now.filter(|s| !matches!(s.state, FwState::Active | FwState::Stopped)) else { return };
+                let Some(now) = app.forwards.status(&watched).filter(|s| !matches!(s.state, FwState::Active | FwState::Stopped)) else { return };
                 let Ok(profile) = app.store.get(&profile_id) else { return };
-                let target = profile.forwards.iter().find(|f| f.id == forward_id).map(|f| f.label()).unwrap_or_default();
+                let target = profile.forwards.iter().find(|f| f.id == watched.forward).map(|f| f.label()).unwrap_or_default();
                 let reason = now.detail.map(|d| format!(": {d}")).unwrap_or_default();
                 app.alert(format!("{}: {target} ist unterbrochen{reason}", profile.name));
             });

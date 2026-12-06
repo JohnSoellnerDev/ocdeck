@@ -10,6 +10,7 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
     net::TcpListener,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -59,20 +60,70 @@ pub enum FwState {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ForwardStatus {
-    pub profile_id: String,
-    pub forward_id: String,
+    #[serde(flatten)]
+    pub key: Key,
     pub state: FwState,
     /// Letzte Meldung von `oc` oder der Grund für den Zustand.
     pub detail: Option<String>,
     /// Der Pod, auf den gerade weitergeleitet wird.
     pub pod: Option<String>,
     pub since_ms: u64,
-    /// Wie oft der Forward seit dem Start neu aufgebaut wurde.
+    /// Wie oft der Forward neu aufgebaut wurde, nachdem er stand oder sein Pod beendet wurde.
     pub restarts: u32,
 }
 
-/// (Profil, Forward).
-pub type Key = (String, String);
+impl ForwardStatus {
+    fn new(key: Key, state: FwState) -> Self {
+        Self { key, state, detail: None, pod: None, since_ms: now_ms(), restarts: 0 }
+    }
+}
+
+/// Wem ein Forward gehört.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Owner {
+    /// Ein Profil, mit seiner Kennung.
+    Profile(String),
+    /// Eine Debug-Sitzung (`debug`).
+    Debug,
+    /// Ein lokaler Start (`localrun`).
+    Local,
+}
+
+impl Owner {
+    /// Die Kennung des Profils, falls der Forward zu einem gehört.
+    pub fn profile(&self) -> Option<&str> {
+        match self {
+            Owner::Profile(id) => Some(id),
+            Owner::Debug | Owner::Local => None,
+        }
+    }
+}
+
+/// Als `profile_id`: Daran erkennen Oberfläche und `ocdeck local` die Forwards außerhalb der Profile.
+impl Serialize for Owner {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Owner::Profile(id) => id,
+            Owner::Debug => "debug",
+            Owner::Local => "local",
+        })
+    }
+}
+
+/// Ein Forward: sein Besitzer und die Kennung, unter der der Besitzer ihn führt.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub struct Key {
+    #[serde(rename = "profile_id")]
+    pub owner: Owner,
+    #[serde(rename = "forward_id")]
+    pub forward: String,
+}
+
+impl Key {
+    pub fn new(owner: Owner, forward: impl Into<String>) -> Self {
+        Self { owner, forward: forward.into() }
+    }
+}
 
 struct Running {
     stop: watch::Sender<bool>,
@@ -83,57 +134,38 @@ struct Running {
 struct Shared {
     oc: Arc<Oc>,
     events: broadcast::Sender<Event>,
-    status: Arc<Mutex<HashMap<Key, ForwardStatus>>>,
+    states: States,
 }
 
 impl Shared {
-    fn set(&self, key: &Key, state: FwState, detail: Option<String>, pod: Option<&str>, restarts: u32) {
-        let mut map = self.status.lock().unwrap();
-        let since_ms = match map.get(key) {
-            Some(old) if old.state == state => old.since_ms,
-            _ => now_ms(),
-        };
-        let status = ForwardStatus {
-            profile_id: key.0.clone(),
-            forward_id: key.1.clone(),
-            state,
-            detail,
-            pod: pod.map(str::to_string),
-            since_ms,
-            restarts,
-        };
-        map.insert(key.clone(), status.clone());
+    /// Trägt den Zustand eines Forwards ein und meldet ihn der Oberfläche. Solange sich der Zustand
+    /// nicht ändert, bleibt `since_ms`.
+    fn publish(&self, mut status: ForwardStatus) {
+        let mut map = self.states.0.lock().unwrap();
+        if let Some(old) = map.get(&status.key).filter(|old| old.state == status.state) {
+            status.since_ms = old.since_ms;
+        }
+        map.insert(status.key.clone(), status.clone());
         drop(map);
         let _ = self.events.send(Event::Forward(status));
     }
 }
 
-struct Spec {
-    key: Key,
-    context: String,
-    namespace: String,
-    target: String,
-    remote_port: u16,
-    local_port: u16,
-    /// Adresse außerhalb; dann ist `target` der Pod, über den es läuft.
-    host: Option<String>,
-    /// Welche Pods in Frage kommen; der jüngste davon wird genommen. Meist `kube::is_ready`.
-    choose: fn(&Value) -> bool,
-    /// Bis zuletzt beim Pod bleiben, auch wenn er schon beendet wird: Solange ihn noch Anfragen
-    /// erreichen, braucht er den Forward (der Tunnel zum Weiterleiter).
-    drain: bool,
-}
-
-/// Ein Forward außerhalb der Profile, etwa zum Debug-Agenten.
-pub struct Extra<'a> {
-    pub context: &'a str,
-    pub namespace: &'a str,
-    pub target: &'a str,
+/// Ein Forward, wie ihn sein Aufpasser aufbaut.
+pub struct Spec {
+    pub key: Key,
+    pub context: String,
+    pub namespace: String,
+    /// Wie `oc port-forward` es nimmt: `svc/name`, `deployment/name`, `pod/name` ...
+    pub target: String,
     pub remote_port: u16,
     pub local_port: u16,
-    /// Welchen Pod der Forward nimmt (siehe `Spec::choose`).
+    /// Adresse außerhalb; dann ist `target` der Pod, über den es läuft.
+    pub host: Option<String>,
+    /// Welche Pods in Frage kommen; der jüngste davon wird genommen. Meist `kube::is_ready`.
     pub choose: fn(&Value) -> bool,
-    /// Bis zuletzt bei einem Pod bleiben, der beendet wird (siehe `Spec::drain`).
+    /// Bis zuletzt beim Pod bleiben, auch wenn er schon beendet wird: Solange ihn noch Anfragen
+    /// erreichen, braucht er den Forward (der Tunnel zum Weiterleiter).
     pub drain: bool,
 }
 
@@ -143,6 +175,8 @@ enum Plan {
     Pod { pod: String, port: u16 },
     /// Auf das Ziel selbst, wie angegeben; `oc` sucht den Pod dann selbst aus.
     AsGiven,
+    /// Hinter dem Ziel ist gerade kein Pod bereit.
+    NoPod,
 }
 
 pub struct ForwardManager {
@@ -151,7 +185,7 @@ pub struct ForwardManager {
 }
 
 /// Liest die Zustände der Forwards, auch aus einer eigenen Aufgabe heraus.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct States(Arc<Mutex<HashMap<Key, ForwardStatus>>>);
 
 impl States {
@@ -163,38 +197,34 @@ impl States {
     /// Für Tests: Zustände ohne Manager, `active` steht.
     #[cfg(test)]
     pub fn with_active(key: &Key) -> Self {
-        let status = ForwardStatus {
-            profile_id: key.0.clone(),
-            forward_id: key.1.clone(),
-            state: FwState::Active,
-            detail: None,
-            pod: None,
-            since_ms: 0,
-            restarts: 0,
-        };
+        let status = ForwardStatus::new(key.clone(), FwState::Active);
         Self(Arc::new(Mutex::new(HashMap::from([(key.clone(), status)]))))
     }
 }
 
 impl ForwardManager {
     pub fn new(oc: Arc<Oc>, events: broadcast::Sender<Event>) -> Self {
-        Self { shared: Shared { oc, events, status: Arc::default() }, running: Mutex::default() }
+        Self { shared: Shared { oc, events, states: States::default() }, running: Mutex::default() }
     }
 
     pub fn statuses(&self) -> Vec<ForwardStatus> {
-        self.shared.status.lock().unwrap().values().cloned().collect()
+        self.shared.states.0.lock().unwrap().values().cloned().collect()
+    }
+
+    pub fn status(&self, key: &Key) -> Option<ForwardStatus> {
+        self.shared.states.0.lock().unwrap().get(key).cloned()
     }
 
     pub fn states(&self) -> States {
-        States(self.shared.status.clone())
+        self.shared.states.clone()
     }
 
     /// Läuft für dieses Profil gerade mindestens ein Aufpasser?
     pub fn is_profile_running(&self, profile_id: &str) -> bool {
-        self.running.lock().unwrap().iter().any(|(k, r)| k.0 == profile_id && !r.task.is_finished())
+        self.running.lock().unwrap().iter().any(|(k, r)| k.owner.profile() == Some(profile_id) && !r.task.is_finished())
     }
 
-    /// Alle eingeschalteten Forwards als (Profil, Forward).
+    /// Alle eingeschalteten Forwards.
     pub fn switched_on(&self) -> Vec<Key> {
         let mut keys: Vec<Key> =
             self.running.lock().unwrap().iter().filter(|(_, r)| !r.task.is_finished()).map(|(k, _)| k.clone()).collect();
@@ -210,7 +240,7 @@ impl ForwardManager {
 
     pub fn start(&self, profile: &Profile, forward: &Forward) {
         self.launch(Spec {
-            key: (profile.id.clone(), forward.id.clone()),
+            key: Key::new(Owner::Profile(profile.id.clone()), &forward.id),
             context: profile.context.clone(),
             namespace: profile.namespace.clone(),
             target: forward.target.clone(),
@@ -222,44 +252,28 @@ impl ForwardManager {
         });
     }
 
-    /// Startet einen Forward außerhalb der Profile. `key` darf keinem Profil gehören.
-    pub fn start_extra(&self, key: Key, extra: Extra) {
-        self.launch(Spec {
-            key,
-            context: extra.context.to_string(),
-            namespace: extra.namespace.to_string(),
-            target: extra.target.to_string(),
-            remote_port: extra.remote_port,
-            local_port: extra.local_port,
-            host: None,
-            choose: extra.choose,
-            drain: extra.drain,
-        });
-    }
-
-    fn launch(&self, spec: Spec) {
+    /// Startet einen Forward, falls er nicht schon läuft.
+    pub fn launch(&self, spec: Spec) {
         let mut running = self.running.lock().unwrap();
         if running.get(&spec.key).is_some_and(|r| !r.task.is_finished()) {
             return;
         }
         let key = spec.key.clone();
         let (stop, stop_rx) = watch::channel(false);
-        let task = tokio::spawn(supervise(self.shared.clone(), spec, stop_rx));
+        let task = tokio::spawn(Supervisor::new(self.shared.clone(), spec, stop_rx).run());
         running.insert(key, Running { stop, task });
     }
 
     /// Stoppt einen einzelnen Forward; die übrigen des Profils laufen weiter.
-    pub async fn stop_forward(&self, profile_id: &str, forward_id: &str) {
-        let key = (profile_id.to_string(), forward_id.to_string());
-        let stopped: Vec<(Key, Running)> =
-            self.running.lock().unwrap().remove(&key).map(|r| (key, r)).into_iter().collect();
+    pub async fn stop(&self, key: &Key) {
+        let stopped: Vec<(Key, Running)> = self.running.lock().unwrap().remove(key).map(|r| (key.clone(), r)).into_iter().collect();
         self.finish(stopped).await;
     }
 
     pub async fn stop_profile(&self, profile_id: &str) {
         let stopped: Vec<(Key, Running)> = {
             let mut running = self.running.lock().unwrap();
-            let keys: Vec<Key> = running.keys().filter(|k| k.0 == profile_id).cloned().collect();
+            let keys: Vec<Key> = running.keys().filter(|k| k.owner.profile() == Some(profile_id)).cloned().collect();
             keys.into_iter().filter_map(|k| running.remove(&k).map(|r| (k, r))).collect()
         };
         self.finish(stopped).await;
@@ -280,20 +294,18 @@ impl ForwardManager {
             // Sperre, damit kein Start zwischen Prüfen und Setzen fällt.
             let running = self.running.lock().unwrap();
             if !running.contains_key(&key) {
-                self.shared.set(&key, FwState::Stopped, None, None, 0);
+                self.shared.publish(ForwardStatus::new(key.clone(), FwState::Stopped));
+                // Einer aus einem Profil zeigt danach „gestoppt“, einer außerhalb verschwindet ganz.
+                if key.owner.profile().is_none() {
+                    self.shared.states.0.lock().unwrap().remove(&key);
+                }
             }
         }
     }
 
-    /// Vergisst den Zustand eines Forwards. `stop_forward` behält ihn, damit ein Forward aus einem
-    /// Profil „gestoppt“ zeigt; einer außerhalb der Profile soll danach ganz verschwinden.
-    pub fn forget_forward(&self, profile_id: &str, forward_id: &str) {
-        self.shared.status.lock().unwrap().remove(&(profile_id.to_string(), forward_id.to_string()));
-    }
-
     /// Vergisst die Zustände eines gelöschten Profils.
     pub fn forget_profile(&self, profile_id: &str) {
-        self.shared.status.lock().unwrap().retain(|k, _| k.0 != profile_id);
+        self.shared.states.0.lock().unwrap().retain(|k, _| k.owner.profile() != Some(profile_id));
     }
 
     /// Übernimmt ein geändertes Profil: Liefen seine Forwards, baut ocdeck sie mit den neuen
@@ -317,14 +329,6 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
         if stop.changed().await.is_err() {
             return;
         }
-    }
-}
-
-/// Wartet `delay` ab. Liefert `true`, wenn währenddessen gestoppt wurde.
-async fn stopped_during(stop: &mut watch::Receiver<bool>, delay: Duration) -> bool {
-    tokio::select! {
-        _ = tokio::time::sleep(delay) => *stop.borrow(),
-        _ = stopped(stop) => true,
     }
 }
 
@@ -357,9 +361,7 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
         None
     };
     let pods = kube::pods_of(oc, &spec.context, &spec.namespace, &target).await?;
-    let Some(pod) = kube::candidates(pods, spec.choose).into_iter().next() else {
-        return Err(Error::new(ErrorKind::NoPod, format!("Hinter {} ist gerade kein Pod bereit", spec.target)));
-    };
+    let Some(pod) = kube::candidates(pods, spec.choose).into_iter().next() else { return Ok(Plan::NoPod) };
     let Some(name) = kube::text(&pod, "/metadata/name") else { return Ok(Plan::AsGiven) };
     let port = match service_port {
         None => spec.remote_port,
@@ -372,8 +374,8 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
     Ok(Plan::Pod { pod: name, port })
 }
 
-/// Eine Zeile des Beobachters: "TYP|Löschzeitpunkt|Phase". Mit `drain` zählt erst das Ende, nicht
-/// schon der Beginn des Beendens.
+/// Eine Zeile des Beobachters (siehe `Supervisor::watch`): "TYP|Löschzeitpunkt|Phase". Mit `drain`
+/// zählt erst das Ende, nicht schon der Beginn des Beendens.
 fn pod_is_gone(line: &str, drain: bool) -> bool {
     let mut parts = line.trim().split('|');
     let kind = parts.next().unwrap_or_default();
@@ -382,16 +384,14 @@ fn pod_is_gone(line: &str, drain: bool) -> bool {
     kind == "DELETED" || (!drain && !deletion.is_empty()) || phase == "Failed" || phase == "Succeeded"
 }
 
-/// Beobachtet einen Pod und meldet über `gone`, sobald er beendet wird (mit `drain`: sobald er weg ist).
-async fn watch_pod(shared: Shared, context: String, namespace: String, pod: String, drain: bool, gone: Arc<Notify>) {
-    let template = r#"jsonpath={.type}|{.object.metadata.deletionTimestamp}|{.object.status.phase}{"\n"}"#;
-    let args = Oc::in_namespace(&context, &namespace, &["get", "pod", &pod], &["--watch", "--output-watch-events", "-o", template]);
+/// Lässt den Beobachter `args` laufen und meldet über `gone`, sobald er den Pod beendet sieht.
+async fn watch_pod(oc: Arc<Oc>, args: Vec<String>, drain: bool, gone: Arc<Notify>) {
     let mut silent_runs = 0;
     loop {
         let quiet = |cmd: &mut Command| {
             cmd.stderr(Stdio::null());
         };
-        let Ok((mut child, mut entry)) = shared.oc.start(&args, quiet) else { return };
+        let Ok((mut child, mut entry)) = oc.start(&args, quiet) else { return };
         let mut lines = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
         let mut saw_output = false;
         while let Ok(Some(line)) = lines.next_line().await {
@@ -416,201 +416,332 @@ async fn watch_pod(shared: Shared, context: String, namespace: String, pod: Stri
     }
 }
 
-/// Wie ein Lauf zu Ende ging.
+/// Wie ein Versuch endete.
 enum Ended {
     Stopped,
     /// Der beobachtete Pod wurde beendet.
     PodGone,
+    /// Hinter dem Ziel war kein Pod bereit.
+    NoPod,
     /// Aufgeben: Wiederholen ändert nichts, solange der Nutzer nicht eingreift.
     Hopeless(String),
-    /// Nach einer Pause neu versuchen. `ran`: Der Fehler kam aus dem Forward selbst (`oc port-forward`,
-    /// dem Lauscher im Pod oder dem Durchreichen), nicht aus der Vorbereitung (Probe, Start des
-    /// Lauschers, lokaler Port); nur das zählt als Neuaufbau.
-    Broken { message: String, ran: bool },
+    /// Nach einer Pause neu versuchen.
+    Broken(String),
 }
 
-/// Was ein Lauf braucht: der ausgesuchte Pod und die Wege, auf denen er unterbrochen wird.
-struct Run<'a> {
-    shared: &'a Shared,
-    spec: &'a Spec,
-    pod: Option<&'a str>,
+impl From<Error> for Ended {
+    fn from(e: Error) -> Self {
+        if is_hopeless(e.kind) {
+            Ended::Hopeless(e.message)
+        } else {
+            Ended::Broken(e.message)
+        }
+    }
+}
+
+/// Was einen Versuch von außen beendet: Der Forward wird gestoppt, oder sein Pod wird beendet.
+struct Halt {
+    stop: watch::Receiver<bool>,
+    /// Löst `watch_pod` aus. Jeder Versuch bekommt ein neues, damit ein Signal aus einem früheren
+    /// nicht nachwirkt.
+    gone: Arc<Notify>,
+}
+
+impl Halt {
+    /// Kehrt zurück, sobald der Versuch von außen endet.
+    async fn interrupted(&mut self) -> Ended {
+        tokio::select! {
+            _ = stopped(&mut self.stop) => Ended::Stopped,
+            _ = self.gone.notified() => Ended::PodGone,
+        }
+    }
+
+    /// Wartet auf `work`, außer der Versuch endet vorher von außen.
+    async fn interruptible<T>(&mut self, work: impl Future<Output = T>) -> Result<T, Ended> {
+        tokio::select! {
+            out = work => Ok(out),
+            ended = self.interrupted() => Err(ended),
+        }
+    }
+
+    /// Wartet `delay` ab. Liefert `true`, wenn währenddessen gestoppt wurde.
+    async fn stopped_during(&mut self, delay: Duration) -> bool {
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => *self.stop.borrow(),
+            _ = stopped(&mut self.stop) => true,
+        }
+    }
+}
+
+/// Der Aufpasser eines Forwards. Er baut ihn in Versuchen auf: Jeder sucht einen Pod aus, leitet auf
+/// ihn weiter und hält den Forward, bis etwas ihn beendet.
+struct Supervisor {
+    shared: Shared,
+    spec: Spec,
+    halt: Halt,
+    /// Fehlschläge in Folge, seit der Forward zuletzt stand; danach richtet sich die Pause.
+    attempt: u32,
     restarts: u32,
-    attempt: &'a mut u32,
-    stop: &'a mut watch::Receiver<bool>,
-    gone: &'a Notify,
+    /// Der Pod des laufenden Versuchs.
+    pod: Option<String>,
+    /// Stand der Forward im laufenden Versuch?
+    stood: bool,
 }
 
-async fn supervise(shared: Shared, spec: Spec, mut stop: watch::Receiver<bool>) {
-    let mut attempt: u32 = 0;
-    let mut restarts: u32 = 0;
-    let mut last_error: Option<String> = None;
+impl Supervisor {
+    fn new(shared: Shared, spec: Spec, stop: watch::Receiver<bool>) -> Self {
+        let halt = Halt { stop, gone: Arc::default() };
+        Self { shared, spec, halt, attempt: 0, restarts: 0, pod: None, stood: false }
+    }
 
-    loop {
-        if *stop.borrow() {
-            return;
-        }
-        if let Some(detail) = port_in_use(spec.local_port).await {
-            shared.set(&spec.key, FwState::PortBusy, Some(detail), None, restarts);
-            if stopped_during(&mut stop, PORT_BUSY_RETRY).await {
+    async fn run(mut self) {
+        // Warum der Forward (neu) aufgebaut wird; steht dabei als Meldung da.
+        let mut reason: Option<String> = None;
+        loop {
+            if *self.halt.stop.borrow() {
                 return;
             }
-            continue;
-        }
-        let state = if restarts == 0 && attempt == 0 { FwState::Starting } else { FwState::Reconnecting };
-        shared.set(&spec.key, state, last_error.clone(), None, restarts);
-
-        let planned = tokio::select! {
-            p = plan(&shared.oc, &spec) => p,
-            _ = stopped(&mut stop) => return,
-        };
-        let (target, remote, pod) = match planned {
-            Ok(Plan::Pod { pod, port }) => (format!("pod/{pod}"), port, Some(pod)),
-            Ok(Plan::AsGiven) => (spec.target.clone(), spec.remote_port, None),
-            Err(e) if is_hopeless(e.kind) => {
-                shared.set(&spec.key, FwState::Failed, Some(e.message), None, restarts);
-                return;
-            }
-            Err(e) => {
-                attempt += 1;
-                let delay = if e.kind == ErrorKind::NoPod { NO_POD_RETRY } else { backoff(attempt) };
-                last_error = Some(e.message);
-                shared.set(&spec.key, FwState::Reconnecting, last_error.clone(), None, restarts);
-                if stopped_during(&mut stop, delay).await {
+            if let Some(detail) = port_in_use(self.spec.local_port).await {
+                self.report(FwState::PortBusy, Some(detail));
+                if self.halt.stopped_during(PORT_BUSY_RETRY).await {
                     return;
                 }
                 continue;
             }
-        };
+            let state = if self.restarts == 0 && self.attempt == 0 { FwState::Starting } else { FwState::Reconnecting };
+            self.report(state, reason.clone());
+            let ended = self.try_once().await;
+            let pod = self.pod.take();
+            let delay = match ended {
+                Ended::Stopped => return,
+                Ended::Hopeless(message) => {
+                    self.report(FwState::Failed, Some(message));
+                    return;
+                }
+                Ended::PodGone => {
+                    // Kein Zurückhalten: Der Wechsel auf einen anderen Pod soll sofort geschehen.
+                    self.attempt = 0;
+                    self.restarts += 1;
+                    reason = Some(format!("Pod {} wurde beendet", pod.unwrap_or_default()));
+                    continue;
+                }
+                Ended::NoPod => {
+                    self.attempt += 1;
+                    reason = Some(format!("Hinter {} ist gerade kein Pod bereit", self.spec.target));
+                    NO_POD_RETRY
+                }
+                Ended::Broken(message) => {
+                    self.attempt += 1;
+                    if self.stood {
+                        self.restarts += 1;
+                    }
+                    reason = Some(message);
+                    backoff(self.attempt)
+                }
+            };
+            self.report(FwState::Reconnecting, reason.clone());
+            if self.halt.stopped_during(delay).await {
+                return;
+            }
+        }
+    }
 
-        let gone = Arc::new(Notify::new());
-        let watcher = pod.clone().map(|p| {
-            tokio::spawn(watch_pod(shared.clone(), spec.context.clone(), spec.namespace.clone(), p, spec.drain, gone.clone()))
-        });
-        let mut run =
-            Run { shared: &shared, spec: &spec, pod: pod.as_deref(), restarts, attempt: &mut attempt, stop: &mut stop, gone: &gone };
-        let ended = match &spec.host {
-            None => port_forward(&mut run, &target, remote, None).await,
-            Some(host) => via_pod(&mut run, host).await,
+    /// Ein Versuch: Pod aussuchen, auf ihn weiterleiten und den Forward halten, bis er endet.
+    async fn try_once(&mut self) -> Ended {
+        self.stood = false;
+        self.halt.gone = Arc::default();
+        let planned = tokio::select! {
+            planned = plan(&self.shared.oc, &self.spec) => planned,
+            _ = stopped(&mut self.halt.stop) => return Ended::Stopped,
+        };
+        let (target, remote) = match planned {
+            Ok(Plan::Pod { pod, port }) => {
+                let target = format!("pod/{pod}");
+                self.pod = Some(pod);
+                (target, port)
+            }
+            Ok(Plan::AsGiven) => (self.spec.target.clone(), self.spec.remote_port),
+            Ok(Plan::NoPod) => return Ended::NoPod,
+            Err(e) => return e.into(),
+        };
+        let watcher = self.pod.as_deref().map(|pod| self.watch(pod));
+        let ended = match self.spec.host.clone() {
+            None => self.port_forward(&target, remote, None).await,
+            Some(host) => self.via_pod(&host).await,
         };
         if let Some(w) = watcher {
             w.abort();
         }
-        match ended {
-            Ended::Stopped => return,
-            Ended::PodGone => {
-                // Kein Zurückhalten: Der Wechsel auf einen anderen Pod soll sofort geschehen.
-                attempt = 0;
-                restarts += 1;
-                last_error = Some(format!("Pod {} wurde beendet", pod.as_deref().unwrap_or_default()));
-            }
-            Ended::Hopeless(message) => {
-                shared.set(&spec.key, FwState::Failed, Some(message), None, restarts);
-                return;
-            }
-            Ended::Broken { message, ran } => {
-                attempt += 1;
-                if ran {
-                    restarts += 1;
-                }
-                last_error = Some(message);
-                shared.set(&spec.key, FwState::Reconnecting, last_error.clone(), None, restarts);
-                if stopped_during(&mut stop, backoff(attempt)).await {
-                    return;
-                }
-            }
-        }
+        ended
     }
-}
 
-/// Lässt `oc port-forward` laufen, bis es endet, der Pod verschwindet oder gestoppt wird.
-/// Mit `listener` läuft der Forward auf ein `socat` im Pod; dessen Ende beendet auch den Forward.
-async fn port_forward(run: &mut Run<'_>, target: &str, remote: u16, mut listener: Option<&mut PodListener>) -> Ended {
-    let (shared, spec) = (run.shared, run.spec);
-    let ports = format!("{}:{remote}", spec.local_port);
-    let args = Oc::in_namespace(&spec.context, &spec.namespace, &["port-forward"], &[target, &ports]);
-    let (mut child, mut entry) = match shared.oc.start(&args, |_| {}) {
-        Ok(started) => started,
-        Err(e) => return Ended::Hopeless(e.message),
-    };
-    let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
-    let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
-    let (mut out_open, mut err_open, mut active) = (true, true, false);
-    let mut run_error: Option<String> = None;
-
-    enum Why {
-        Stopped,
-        PodGone,
-        ListenerEnded,
-        Exited(Option<i32>),
+    /// Beobachtet `pod` im Hintergrund und meldet über `halt.gone`, sobald er beendet wird (mit
+    /// `drain`: sobald er weg ist).
+    fn watch(&self, pod: &str) -> JoinHandle<()> {
+        let template = r#"jsonpath={.type}|{.object.metadata.deletionTimestamp}|{.object.status.phase}{"\n"}"#;
+        let flags = ["--watch", "--output-watch-events", "-o", template];
+        let args = Oc::in_namespace(&self.spec.context, &self.spec.namespace, &["get", "pod", pod], &flags);
+        tokio::spawn(watch_pod(self.shared.oc.clone(), args, self.spec.drain, self.halt.gone.clone()))
     }
-    let has_listener = listener.is_some();
-    let why = loop {
-        tokio::select! {
-            _ = stopped(run.stop) => break Why::Stopped,
-            _ = run.gone.notified() => break Why::PodGone,
-            line = out.next_line(), if out_open => match line {
-                Ok(Some(l)) => {
-                    if !active && l.starts_with("Forwarding from") {
-                        active = true;
-                        *run.attempt = 0;
-                        shared.set(&spec.key, FwState::Active, None, run.pod, run.restarts);
-                    }
-                }
-                _ => out_open = false,
-            },
-            line = err.next_line(), if err_open => match line {
-                Ok(Some(l)) => {
-                    if !l.trim().is_empty() {
-                        run_error = Some(tidy_line(&l));
-                        if active {
-                            // Der Prozess läuft weiter, aber oc meldet ein Problem (z. B. Zielport im Pod geschlossen).
-                            shared.set(&spec.key, FwState::Active, run_error.clone(), run.pod, run.restarts);
+
+    /// Meldet den Zustand, mit dem Pod des laufenden Versuchs.
+    fn report(&self, state: FwState, detail: Option<String>) {
+        let status = ForwardStatus { detail, pod: self.pod.clone(), restarts: self.restarts, ..ForwardStatus::new(self.spec.key.clone(), state) };
+        self.shared.publish(status);
+    }
+
+    /// Der Forward steht. `detail` ist ein Problem, mit dem er weiterläuft.
+    fn active(&mut self, detail: Option<String>) {
+        self.attempt = 0;
+        self.stood = true;
+        self.report(FwState::Active, detail);
+    }
+
+    /// Lässt `oc port-forward` laufen, bis es endet oder der Versuch von außen endet.
+    /// Mit `listener` läuft der Forward auf ein `socat` im Pod; dessen Ende beendet auch den Forward.
+    async fn port_forward(&mut self, target: &str, remote: u16, mut listener: Option<&mut PodListener>) -> Ended {
+        let ports = format!("{}:{remote}", self.spec.local_port);
+        let args = Oc::in_namespace(&self.spec.context, &self.spec.namespace, &["port-forward"], &[target, &ports]);
+        let (mut child, mut entry) = match self.shared.oc.start(&args, |_| {}) {
+            Ok(started) => started,
+            Err(e) => return Ended::Hopeless(e.message),
+        };
+        let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
+        let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
+        let (mut out_open, mut err_open) = (true, true);
+        let mut last_error: Option<String> = None;
+        let exit = loop {
+            tokio::select! {
+                ended = self.halt.interrupted() => break Err(ended),
+                line = out.next_line(), if out_open => match line {
+                    Ok(Some(l)) => {
+                        if !self.stood && l.starts_with("Forwarding from") {
+                            self.active(None);
                         }
                     }
-                }
-                _ => err_open = false,
-            },
-            line = listener_line(&mut listener), if has_listener => match line {
-                // socat meldet, dass eine Verbindung zur Adresse nicht zustande kam.
-                Some(l) => {
-                    if !l.trim().is_empty() && active {
-                        let detail = format!("{}:{}: {}", spec.host.as_deref().unwrap_or_default(), spec.remote_port, relay::reason(&l));
-                        shared.set(&spec.key, FwState::Active, Some(detail), run.pod, run.restarts);
+                    _ => out_open = false,
+                },
+                line = err.next_line(), if err_open => match line {
+                    Ok(Some(l)) if !l.trim().is_empty() => {
+                        let message = tidy_line(&l);
+                        if self.stood {
+                            // Der Prozess läuft weiter, aber oc meldet ein Problem (z. B. Zielport im Pod geschlossen).
+                            self.active(Some(message.clone()));
+                        }
+                        last_error = Some(message);
                     }
-                }
-                None => break Why::ListenerEnded,
-            },
-            status = child.wait() => break Why::Exited(status.ok().and_then(|s| s.code())),
-        }
-    };
-    match why {
-        Why::Stopped => {
-            let _ = child.kill().await;
-            Ended::Stopped
-        }
-        Why::PodGone => {
-            let _ = child.kill().await;
-            Ended::PodGone
-        }
-        Why::ListenerEnded => {
-            let _ = child.kill().await;
-            Ended::Broken { message: "socat im Pod wurde beendet".to_string(), ran: true }
-        }
-        Why::Exited(code) => {
-            // Die eigentliche Fehlermeldung kommt oft erst unmittelbar vor dem Ende.
-            while err_open {
-                match err.next_line().await {
-                    Ok(Some(l)) if !l.trim().is_empty() => run_error = Some(tidy_line(&l)),
                     Ok(Some(_)) => {}
                     _ => err_open = false,
-                }
+                },
+                line = listener_line(&mut listener) => match line {
+                    // socat meldet, dass eine Verbindung zur Adresse nicht zustande kam.
+                    Some(l) => {
+                        if self.stood && !l.trim().is_empty() {
+                            let host = self.spec.host.as_deref().unwrap_or_default();
+                            self.active(Some(format!("{host}:{}: {}", self.spec.remote_port, relay::reason(&l))));
+                        }
+                    }
+                    None => break Err(Ended::Broken("socat im Pod wurde beendet".to_string())),
+                },
+                status = child.wait() => break Ok(status.ok().and_then(|s| s.code())),
             }
-            let message = run_error.unwrap_or_else(|| "oc port-forward wurde beendet".to_string());
-            entry.finish(code, Some(message.clone()));
-            if is_hopeless(classify(&message)) {
-                Ended::Hopeless(message)
-            } else {
-                Ended::Broken { message, ran: true }
+        };
+        let code = match exit {
+            Ok(code) => code,
+            Err(ended) => {
+                let _ = child.kill().await;
+                return ended;
+            }
+        };
+        // Die eigentliche Fehlermeldung kommt oft erst unmittelbar vor dem Ende.
+        while let Ok(Some(l)) = err.next_line().await {
+            if !l.trim().is_empty() {
+                last_error = Some(tidy_line(&l));
+            }
+        }
+        let message = last_error.unwrap_or_else(|| "oc port-forward wurde beendet".to_string());
+        entry.finish(code, Some(message.clone()));
+        Error::new(classify(&message), message).into()
+    }
+
+    /// Forward auf eine Adresse außerhalb: prüft, womit der Pod sie erreicht, und wählt danach den Weg.
+    async fn via_pod(&mut self, host: &str) -> Ended {
+        // Die Adresse wird Teil eines Befehls im Pod. Geprüft ist sie beim Speichern; eine von Hand geänderte
+        // Profildatei kommt daran aber vorbei.
+        if !valid_host(host) {
+            return Ended::Hopeless(format!("„{host}“ ist keine gültige Adresse"));
+        }
+        let Some(pod) = self.pod.clone() else {
+            return Ended::Hopeless(format!("Für {} ließ sich kein Pod bestimmen, über den die Verbindung laufen kann", self.spec.target));
+        };
+        let in_pod = PodContainer { context: self.spec.context.clone(), namespace: self.spec.namespace.clone(), pod, container: None };
+        let tool = match self.probe(&in_pod, host).await {
+            Ok(tool) => tool,
+            Err(ended) => return ended,
+        };
+        match tool {
+            Tool::Socat => {
+                let started = self.halt.interruptible(start_listener(&self.shared.oc, &in_pod, host, self.spec.remote_port)).await;
+                let mut listener = match started {
+                    Ok(Ok(listener)) => listener,
+                    Ok(Err(e)) => return e.into(),
+                    Err(ended) => return ended,
+                };
+                let ended = self.port_forward(&format!("pod/{}", in_pod.pod), listener.port, Some(&mut listener)).await;
+                listener.stop().await;
+                ended
+            }
+            Tool::Pipe(pipe) => self.stream(&in_pod, pipe, host).await,
+        }
+    }
+
+    /// Fragt den Pod, womit er die Adresse erreicht, und ob sie von dort aus antwortet.
+    async fn probe(&mut self, pod: &PodContainer, host: &str) -> Result<Tool, Ended> {
+        let (name, address) = (&pod.pod, format!("{host}:{}", self.spec.remote_port));
+        let args = pod.exec(&[], &["sh", "-c", &relay::probe_script(host, self.spec.remote_port)]);
+        let output = match self.halt.interruptible(self.shared.oc.run_within(PROBE_TIMEOUT, &args)).await? {
+            Ok(output) => output,
+            Err(e) if !is_hopeless(e.kind) && is_missing_shell(&e.message) => {
+                return Err(Ended::Hopeless(format!("In {name} gibt es keine Shell; über diesen Pod ist {address} nicht erreichbar")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let Some(probe) = relay::parse_probe(&output) else {
+            return Err(Ended::Hopeless(format!("In {name} fehlen socat, bash und nc; über diesen Pod ist {address} nicht erreichbar")));
+        };
+        match probe.reachable {
+            Ok(()) => Ok(probe.tool),
+            Err(why) => Err(Ended::Broken(format!("{address} ist von {name} aus nicht erreichbar: {why}"))),
+        }
+    }
+
+    /// Ohne socat: ocdeck lauscht selbst und reicht jede Verbindung über ein eigenes `oc exec` in den Pod.
+    async fn stream(&mut self, pod: &PodContainer, pipe: Pipe, host: &str) -> Ended {
+        let (local, remote) = (self.spec.local_port, self.spec.remote_port);
+        let mut listeners = match tokio::net::TcpListener::bind(("127.0.0.1", local)).await {
+            Ok(l) => vec![l],
+            Err(e) => return Ended::Broken(format!("Port {local} lässt sich nicht öffnen: {e}")),
+        };
+        // Wie `oc port-forward` auch auf ::1 lauschen, wo es das gibt.
+        if let Ok(l) = tokio::net::TcpListener::bind(("::1", local)).await {
+            listeners.push(l);
+        }
+        let args = pod.exec(&["-i"], &relay::stream_command(pipe, host, remote));
+        let (problems_tx, mut problems) = mpsc::unbounded_channel();
+        let serving = relay::serve(listeners, self.shared.oc.clone(), args, problems_tx);
+        tokio::pin!(serving);
+        self.active(None);
+        loop {
+            tokio::select! {
+                ended = self.halt.interrupted() => return ended,
+                message = &mut serving => return Ended::Broken(message),
+                Some(problem) = problems.recv() => {
+                    // Ist der Pod weg, ohne dass der Beobachter es gemeldet hat, wird neu ausgesucht.
+                    if is_hopeless(problem.kind) || problem.kind == ErrorKind::NotFound {
+                        return problem.into();
+                    }
+                    self.active(Some(format!("{host}:{remote}: {}", problem.message)));
+                }
             }
         }
     }
@@ -639,7 +770,7 @@ impl PodListener {
     }
 }
 
-/// Nächste Meldung des Lauschers; `None`, sobald er beendet ist.
+/// Nächste Meldung des Lauschers; `None`, sobald er beendet ist. Ohne Lauscher kommt nie etwas.
 async fn listener_line(listener: &mut Option<&mut PodListener>) -> Option<String> {
     match listener {
         Some(l) => l.err.next_line().await.ok().flatten(),
@@ -652,67 +783,13 @@ fn is_missing_shell(message: &str) -> bool {
     m.contains("executable file not found") || (m.contains("exec") && m.contains("no such file or directory"))
 }
 
-/// Forward auf eine Adresse außerhalb: prüft, womit der Pod sie erreicht, und wählt danach den Weg.
-async fn via_pod(run: &mut Run<'_>, host: &str) -> Ended {
-    let (shared, spec) = (run.shared, run.spec);
-    // Die Adresse wird Teil eines Befehls im Pod. Geprüft ist sie beim Speichern; eine von Hand geänderte
-    // Profildatei kommt daran aber vorbei.
-    if !valid_host(host) {
-        return Ended::Hopeless(format!("„{host}“ ist keine gültige Adresse"));
-    }
-    let Some(pod) = run.pod else {
-        return Ended::Hopeless(format!("Für {} ließ sich kein Pod bestimmen, über den die Verbindung laufen kann", spec.target));
-    };
-    let address = format!("{host}:{}", spec.remote_port);
-    let in_pod = PodContainer { context: spec.context.clone(), namespace: spec.namespace.clone(), pod: pod.to_string(), container: None };
-    let probe_args = in_pod.exec(&[], &["sh", "-c", &relay::probe_script(host, spec.remote_port)]);
-    let probed = tokio::select! {
-        r = shared.oc.run_within(PROBE_TIMEOUT, &probe_args) => r,
-        _ = stopped(run.stop) => return Ended::Stopped,
-        _ = run.gone.notified() => return Ended::PodGone,
-    };
-    let probe = match probed {
-        Ok(output) => match relay::parse_probe(&output) {
-            Some(probe) => probe,
-            None => {
-                return Ended::Hopeless(format!("In {pod} fehlen socat, bash und nc; über diesen Pod ist {address} nicht erreichbar"));
-            }
-        },
-        Err(e) if is_hopeless(e.kind) => return Ended::Hopeless(e.message),
-        Err(e) if is_missing_shell(&e.message) => {
-            return Ended::Hopeless(format!("In {pod} gibt es keine Shell; über diesen Pod ist {address} nicht erreichbar"));
-        }
-        Err(e) => return Ended::Broken { message: e.message, ran: false },
-    };
-    if let Err(why) = probe.reachable {
-        return Ended::Broken { message: format!("{address} ist von {pod} aus nicht erreichbar: {why}"), ran: false };
-    }
-    match probe.tool {
-        Tool::Socat => {
-            let started = tokio::select! {
-                l = start_listener(shared, spec, &in_pod, host) => l,
-                _ = stopped(run.stop) => return Ended::Stopped,
-                _ = run.gone.notified() => return Ended::PodGone,
-            };
-            let mut listener = match started {
-                Ok(l) => l,
-                Err(e) if is_hopeless(e.kind) => return Ended::Hopeless(e.message),
-                Err(e) => return Ended::Broken { message: e.message, ran: false },
-            };
-            let ended = port_forward(run, &format!("pod/{pod}"), listener.port, Some(&mut listener)).await;
-            listener.stop().await;
-            ended
-        }
-        Tool::Pipe(pipe) => stream(run, &in_pod, pipe, host).await,
-    }
-}
-
-/// Startet `socat` im Pod und wartet, bis es lauscht. Ist der gewürfelte Port dort belegt, kommt der nächste dran.
-async fn start_listener(shared: &Shared, spec: &Spec, pod: &PodContainer, host: &str) -> Result<PodListener, Error> {
+/// Startet `socat` im Pod, das an `host:port` weiterreicht, und wartet, bis es lauscht. Ist der
+/// gewürfelte Port dort belegt, kommt der nächste dran.
+async fn start_listener(oc: &Oc, pod: &PodContainer, host: &str, port: u16) -> Result<PodListener, Error> {
     for _ in 0..3 {
-        let port = relay::random_port();
-        let script = relay::listener_script(port, host, spec.remote_port);
-        let (mut child, mut entry) = shared.oc.start(&pod.exec(&["-i"], &["sh", "-c", &script]), with_stdin)?;
+        let listen = relay::random_port();
+        let script = relay::listener_script(listen, host, port);
+        let (mut child, mut entry) = oc.start(&pod.exec(&["-i"], &["sh", "-c", &script]), with_stdin)?;
         let stdin = child.stdin.take();
         let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
         let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
@@ -727,7 +804,7 @@ async fn start_listener(shared: &Shared, spec: &Spec, pod: &PodContainer, host: 
         .await
         .unwrap_or(false);
         if ready {
-            return Ok(PodListener { child, stdin, _out: out, err, port, _entry: entry });
+            return Ok(PodListener { child, stdin, _out: out, err, port: listen, _entry: entry });
         }
         // Nicht gestartet: Der Grund steht in der Fehlerausgabe.
         drop(stdin);
@@ -748,45 +825,6 @@ async fn start_listener(shared: &Shared, spec: &Spec, pod: &PodContainer, host: 
         }
     }
     Err(Error::other("Im Pod war kein Port für socat frei"))
-}
-
-/// Ohne socat: ocdeck lauscht selbst und reicht jede Verbindung über ein eigenes `oc exec` in den Pod.
-async fn stream(run: &mut Run<'_>, pod: &PodContainer, pipe: Pipe, host: &str) -> Ended {
-    let (shared, spec) = (run.shared, run.spec);
-    let mut listeners = match tokio::net::TcpListener::bind(("127.0.0.1", spec.local_port)).await {
-        Ok(l) => vec![l],
-        Err(e) => {
-            return Ended::Broken { message: format!("Port {} lässt sich nicht öffnen: {e}", spec.local_port), ran: false };
-        }
-    };
-    // Wie `oc port-forward` auch auf ::1 lauschen, wo es das gibt.
-    if let Ok(l) = tokio::net::TcpListener::bind(("::1", spec.local_port)).await {
-        listeners.push(l);
-    }
-    let args = pod.exec(&["-i"], &relay::stream_command(pipe, host, spec.remote_port));
-    let (problems_tx, mut problems) = mpsc::unbounded_channel();
-    let serving = relay::serve(listeners, shared.oc.clone(), args, problems_tx);
-    tokio::pin!(serving);
-    *run.attempt = 0;
-    shared.set(&spec.key, FwState::Active, None, Some(&pod.pod), run.restarts);
-    loop {
-        tokio::select! {
-            _ = stopped(run.stop) => return Ended::Stopped,
-            _ = run.gone.notified() => return Ended::PodGone,
-            message = &mut serving => return Ended::Broken { message, ran: true },
-            Some(problem) = problems.recv() => {
-                if is_hopeless(problem.kind) {
-                    return Ended::Hopeless(problem.message);
-                }
-                if problem.kind == ErrorKind::NotFound {
-                    // Der Pod ist weg, ohne dass der Beobachter es gemeldet hat: neu aussuchen.
-                    return Ended::Broken { message: problem.message, ran: true };
-                }
-                let detail = format!("{host}:{}: {}", spec.remote_port, problem.message);
-                shared.set(&spec.key, FwState::Active, Some(detail), Some(&pod.pod), run.restarts);
-            }
-        }
-    }
 }
 
 /// Ein lokaler Port, den gerade niemand hält, für einen Forward, den nur ocdeck selbst anspricht
@@ -866,6 +904,8 @@ fn parse_lsof(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -923,7 +963,6 @@ mod tests {
         assert!(is_hopeless(classify("error: You must be logged in to the server (Unauthorized)")));
         assert!(!is_hopeless(classify("error: lost connection to pod")));
         assert!(!is_hopeless(classify("Error from server (NotFound): services \"x\" not found")));
-        assert!(!is_hopeless(ErrorKind::NoPod));
     }
 
     #[test]
@@ -943,7 +982,7 @@ mod tests {
     async fn a_forward_started_again_while_it_stops_keeps_its_new_state() {
         let (events, _) = broadcast::channel(16);
         let manager = ForwardManager::new(Arc::new(Oc::new("oc".into(), events.clone())), events);
-        let key: Key = ("profil".into(), "forward".into());
+        let key = Key::new(Owner::Profile("profil".into()), "forward");
         let (release, released) = tokio::sync::oneshot::channel::<()>();
         let old = Running { stop: watch::channel(false).0, task: tokio::spawn(async { _ = released.await }) };
         let stopping = manager.finish(vec![(key.clone(), old)]);
@@ -951,10 +990,29 @@ mod tests {
         let restart = async {
             let new = Running { stop: watch::channel(false).0, task: tokio::spawn(std::future::pending()) };
             manager.running.lock().unwrap().insert(key.clone(), new);
-            manager.shared.set(&key, FwState::Starting, None, None, 0);
+            manager.shared.publish(ForwardStatus::new(key.clone(), FwState::Starting));
             release.send(()).unwrap();
         };
         tokio::join!(stopping, restart);
         assert_eq!(manager.statuses()[0].state, FwState::Starting);
+    }
+
+    #[tokio::test]
+    async fn a_forward_outside_the_profiles_is_gone_once_stopped() {
+        let (events, _) = broadcast::channel(16);
+        let manager = ForwardManager::new(Arc::new(Oc::new("oc".into(), events.clone())), events);
+        let profile = Key::new(Owner::Profile("a1b2c3d4e5f6".into()), "f1");
+        let local = Key::new(Owner::Local, "ctx|ns|service/db:5432");
+        for key in [&profile, &local] {
+            let ended = Running { stop: watch::channel(false).0, task: tokio::spawn(async {}) };
+            manager.running.lock().unwrap().insert(key.clone(), ended);
+            manager.stop(key).await;
+        }
+        let states = manager.statuses();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].state, FwState::Stopped);
+        let shown = serde_json::to_value(&states[0]).unwrap();
+        assert_eq!((&shown["profile_id"], &shown["forward_id"]), (&json!("a1b2c3d4e5f6"), &json!("f1")));
+        assert_eq!(serde_json::to_value(ForwardStatus::new(local, FwState::Active)).unwrap()["profile_id"], "local");
     }
 }

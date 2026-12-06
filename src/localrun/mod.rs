@@ -3,8 +3,8 @@
 //!
 //! Ein lokaler Start ist in den Einstellungen gemerkt (`settings::LocalSetup`, eingerichtet in
 //! `setup`), mit einer Kennung wie `orders-api`. `ocdeck local orders-api` (der Schritt vor dem
-//! Start in IntelliJ) ruft `prepare` auf. Die Forwards laufen unter dem Profil `local`, das nicht
-//! für den nächsten Start gemerkt wird.
+//! Start in IntelliJ) ruft `prepare` auf. Die Forwards gehören keinem Profil (`Owner::Local`) und
+//! werden nicht für den nächsten Start gemerkt.
 //!
 //! Antwortet die lokale App beim Umleiten zehn Minuten lang nicht, holt ocdeck den Dienst von
 //! selbst zurück in den Cluster; beim Beenden von ocdeck ebenso. Sonst bliebe der Dienst für alle
@@ -26,7 +26,7 @@ use crate::{
     app::{duration_from_env, App},
     cluster, disk,
     events::Event,
-    forward::{free_port, Extra},
+    forward::{free_port, Key, Owner, Spec},
     hosts::{self, Target},
     kube::{self, WorkloadRef},
     local::{HostRoute, Link},
@@ -39,8 +39,6 @@ use setup::{compute, write, Computed};
 
 pub use setup::{preview, remove, save, valid_id, Choice, Preview, Saved};
 
-/// Profil der Forwards von lokalen Starts beim `ForwardManager`.
-pub const FORWARD_PROFILE: &str = "local";
 /// So oft sieht ocdeck nach, ob die lokale App antwortet.
 const WATCH: Duration = Duration::from_secs(3);
 /// So lange darf die App auf dem Rechner brauchen, eine Verbindung anzunehmen. Auf dem eigenen
@@ -91,7 +89,7 @@ pub struct Redirect {
     pub ports: Vec<(u16, u16)>,
     /// Ohne Ports: Die Pods sind nur gestoppt, nichts wird weitergeleitet.
     pub stopped_only: bool,
-    /// Forward zum Weiterleiter (Profil `local`).
+    /// Forward zum Weiterleiter (`Owner::Local`).
     pub forward_id: String,
     /// Wer umgeleitet hat; mit `since_ms` die Kennung dieser Umleitung im Cluster.
     pub user: String,
@@ -252,11 +250,18 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         .iter()
         .map(|l| LinkState { link: l.clone(), forward_id: link_forward_id(&w.context, l) })
         .collect();
-    for l in &links {
-        let key = (FORWARD_PROFILE.to_string(), l.forward_id.clone());
-        let link = &l.link;
-        let extra = Extra { context: &w.context, namespace: &link.namespace, target: &link.target(), remote_port: link.port, local_port: link.local_port, choose: kube::is_ready, drain: false };
-        app.forwards.start_extra(key, extra);
+    for LinkState { link, forward_id } in &links {
+        app.forwards.launch(Spec {
+            key: Key::new(Owner::Local, forward_id),
+            context: w.context.clone(),
+            namespace: link.namespace.clone(),
+            target: link.target(),
+            remote_port: link.port,
+            local_port: link.local_port,
+            host: None,
+            choose: kube::is_ready,
+            drain: false,
+        });
     }
     let run = {
         let mut open = app.local.open.lock().unwrap();
@@ -312,9 +317,17 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
     let forward_id = format!("{}|tunnel", w.key());
     let mut pool = None;
     if !stopped_only {
-        let key = (FORWARD_PROFILE.to_string(), forward_id.clone());
-        let extra = Extra { context: &w.context, namespace: &w.namespace, target: &w.target(), remote_port: old.tunnel, local_port: tunnel, choose: takeover::is_relay_pod, drain: true };
-        app.forwards.start_extra(key, extra);
+        app.forwards.launch(Spec {
+            key: Key::new(Owner::Local, &forward_id),
+            context: w.context.clone(),
+            namespace: w.namespace.clone(),
+            target: w.target(),
+            remote_port: old.tunnel,
+            local_port: tunnel,
+            host: None,
+            choose: takeover::is_relay_pod,
+            drain: true,
+        });
         let state = Arc::new(Pool::default());
         let task = takeover::spawn_pool(tunnel, ports.iter().copied().collect(), state.clone());
         pool = Some((state, task));
@@ -350,8 +363,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
             if let Some((_, task)) = pool {
                 task.abort();
             }
-            app.forwards.stop_forward(FORWARD_PROFILE, &redirect.forward_id).await;
-            app.forwards.forget_forward(FORWARD_PROFILE, &redirect.forward_id);
+            app.forwards.stop(&Key::new(Owner::Local, &redirect.forward_id)).await;
             if let Err(e) = restore_own(app, w, &redirect).await {
                 app.alert(format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", w.name));
             }
@@ -514,8 +526,7 @@ async fn finish(app: &Arc<App>, id: &str, restore: bool, notice: String) -> Resu
 async fn detach(app: &Arc<App>, id: &str, from_watch: bool) {
     let redirect = app.local.open.lock().unwrap().get_mut(id).and_then(|entry| entry.end_redirect(from_watch));
     if let Some(r) = redirect {
-        app.forwards.stop_forward(FORWARD_PROFILE, &r.forward_id).await;
-        app.forwards.forget_forward(FORWARD_PROFILE, &r.forward_id);
+        app.forwards.stop(&Key::new(Owner::Local, r.forward_id)).await;
     }
     let _ = app.events.send(Event::Local);
 }
@@ -569,10 +580,9 @@ pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), Error> {
 async fn stop_unused_links(app: &Arc<App>) {
     let needed: Vec<String> = app.local.list().iter().flat_map(|r| r.links.iter().map(|l| l.forward_id.clone())).collect();
     let tunnels: Vec<String> = app.local.list().iter().filter_map(|r| r.redirect.as_ref().map(|x| x.forward_id.clone())).collect();
-    for (profile, forward) in app.forwards.switched_on() {
-        if profile == FORWARD_PROFILE && !needed.contains(&forward) && !tunnels.contains(&forward) {
-            app.forwards.stop_forward(FORWARD_PROFILE, &forward).await;
-            app.forwards.forget_forward(FORWARD_PROFILE, &forward);
+    for key in app.forwards.switched_on() {
+        if key.owner == Owner::Local && !needed.contains(&key.forward) && !tunnels.contains(&key.forward) {
+            app.forwards.stop(&key).await;
         }
     }
 }

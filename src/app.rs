@@ -36,11 +36,11 @@ impl App {
     /// Merkt sich, welche Forwards eingeschaltet sind, damit der nächste Start sie fortsetzen kann.
     pub fn remember_running(&self) {
         // Forwards zum Debuggen und für lokale Starts gehören zu keinem Profil; sie startet der Nutzer jedes Mal selbst.
-        let on: Vec<_> = self
+        let on: Vec<(String, String)> = self
             .forwards
             .switched_on()
             .into_iter()
-            .filter(|(p, _)| p != debug::FORWARD_PROFILE && p != localrun::FORWARD_PROFILE)
+            .filter_map(|key| Some((key.owner.profile()?.to_string(), key.forward)))
             .collect();
         let _ = self.settings.update(|s| s.running = on);
     }
