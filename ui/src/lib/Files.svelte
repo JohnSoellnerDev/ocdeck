@@ -25,8 +25,8 @@
 
   let dirs = $state<Record<string, Listing>>({});
   let open = $state<Record<string, boolean>>({});
-  /** Ordner, die gerade gelesen werden, mit dem Abruf, auf den man warten kann. */
-  let loading = $state<Record<string, Promise<void> | undefined>>({});
+  /** Ordner, die gerade gelesen werden, mit dem Abruf, auf den man warten kann. Er sagt, ob er geklappt hat. */
+  let loading = $state<Record<string, Promise<boolean> | undefined>>({});
   let problem = $state<string | null>(null);
   let starting = $state(true);
   let refreshing = $state(false);
@@ -55,19 +55,21 @@
   const reload = (paths: string[]) => read(paths, paths);
 
   /**
-   * Fragt `wanted` ab und wartet, bis alle `paths` gelesen sind. Für jeden Ordner gilt nur der letzte
-   * Abruf; nach einem Neubeginn (`loading = {}`) keiner der alten mehr.
+   * Fragt `wanted` ab und wartet, bis alle `paths` gelesen sind; sagt, ob dabei kein Abruf scheiterte.
+   * Für jeden Ordner gilt nur der letzte Abruf; nach einem Neubeginn (`loading = {}`) keiner der alten mehr.
    */
-  async function read(wanted: string[], paths: string[]) {
+  async function read(wanted: string[], paths: string[]): Promise<boolean> {
     if (wanted.length > 0) {
-      const job: Promise<void> = files
+      const job: Promise<boolean> = files
         .list(target, [...new Set(wanted)])
         .then(
           (r) => {
             for (const l of r.listings) if (loading[l.path] === job) dirs[l.path] = l;
+            return true;
           },
           (e) => {
             if (wanted.some((p) => loading[p] === job)) notify(errorText(e), 'err');
+            return false;
           },
         )
         .finally(() => {
@@ -75,7 +77,8 @@
         });
       for (const p of wanted) loading[p] = job;
     }
-    await Promise.all(paths.map((p) => loading[p]));
+    const done = await Promise.all(paths.map((p) => loading[p]));
+    return !done.includes(false);
   }
 
   /** Beginnt im Arbeitsverzeichnis des Containers, mit dem Weg dorthin aufgeklappt. */
@@ -86,19 +89,30 @@
     problem = null;
     starting = true;
     selection = { path: '/', dir: true };
+    // Abgesagt wird nur das Anwenden. Bis dahin fragt der Abruf nur, und zwar den Container, mit dem er begann.
+    const at = target;
     void beginRequest.run(
       async () => {
-        const [work, root] = (await files.list(target, ['.', '/'])).listings;
-        // Die Ordner dazwischen legt `read` ab. Einen Fehler dabei meldet es selbst; der Baum bleibt dann dort leer.
-        await load(ancestors(work.path).filter((p) => p !== '/' && p !== work.path));
-        return { work, root };
+        const [work, root] = (await files.list(at, ['.', '/'])).listings;
+        const between = ancestors(work.path).filter((p) => p !== '/' && p !== work.path);
+        let rest: Listing[] = [];
+        let failed: string | null = null;
+        // Scheitert der Weg dorthin, beginnt die Ansicht trotzdem; der Baum bleibt dort leer.
+        if (between.length > 0) {
+          try {
+            rest = (await files.list(at, between)).listings;
+          } catch (e) {
+            failed = errorText(e);
+          }
+        }
+        return { work, listings: [root, work, ...rest], failed };
       },
-      ({ work, root }) => {
-        dirs['/'] = root;
-        dirs[work.path] = work;
+      ({ work, listings, failed }) => {
+        for (const l of listings) dirs[l.path] = l;
         for (const p of ancestors(work.path)) open[p] = true;
         selection = { path: work.path, dir: true };
         starting = false;
+        if (failed) notify(failed, 'err');
       },
       {
         fail: (e) => {
@@ -156,10 +170,11 @@
     if (path.length > 1) path = path.replace(/\/+$/, '');
     if (path === '/') return guard(() => openDir('/'));
     const dir = parent(path);
-    await load([dir]);
+    // Den Fehler hat `read` schon gemeldet; eine Meldung hier verdrängte ihn. Eine ältere Liste des Ordners
+    // gilt dann nicht mehr.
+    if (!(await load([dir]))) return;
     const listing = dirs[dir];
-    // Ohne Ergebnis hat `read` den Fehler schon gemeldet, oder die Ansicht hat neu begonnen. Eine Meldung
-    // hier verdrängte die richtige.
+    // Fehlt sie trotzdem, hat die Ansicht inzwischen neu begonnen.
     if (!listing) return;
     const entry = listing.entries.find((x) => x.name === baseName(path));
     if (!entry) {
@@ -348,7 +363,9 @@
               ondownload={download}
               onremove={remove}
               {uploads}
-              onchanged={(dir) => reload([dir])}
+              onchanged={async (dir) => {
+                await reload([dir]);
+              }}
             />
           {:else}
             <FileEditor
