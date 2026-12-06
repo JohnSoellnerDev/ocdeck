@@ -157,7 +157,9 @@ impl Fetched {
 
 /// Was aus `missing` noch nicht in `asked` steht; es kommt dort dazu.
 fn not_asked<T: Ord + Clone>(missing: &BTreeSet<T>, asked: &mut BTreeSet<T>) -> Vec<T> {
-    missing.iter().filter(|key| asked.insert((*key).clone())).cloned().collect()
+    let new: Vec<T> = missing.difference(asked).cloned().collect();
+    asked.extend(new.iter().cloned());
+    new
 }
 
 /// Die Kennung des Forwards zu einem Dienst über Cluster und Namespace hinweg; `target` wie
