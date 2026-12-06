@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     disk::JsonFile,
@@ -29,8 +29,21 @@ pub struct Settings {
     pub debug_ports: BTreeMap<String, u16>,
     /// Lokale Starts nach Kennung (z. B. `orders-api`), wie `ocdeck local` sie aufruft.
     pub local: BTreeMap<String, LocalSetup>,
-    /// Lokaler Port je Dienst (Kontext|Namespace|Service:Port), damit Adressen gleich bleiben.
+    /// Lokaler Port je Forward eines lokalen Starts (siehe `localrun::setup::link_key`), damit
+    /// Adressen gleich bleiben.
+    #[serde(deserialize_with = "read_local_ports")]
     pub local_ports: BTreeMap<String, u16>,
+}
+
+/// In älteren Dateien steht ein Service ohne `service/` vor dem Namen (`dev|shop|redis:6379`); mit
+/// dem nächsten Schreiben stehen auch sie in der Form von `link_key`.
+fn read_local_ports<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, u16>, D::Error> {
+    let ports = BTreeMap::<String, u16>::deserialize(d)?;
+    let with_kind = |key: String| match key.rsplit_once('|') {
+        Some((scope, target)) if !target.contains('/') => format!("{scope}|service/{target}"),
+        _ => key,
+    };
+    Ok(ports.into_iter().map(|(key, port)| (with_kind(key), port)).collect())
 }
 
 /// Was die Oberfläche zeigt und der Nutzer dort einstellt.
@@ -199,5 +212,20 @@ mod tests {
         store.update(|s| s.prefs.notifications = false).unwrap();
         let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
         assert_eq!(written["local"]["orders-api"], full);
+    }
+
+    #[test]
+    fn remembered_ports_of_services_are_found_under_their_target() {
+        let dir = TempDir::new("settings-ports");
+        let ports = serde_json::json!({"dev|shop|redis:6379": 20001, "a/api:6443/b|shop|redis:6379": 20002,
+            "dev|shop|service/db:5432": 20003, "dev|shop|pod/kafka-0:9443": 20004});
+        fs::write(dir.join("settings.json"), serde_json::json!({"local_ports": ports}).to_string()).unwrap();
+        let store = SettingsStore::load(&dir).unwrap();
+        let keys: Vec<String> = store.get().local_ports.into_keys().collect();
+        assert_eq!(keys, ["a/api:6443/b|shop|service/redis:6379", "dev|shop|pod/kafka-0:9443", "dev|shop|service/db:5432", "dev|shop|service/redis:6379"]);
+
+        store.update(|s| s.prefs.notifications = false).unwrap();
+        let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(written["local_ports"]["dev|shop|service/redis:6379"], 20001);
     }
 }

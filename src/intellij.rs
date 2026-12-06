@@ -30,10 +30,14 @@ pub struct Project {
 
 /// Ordner, die beim Suchen nach der Hauptklasse nicht interessieren.
 const SKIP_DIRS: &[&str] = &[".git", ".idea", ".run", ".gradle", ".mvn", "target", "build", "out", "node_modules", "dist", "bin"];
+/// So viele Quelltexte liest ocdeck höchstens: In einem sehr großen Repository soll die Suche nach
+/// der Hauptklasse nicht ewig dauern.
 const MAX_FILES: usize = 40_000;
 /// So tief sucht ocdeck nach Quelltexten: genug für `modul/src/main/java/` und ein tiefes Paket,
 /// ohne sich in tiefen Ordnerbäumen zu verlieren.
 const MAX_DEPTH: usize = 14;
+/// Größere Quelltexte liest ocdeck nicht: Eine Hauptklasse ist klein, so große Dateien sind meist
+/// erzeugt.
 const MAX_SOURCE: u64 = 512 * 1024;
 
 /// Sucht die Hauptklasse (bevorzugt mit `@SpringBootApplication`) und ihr Modul. `hint` ist der

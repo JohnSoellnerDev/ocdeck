@@ -97,7 +97,7 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
             services: &services,
             pods: &pods,
         };
-        plan = local::plan(&inputs, &paths, ports, &mut |ns: &str, service: &str, port: u16| book.port(ns, service, port));
+        plan = local::plan(&inputs, &paths, ports, &mut |ns: &str, target: &str, port: u16| book.port(ns, target, port));
         round += 1;
         let missing: Vec<(String, String)> = plan.missing.services.iter().filter(|k| !tried.contains(*k)).cloned().collect();
         let want_pods: Vec<(String, String)> = plan.missing.pods.iter().filter(|k| !pods.contains_key(*k)).cloned().collect();
@@ -119,17 +119,23 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
             pods.insert(key, found);
         }
     }
-    book.save(app);
+    book.save(app, plan.links.keys());
     Ok(Computed { plan, workload, container, paths })
+}
+
+/// Die Kennung des Forwards zu einem Dienst über Cluster und Namespace hinweg; `target` wie
+/// `Link::target`. Unter ihr merkt sich ocdeck auch den lokalen Port.
+pub(super) fn link_key(context: &str, namespace: &str, target: &str, port: u16) -> String {
+    format!("{context}|{namespace}|{target}:{port}")
 }
 
 /// Die lokalen Ports der Forwards. Ein Dienst behält seinen Port über die Starts hinweg (gemerkt in
 /// den Einstellungen), damit die Adressen in der Env-Datei gleich bleiben.
 struct PortBook<'a> {
     context: &'a str,
-    /// Nach Kontext, Namespace, Service oder `pod/<Name>` und Port.
+    /// Nach `link_key`.
     known: BTreeMap<String, u16>,
-    /// Gemerkte Ports, die der App und die laufender Forwards.
+    /// Ports, die schon vergeben sind: die gemerkten, die der App und die der Forwards in den Profilen.
     taken: Vec<u16>,
     /// Was noch in die Einstellungen kommt.
     added: BTreeMap<String, u16>,
@@ -144,9 +150,9 @@ impl<'a> PortBook<'a> {
         PortBook { context, known, taken, added: BTreeMap::new() }
     }
 
-    /// Der lokale Port für `port` von `service` (oder `pod/<Name>`) in `namespace`.
-    fn port(&mut self, namespace: &str, service: &str, port: u16) -> u16 {
-        let key = format!("{}|{namespace}|{service}:{port}", self.context);
+    /// Der lokale Port für `port` von `target` in `namespace`.
+    fn port(&mut self, namespace: &str, target: &str, port: u16) -> u16 {
+        let key = link_key(self.context, namespace, target, port);
         if let Some(p) = self.known.get(&key) {
             return *p;
         }
@@ -159,9 +165,18 @@ impl<'a> PortBook<'a> {
         p
     }
 
-    fn save(self, app: &App) {
-        if !self.added.is_empty() {
-            let _ = app.settings.update(|s| s.local_ports.extend(self.added));
+    /// Merkt die neuen Ports, die der fertige Plan nutzt. Was nur eine frühere Runde brauchte, der
+    /// noch Werte fehlten, vergibt ocdeck beim nächsten Mal neu.
+    fn save<'l>(self, app: &App, links: impl Iterator<Item = &'l Link>) {
+        let used: BTreeMap<String, u16> = links
+            .filter_map(|l| {
+                let key = link_key(self.context, &l.namespace, &l.target(), l.port);
+                let port = *self.added.get(&key)?;
+                Some((key, port))
+            })
+            .collect();
+        if !used.is_empty() {
+            let _ = app.settings.update(|s| s.local_ports.extend(used));
         }
     }
 }

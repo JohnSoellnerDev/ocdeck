@@ -35,7 +35,7 @@ use crate::{
     takeover::{self, tunnel::Pool},
     Error, ErrorKind,
 };
-use setup::{compute, write, Computed};
+use setup::{compute, link_key, write, Computed};
 
 pub use setup::{preview, remove, save, valid_id, Choice, Preview, Saved};
 
@@ -222,10 +222,6 @@ impl Runs {
     }
 }
 
-fn link_forward_id(context: &str, link: &Link) -> String {
-    format!("{context}|{}|{}:{}", link.namespace, link.target(), link.port)
-}
-
 /// Öffnet und schließt die Adressen für die Namen von Kafka, wie es die lokalen Starts brauchen.
 /// Gibt zurück, welche sich nicht öffnen ließen.
 fn sync_routers(app: &App) -> Vec<String> {
@@ -254,7 +250,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         .plan
         .links
         .keys()
-        .map(|l| LinkState { link: l.clone(), forward_id: link_forward_id(w.context(), l) })
+        .map(|l| LinkState { link: l.clone(), forward_id: link_key(w.context(), &l.namespace, &l.target(), l.port) })
         .collect();
     for state in &links {
         let link = &state.link;
