@@ -154,10 +154,11 @@ async function diagnosis({ page, button, group, panel, shot }) {
   const quota = page.locator('[data-problem="batch-export"]');
   await quota.waitFor({ timeout: 15000 });
   check('Ohne Pod nennt die Gruppe die Quota', (await quota.innerText()).includes('Quota „no-besteffort“'));
-  // Das Panel liegt über der Liste; vor dem nächsten Pod wird es geschlossen.
+  // Das Panel liegt über der Liste; vor dem nächsten Pod wird es geschlossen. Die Wartezeit ist lang wie in
+  // `diagnoses` (tests/api.cjs): audit-log läuft zwischen zwei Neustarts jeweils ein paar Sekunden ohne Befund.
   const whyOf = async (app, keepOpen = false) => {
     await page.locator(`[data-pod^="${app}-"]`).first().click();
-    await why.waitFor({ timeout: 15000 });
+    await why.waitFor({ timeout: 60000 });
     const text = (await why.innerText()).replace(/\s+/g, ' ');
     if (!keepOpen) await button('Details schließen').click();
     return text;
