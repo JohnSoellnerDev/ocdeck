@@ -69,6 +69,8 @@ const FOREIGN_RETRY: Duration = Duration::from_secs(15);
 /// Antwortet der Agent nicht (die JVM startet gerade neu), wartet ocdeck etwas länger, bevor es
 /// die IDE wieder anruft; jeder Versuch erscheint dort als abgebrochene Verbindung.
 const AGENT_RETRY: Duration = Duration::from_secs(5);
+/// Die Probes, die ocdeck beim Debuggen herausnimmt; wie sie vorher waren, merkt sich `Before`.
+const PROBES: [&str; 2] = ["livenessProbe", "startupProbe"];
 
 /// Wie `JAVA_TOOL_OPTIONS` in einem Container gesetzt ist.
 #[derive(Debug, PartialEq)]
@@ -131,10 +133,9 @@ struct Before {
     container: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     replicas: Option<u64>,
-    #[serde(rename = "livenessProbe", skip_serializing_if = "Option::is_none")]
-    liveness: Option<Value>,
-    #[serde(rename = "startupProbe", skip_serializing_if = "Option::is_none")]
-    startup: Option<Value>,
+    /// Die Probes aus `PROBES`, wie sie vorher waren.
+    #[serde(flatten)]
+    probes: BTreeMap<String, Value>,
 }
 
 impl Remembered for Before {
@@ -145,7 +146,7 @@ impl Remembered for Before {
     }
 
     fn encode(&self) -> String {
-        serde_json::to_string(self).expect("Text und JSON-Werte lassen sich immer als JSON schreiben")
+        rework::to_json(self)
     }
 }
 
@@ -187,7 +188,10 @@ pub async fn disable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
 fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Value {
     let name = text(container, "/name").unwrap_or_default();
     let replicas = kube::u64_at(workload, "/spec/replicas");
-    let mut c = json!({"name": name, "livenessProbe": null, "startupProbe": null});
+    let mut c = json!({"name": name});
+    for key in PROBES {
+        c[key] = Value::Null;
+    }
     if let Some(v) = options {
         c["env"] = json!([rework::set_env(VAR, Some(v))]);
     }
@@ -196,12 +200,7 @@ fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Va
         patch["spec"]["replicas"] = json!(1);
     }
     if Before::of(workload).is_none() {
-        let old = Before {
-            container: name,
-            replicas: replicas.filter(|r| *r != 1),
-            liveness: container.get("livenessProbe").cloned(),
-            startup: container.get("startupProbe").cloned(),
-        };
+        let old = Before { container: name, replicas: replicas.filter(|r| *r != 1), probes: rework::save(container, &PROBES) };
         old.remember(&mut patch);
     }
     patch
@@ -230,9 +229,7 @@ fn stop_patch(workload: &Value) -> Option<Value> {
             c["env"] = json!([rework::set_env(VAR, rest.as_deref())]);
         }
         if let Some(b) = &old {
-            for (key, saved) in [("livenessProbe", &b.liveness), ("startupProbe", &b.startup)] {
-                c[key] = rework::restore(saved.as_ref(), container.get(key));
-            }
+            rework::restore_fields(&mut c, &PROBES, &b.probes, container);
         }
         patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
     }
@@ -557,7 +554,7 @@ mod tests {
         assert_eq!(patch["spec"]["replicas"], 1);
         let marked = workload(1, app.clone(), patch["metadata"]["annotations"].clone());
         let old = Before::of(&marked).unwrap();
-        assert_eq!(old, Before { container: "app".into(), replicas: Some(3), liveness: Some(liveness), startup: None });
+        assert_eq!(old, Before { container: "app".into(), replicas: Some(3), probes: BTreeMap::from([("livenessProbe".into(), liveness)]) });
 
         // Noch einmal eingeschaltet: Die Annotation mit dem ersten Stand bleibt.
         let again = start_patch(&marked, &app, None);
