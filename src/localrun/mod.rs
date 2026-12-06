@@ -253,7 +253,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
     let links: Vec<LinkState> = computed
         .plan
         .links
-        .iter()
+        .keys()
         .map(|l| LinkState { link: l.clone(), forward_id: link_forward_id(&w.context, l) })
         .collect();
     for state in &links {

@@ -88,8 +88,14 @@ export type LocalLink = { namespace: string; service: string; port: number; loca
 /** Ein Name aus dem Cluster, den die App behält (Kafka); ocdeck leitet ihn an `link` weiter. */
 export type LocalHost = { host: string; port: number; link: LocalLink };
 
+/**
+ * Woher eine Variable kommt: `env` des Workloads, eine ConfigMap, ein Secret, Angaben zum Pod
+ * (`fieldRef`, `resourceFieldRef`), oder ocdeck legt sie an; `why` sagt dann wofür.
+ */
+export type LocalOrigin = { kind: 'workload' | 'pod' } | { kind: 'config_map' | 'secret'; name: string } | { kind: 'ocdeck'; why: string };
+
 /** `pod_value`: der Wert im Pod, wenn ocdeck ihn für den Rechner angepasst hat. */
-export type LocalVar = { name: string; value: string; source: string; secret: boolean; changed: boolean; pod_value?: string };
+export type LocalVar = { name: string; value: string; origin: LocalOrigin; secret: boolean; changed: boolean; pod_value?: string };
 
 /** Was ocdeck aus dem Pod nicht übernimmt. */
 export type LocalSkipped = { name: string; reason: string };
@@ -109,13 +115,17 @@ export type LocalSetup = {
   ports: Record<string, number>;
 };
 
+/** Ein Ordner auf dem Rechner; `short` zum Anzeigen, mit `~` für den Benutzerordner. */
+export type Folder = { path: string; short: string };
+
 /** Was ein lokaler Start übernähme. */
 export type LocalPreview = {
   id: string;
   setup: LocalSetup | null;
   vars: LocalVar[];
   files: { pod_path: string; secret: boolean }[];
-  links: LocalLink[];
+  /** `vars`: die Variablen, deren Adressen über den Forward gehen. */
+  links: (LocalLink & { vars: string[] })[];
   hosts: LocalHost[];
   skipped: LocalSkipped[];
   notes: LocalNote[];
@@ -127,10 +137,10 @@ export type LocalPreview = {
   /** Zuletzt in IntelliJ geöffnete Projekte. */
   projects: string[];
   env_file: string;
-  /** Hier liegen die Kopien der Dateien aus dem Pod. */
-  files_dir: string;
-  /** Derselbe Ordner zum Anzeigen, der Benutzerordner als `~`. */
-  files_dir_short: string;
+  /** Der Ordner des lokalen Starts. */
+  dir: Folder;
+  /** Darin die Kopien der Dateien aus dem Pod. */
+  files_dir: Folder;
 };
 
 export type LocalProject = { main_class: string; module: string };

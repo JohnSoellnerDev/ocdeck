@@ -10,25 +10,10 @@
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
   import { groupOf, itemsOf, listDiff, parts, placesOf, type Group, type Item } from './localvars';
-  import type { LocalNote, LocalSkipped, LocalVar, WorkloadInfo } from './types';
+  import type { LocalPreview, WorkloadInfo } from './types';
 
-  let {
-    vars,
-    skipped,
-    notes,
-    filesDir,
-    filesLabel = '',
-    kind,
-    filter = $bindable('all'),
-  }: {
-    vars: LocalVar[];
-    skipped: LocalSkipped[];
-    notes: LocalNote[];
-    filesDir: string;
-    filesLabel?: string;
-    kind: WorkloadInfo['kind'];
-    filter?: VarFilter;
-  } = $props();
+  let { preview, kind, filter = $bindable('all') }: { preview: LocalPreview; kind: WorkloadInfo['kind']; filter?: VarFilter } = $props();
+  const { vars, skipped, notes } = $derived(preview);
 
   let query = $state('');
 
@@ -44,14 +29,12 @@
 
   const groups = $derived.by(() => {
     if (filter === 'skipped') return [];
-    const shown = vars.filter(
-      (v) =>
-        (filter === 'all' || (filter === 'changed' && v.changed) || (filter === 'secret' && v.secret)) &&
-        matches(v.name, v.secret ? '' : v.value, v.source),
-    );
+    const shown = vars.filter((v) => filter === 'all' || (filter === 'changed' && v.changed) || (filter === 'secret' && v.secret));
     const byKey = new Map<string, Group>();
     for (const v of shown) {
-      const g = groupOf(v.source, kind);
+      const g = groupOf(v.origin, kind);
+      // Die Suche findet auch, was über der Gruppe steht.
+      if (!matches(v.name, v.secret ? '' : v.value, g.label, g.name ?? '')) continue;
       if (!byKey.has(g.key)) byKey.set(g.key, { ...g, vars: [] });
       byKey.get(g.key)!.vars.push(v);
     }
@@ -60,7 +43,7 @@
 
   const left = $derived(filter === 'all' || filter === 'skipped' ? skipped.filter((s) => matches(s.name, s.reason)) : []);
 
-  const places = $derived(placesOf(filesDir, filesLabel));
+  const places = $derived(placesOf(preview));
   const segmentsOf = (text: string, before?: string) => parts(places, text, before);
 
   const notesFor = (name: string) => notes.filter((n) => n.about === name);
@@ -107,7 +90,7 @@
       </div>
       {#each g.vars as v (v.name)}
         {@const list = v.secret ? null : itemsOf(v.name, v.value)}
-        {@const d = list ? listDiff(v, list, filesDir) : null}
+        {@const d = list ? listDiff(v, list, preview.files_dir.path) : null}
         <div class="var" class:changed={v.changed} data-var={v.name}>
           <div class="name">
             <code>{v.name}</code>
