@@ -37,14 +37,12 @@ use tokio::{
 
 use crate::{
     kube::{self, i64_at, list, port_at, str_at, text, u64_at, PortRef, WorkloadKind, WorkloadRef},
+    local::JVM_VARS,
     oc::{now_ms, Oc},
     rework::{self, Remembered},
     Error,
 };
 
-/// Diese Variablen liest jede JVM, also auch die des Weiterleiters. Ein anderer GC oder ein Agent der
-/// App brächte ihn zum Absturz; während der Umleitung stehen sie deshalb leer im Container.
-const JVM_VARS: &[&str] = &["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"];
 /// Die übersetzte Klasse des Weiterleiters (siehe `relay/OcdeckRelay.java`).
 pub const RELAY_CLASS: &[u8] = include_bytes!("../relay/OcdeckRelay.class");
 const CLASS_NAME: &str = "OcdeckRelay";
@@ -234,7 +232,8 @@ pub fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Val
             "livenessProbe": null,
             "startupProbe": null,
             "lifecycle": null,
-            // Leer verdeckt auch Werte aus `envFrom` und dem Image.
+            // Diese Variablen liest auch die JVM des Weiterleiters; ein anderer GC oder ein Agent der App
+            // brächte ihn zum Absturz. Leer verdeckt auch Werte aus `envFrom` und dem Image.
             "env": JVM_VARS.iter().map(|n| rework::set_env(n, Some(""))).collect::<Vec<_>>(),
             "volumeMounts": [{"name": VOLUME, "mountPath": MOUNT, "readOnly": true}]
         });

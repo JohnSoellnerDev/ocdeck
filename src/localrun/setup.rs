@@ -115,8 +115,8 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
         };
         plan = local::plan(&inputs, &paths, ports, &mut alloc);
         round += 1;
-        let missing: Vec<(String, String)> = plan.unknown_services.iter().filter(|k| !tried.contains(*k)).cloned().collect();
-        let want_pods: Vec<(String, String)> = plan.wants_pods.iter().filter(|k| !pods.contains_key(*k)).cloned().collect();
+        let missing: Vec<(String, String)> = plan.missing.services.iter().filter(|k| !tried.contains(*k)).cloned().collect();
+        let want_pods: Vec<(String, String)> = plan.missing.pods.iter().filter(|k| !pods.contains_key(*k)).cloned().collect();
         if round >= 3 || (missing.is_empty() && want_pods.is_empty()) {
             break;
         }

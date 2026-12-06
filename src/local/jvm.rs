@@ -1,0 +1,267 @@
+//! Die Optionen der JVM und die Spring-Argumente aus dem Pod.
+
+use serde_json::{Map, Value};
+
+use super::{paths::missing_file, pod::expand, Draft, RunPaths};
+use crate::{disk, kube::list};
+
+/// Variablen, die jede JVM selbst liest.
+pub const JVM_VARS: &[&str] = &["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"];
+/// Variablen, die Startskripte an die JVM geben. Auch aus ihnen nimmt ocdeck die `-D`-Optionen.
+const SCRIPT_VARS: &[&str] = &["JAVA_OPTS", "JAVA_OPTIONS", "JAVA_OPTS_APPEND"];
+/// Optionen der JVM, die mit `--` beginnen. Sie sind keine Spring-Properties.
+const JVM_LONG: &[&str] = &[
+    "--add-opens",
+    "--add-exports",
+    "--add-reads",
+    "--add-modules",
+    "--module-path",
+    "--class-path",
+    "--patch-module",
+    "--illegal-access",
+    "--enable-native-access",
+    "--limit-modules",
+    "--upgrade-module-path",
+    "--source",
+];
+/// System-Properties, die nur im Pod stimmen; auf dem Rechner würden sie etwa relative Pfade verbiegen.
+const POD_ONLY_PROPS: &[&str] = &["user.dir", "user.home", "java.io.tmpdir"];
+
+impl Draft<'_> {
+    /// Optionen der JVM und Spring-Argumente aus Variablen, Befehl und Argumenten, Wort für Wort.
+    pub(super) fn option_words(&self) -> Vec<String> {
+        let mut words: Vec<String> = Vec::new();
+        for name in JVM_VARS.iter().chain(SCRIPT_VARS) {
+            if let Some(value) = self.pod.get(*name) {
+                words.extend(split_words(value));
+            }
+        }
+        let container = self.inputs.container;
+        for part in list(container, "/command").chain(list(container, "/args")) {
+            if let Some(s) = part.as_str() {
+                let s = expand(s, |name| self.pod.get(name).map(String::as_str));
+                // `sh -c "java … --a=b"`: Ein Argument mit Leerzeichen ist ein Skript.
+                if s.contains(char::is_whitespace) {
+                    words.extend(split_words(&s));
+                } else {
+                    words.push(s);
+                }
+            }
+        }
+        words
+    }
+
+    /// Optionen der JVM aus dem Pod: Ihre `-D`-Optionen landen in `JAVA_TOOL_OPTIONS`, mit den Pfaden
+    /// auf dem Rechner. Die Variablen der JVM fallen weg, denn der Rest (Speicher, Agenten, GC) gilt
+    /// nur im Pod; ebenso Properties, die nur im Pod gelten.
+    pub(super) fn jvm_options(&mut self, words: &[String]) {
+        let is_system = |w: &String| w.starts_with("-D") && w.len() > 2;
+        let removed: Vec<_> = JVM_VARS.iter().filter_map(|name| self.vars.remove(*name)).collect();
+        let mut quoted: Vec<String> = Vec::new();
+        for w in words.iter().filter(|w| is_system(w)) {
+            let key = w[2..].split('=').next().unwrap_or_default();
+            let option = format!("-D{key}");
+            if POD_ONLY_PROPS.contains(&key) {
+                self.report.skip(option, "gilt nur im Pod");
+                continue;
+            }
+            let (w, missing) = self.copies.rewrite(w);
+            if let Some(path) = missing.first() {
+                self.report.skip(option, missing_file(path));
+                continue;
+            }
+            match quote_word(&w) {
+                Some(q) => quoted.push(q),
+                None => self.report.skip(option, "einfache und doppelte Anführungszeichen zugleich"),
+            }
+        }
+        if !quoted.is_empty() {
+            self.set("JAVA_TOOL_OPTIONS", quoted.join(" "), "-D-Optionen aus dem Pod");
+            self.rewritten.insert("JAVA_TOOL_OPTIONS");
+        }
+        // JAVA_TOOL_OPTIONS selbst zeigt den Wert im Pod daneben; die anderen sagen, wo ihr Rest bleibt.
+        for v in removed {
+            if v.name == "JAVA_TOOL_OPTIONS" && !quoted.is_empty() {
+                continue;
+            }
+            let moved = !quoted.is_empty() && split_words(&v.value).iter().any(is_system);
+            let reason = if moved { "die -D-Optionen stehen in JAVA_TOOL_OPTIONS, der Rest gilt nur im Pod" } else { "JVM-Optionen gelten nur im Pod" };
+            self.report.skip(v.name, reason);
+        }
+    }
+
+    /// Spring-Properties aus `SPRING_APPLICATION_JSON` und den Argumenten, Wert für Wert mit den
+    /// Pfaden auf dem Rechner. Ohne Argumente bleibt ein JSON, das sich nicht lesen lässt, wie es ist.
+    pub(super) fn spring_json(&mut self, words: &[String]) {
+        let spring: Vec<(String, String)> = words.iter().filter_map(|w| spring_arg(w)).collect();
+        let existing = self.vars.get("SPRING_APPLICATION_JSON").map(|v| v.value.clone());
+        let parsed = existing.as_deref().map(serde_json::from_str::<Map<String, Value>>);
+        if spring.is_empty() && !matches!(parsed, Some(Ok(_))) {
+            return;
+        }
+        let mut json = Map::new();
+        let entries = match parsed {
+            Some(Ok(map)) => map.into_iter().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        let args = spring.into_iter().map(|(k, v)| (k, Value::String(v)));
+        for (k, v) in entries.into_iter().chain(args) {
+            match v {
+                Value::String(text) => {
+                    let (text, missing) = self.copies.rewrite(&text);
+                    match missing.first() {
+                        Some(path) => {
+                            json.remove(&k);
+                            self.report.skip(k, missing_file(path));
+                        }
+                        None => {
+                            json.insert(k, Value::String(text));
+                        }
+                    }
+                }
+                other => {
+                    json.insert(k, other);
+                }
+            }
+        }
+        // Nur neu schreiben, wenn sich der Inhalt ändert: Leerzeichen oder die Reihenfolge der Schlüssel
+        // im Pod sind keine Anpassung.
+        let json = Value::Object(json);
+        let same = existing.as_deref().and_then(|e| serde_json::from_str::<Value>(e).ok()).is_some_and(|e| e == json);
+        if !same {
+            self.set("SPRING_APPLICATION_JSON", json.to_string(), "Programm-Argumente des Pods");
+        }
+        self.rewritten.insert("SPRING_APPLICATION_JSON");
+    }
+
+    /// Die Namen von Kafka löst der Agent von ocdeck auf (siehe `hosts.rs`); die JVM lädt ihn über
+    /// `JAVA_TOOL_OPTIONS`.
+    pub(super) fn kafka_agent(&mut self, run_paths: &RunPaths) {
+        let option = format!("-javaagent:{}={}", disk::slash_path(&run_paths.agent_jar()), disk::slash_path(&run_paths.hosts_list()));
+        let word = quote_word(&option).unwrap_or(option);
+        match self.vars.get_mut("JAVA_TOOL_OPTIONS") {
+            Some(v) => {
+                if !v.value.is_empty() {
+                    v.value.push(' ');
+                }
+                v.value.push_str(&word);
+            }
+            None => self.set("JAVA_TOOL_OPTIONS", word, "ocdeck"),
+        }
+    }
+}
+
+/// Teilt eine Befehlszeile in Wörter, mit einfachen und doppelten Anführungszeichen.
+fn split_words(s: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') => {
+                if let Some(n) = chars.next() {
+                    word.push(n);
+                }
+            }
+            (Some(_), c) => word.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, '\\') => {
+                if let Some(n) = chars.next() {
+                    word.push(n);
+                    started = true;
+                }
+            }
+            (None, c) if c.is_whitespace() => {
+                if started || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                started = false;
+            }
+            (None, c) => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started || !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// Ein Wort für `JAVA_TOOL_OPTIONS`. Die JVM kennt dort einfache und doppelte Anführungszeichen,
+/// aber keine Escapes. `None`: Das Wort enthält beide Arten und lässt sich nicht schreiben.
+fn quote_word(w: &str) -> Option<String> {
+    let needs = w.contains(char::is_whitespace) || w.contains(['"', '\'']);
+    match (needs, w.contains('"'), w.contains('\'')) {
+        (false, _, _) => Some(w.to_string()),
+        (true, false, _) => Some(format!("\"{w}\"")),
+        (true, true, false) => Some(format!("'{w}'")),
+        (true, true, true) => None,
+    }
+}
+
+/// `--name=wert` als Spring-Property, nicht aber Optionen der JVM wie `--add-opens=…`.
+fn spring_arg(word: &str) -> Option<(String, String)> {
+    let (key, value) = word.strip_prefix("--")?.split_once('=')?;
+    let valid = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || "._-[]".contains(c));
+    (valid && !JVM_LONG.contains(&format!("--{key}").as_str())).then(|| (key.to_string(), value.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::local::tests::{fixture, plan_of, run, skipped, value, var, with_env};
+
+    #[test]
+    fn java_options_keep_only_system_properties_and_arguments_go_to_spring() {
+        let p = run(&fixture(), &BTreeMap::new());
+        assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "\"-Dfrom.tool=a b\" -Dfrom.command=1");
+        // Der Wert im Pod steht daneben, mit allem, was nur dort gilt.
+        let tool = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
+        assert!(tool.changed);
+        assert_eq!(tool.pod_value.as_deref(), Some("-Xmx400m -Dfrom.tool=\"a b\" -javaagent:/agent.jar"));
+        assert_eq!(skipped(&p, "JAVA_TOOL_OPTIONS"), None);
+        let json: Value = serde_json::from_str(value(&p, "SPRING_APPLICATION_JSON")).unwrap();
+        assert_eq!(json, json!({"spring.profiles.active": "dev"}));
+    }
+
+    #[test]
+    fn other_java_option_variables_say_where_their_options_went() {
+        let env = json!([
+            {"name": "_JAVA_OPTIONS", "value": "-Xmx1g -Dfrom.opts=1"},
+            {"name": "JDK_JAVA_OPTIONS", "value": "-Xss1m"}
+        ]);
+        let p = plan_of(&with_env(env), &HashMap::new());
+        assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dfrom.opts=1");
+        let built = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
+        assert!(built.changed && built.pod_value.is_none(), "im Pod gab es JAVA_TOOL_OPTIONS nicht: {built:?}");
+        assert_eq!(skipped(&p, "_JAVA_OPTIONS"), Some("die -D-Optionen stehen in JAVA_TOOL_OPTIONS, der Rest gilt nur im Pod"));
+        assert_eq!(skipped(&p, "JDK_JAVA_OPTIONS"), Some("JVM-Optionen gelten nur im Pod"));
+    }
+
+    #[test]
+    fn java_options_are_quoted_the_way_the_jvm_reads_them() {
+        assert_eq!(quote_word("-Da=b").as_deref(), Some("-Da=b"));
+        assert_eq!(quote_word("-Dname=O'Brien").as_deref(), Some("\"-Dname=O'Brien\""));
+        assert_eq!(quote_word("-Dx=\"y z\"").as_deref(), Some("'-Dx=\"y z\"'"));
+        assert_eq!(quote_word("-Dx=\"'"), None);
+    }
+
+    #[test]
+    fn words_respect_quotes() {
+        assert_eq!(split_words(r#"java -Da="x y" -Db='q' --c=d"#), vec!["java", "-Da=x y", "-Db=q", "--c=d"]);
+        assert_eq!(spring_arg("--server.port=8081"), Some(("server.port".into(), "8081".into())));
+        assert_eq!(spring_arg("--add-opens=java.base/java.lang=ALL-UNNAMED"), None);
+    }
+}
