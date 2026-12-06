@@ -98,7 +98,7 @@ pub fn valid_context(s: &str) -> bool {
 
 /// Ziel eines Forwards: Service, Pod oder Workload, wie `oc port-forward` sie nimmt.
 pub fn valid_target(s: &str) -> bool {
-    let known = |kind: &str| matches!(kind, "svc" | "service" | "pod") || WorkloadKind::named(kind).is_some();
+    let known = |kind: &str| matches!(kind, "svc" | "service" | "pod") || WorkloadKind::parse(kind).is_some();
     s.split_once('/').is_some_and(|(kind, name)| known(kind) && is_dns_name(name, true))
 }
 

@@ -139,7 +139,7 @@ pub async fn namespaces(
 /// Deployments und StatefulSets, auf OpenShift zusätzlich DeploymentConfigs.
 /// Fehlt für StatefulSets oder DeploymentConfigs das Recht, bleiben sie einfach weg.
 pub async fn workloads(oc: &Oc, context: &str, namespace: &str, openshift: bool) -> Result<Vec<WorkloadInfo>, Error> {
-    let get = |kind: WorkloadKind| async move { Ok::<_, Error>(parse_workloads(&kube::get_json(oc, context, namespace, &[kind.plural()]).await?, kind)) };
+    let get = |kind: WorkloadKind| async move { kube::get_json(oc, context, namespace, &[kind.plural()]).await.map(|v| parse_workloads(&v, kind)) };
     let mut out = get(WorkloadKind::Deployment).await?;
     out.extend(get(WorkloadKind::StatefulSet).await.unwrap_or_default());
     if openshift {
