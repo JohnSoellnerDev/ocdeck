@@ -4,8 +4,7 @@ use serde::Deserialize;
 
 use crate::{
     actuator, files,
-    kube::{PodContainer, WorkloadRef},
-    profiles::{valid_context, valid_namespace, valid_resource_name},
+    kube::{self, PodContainer, WorkloadRef},
     Error,
 };
 
@@ -13,14 +12,20 @@ use crate::{
 #[derive(Deserialize)]
 pub(super) struct Scope {
     context: String,
-    namespace: Option<String>,
-    name: Option<String>,
+    // Fehlt einer der Namen, ist er leer, und die Methoden unten lehnen ihn ab.
+    #[serde(default)]
+    namespace: String,
+    #[serde(default)]
+    name: String,
     pub(super) key: Option<String>,
     /// Mehrere Pod-Namen, durch Komma getrennt.
     pods: Option<String>,
-    container: Option<String>,
+    /// Leer: der Standard-Container des Pods.
+    #[serde(default)]
+    container: String,
     /// Ein Workload, wie `oc` ihn nennt, etwa `deployment/orders-api`.
-    target: Option<String>,
+    #[serde(default)]
+    target: String,
     pub(super) replicas: Option<u32>,
     tail: Option<u32>,
     /// Logs des Laufs vor dem letzten Neustart.
@@ -48,25 +53,15 @@ pub(super) struct Scope {
 
 impl Scope {
     pub(super) fn context(&self) -> Result<&str, Error> {
-        if valid_context(&self.context) {
-            Ok(&self.context)
-        } else {
-            Err(Error::invalid("Ungültiger Kontext."))
-        }
+        kube::check_context(&self.context)
     }
 
     pub(super) fn namespace(&self) -> Result<&str, Error> {
-        match self.namespace.as_deref() {
-            Some(ns) if valid_namespace(ns) => Ok(ns),
-            _ => Err(Error::invalid("Ungültiger Namespace.")),
-        }
+        kube::check_namespace(&self.namespace)
     }
 
     pub(super) fn name(&self) -> Result<&str, Error> {
-        match self.name.as_deref() {
-            Some(n) if valid_resource_name(n) => Ok(n),
-            _ => Err(Error::invalid("Ungültiger Name.")),
-        }
+        kube::check_name(&self.name)
     }
 
     pub(super) fn tail(&self, default: u32) -> u32 {
@@ -74,35 +69,28 @@ impl Scope {
     }
 
     pub(super) fn workload(&self) -> Result<WorkloadRef, Error> {
-        let (context, namespace, target) = (self.context()?, self.namespace()?, self.target.as_deref().unwrap_or_default());
-        WorkloadRef::parse(context, namespace, target)
-            .filter(|w| valid_resource_name(&w.name))
-            .ok_or_else(|| Error::invalid(format!("„{target}“ ist kein Workload.")))
+        WorkloadRef::new(&self.context, &self.namespace, &self.target)
     }
 
-    fn container(&self) -> Result<Option<&str>, Error> {
-        match self.container.as_deref().filter(|c| !c.is_empty()) {
-            Some(c) if !valid_resource_name(c) => Err(Error::invalid("Ungültiger Container.")),
-            container => Ok(container),
-        }
+    /// Der Pod `name`, als Ganzes.
+    pub(super) fn pod(&self) -> Result<PodContainer, Error> {
+        PodContainer::new(&self.context, &self.namespace, &self.name, None)
     }
 
+    /// Der Container `container` im Pod `name`; ohne Angabe sein Standard-Container.
     pub(super) fn pod_container(&self) -> Result<PodContainer, Error> {
-        let (context, namespace, pod, container) = (self.context()?, self.namespace()?, self.name()?, self.container()?);
-        Ok(PodContainer {
-            context: context.to_string(),
-            namespace: namespace.to_string(),
-            pod: pod.to_string(),
-            container: container.map(str::to_string),
-        })
+        let container = Some(self.container.as_str()).filter(|c| !c.is_empty());
+        PodContainer::new(&self.context, &self.namespace, &self.name, container)
     }
 
-    pub(super) fn pod_names(&self) -> Result<Vec<String>, Error> {
-        let names: Vec<String> = self.pods.as_deref().unwrap_or_default().split(',').filter(|p| !p.is_empty()).map(str::to_string).collect();
-        if names.is_empty() || !names.iter().all(|n| valid_resource_name(n)) {
+    /// Die Pods aus `pods`.
+    pub(super) fn pods(&self) -> Result<Vec<PodContainer>, Error> {
+        let names = self.pods.as_deref().unwrap_or_default().split(',').filter(|p| !p.is_empty());
+        let pods = names.map(|pod| PodContainer::new(&self.context, &self.namespace, pod, None)).collect::<Result<Vec<_>, _>>()?;
+        if pods.is_empty() {
             return Err(Error::invalid("Ungültige Pod-Namen."));
         }
-        Ok(names)
+        Ok(pods)
     }
 
     pub(super) fn path(&self) -> Result<&str, Error> {

@@ -612,7 +612,7 @@ mod tests {
 
     #[test]
     fn exec_passes_paths_as_arguments() {
-        let target = PodContainer { context: "dev".into(), namespace: "ns".into(), pod: "api-1".into(), container: Some("app".into()) };
+        let target = PodContainer::new("dev", "ns", "api-1", Some("app")).unwrap();
         let args = target.exec(&["--stdin"], &sh("cat > \"$1\"", &["/tmp/$(rm -rf /)"]));
         assert_eq!(
             args,
@@ -700,7 +700,7 @@ mod tests {
 
     #[test]
     fn download_names_and_headers() {
-        let target = PodContainer { context: "c".into(), namespace: "n".into(), pod: "p".into(), container: None };
+        let target = PodContainer::new("c", "n", "p", None).unwrap();
         let file = Download { target: target.clone(), path: "/app/data/Bericht März.csv".into(), dir: false };
         assert_eq!(file.file_name(), "Bericht März.csv");
         assert_eq!(Download { target, path: "/app/config".into(), dir: true }.file_name(), "config.tar");
@@ -714,7 +714,7 @@ mod tests {
     #[test]
     fn tickets_are_single_use() {
         let tickets = Tickets::default();
-        let target = PodContainer { context: "c".into(), namespace: "n".into(), pod: "p".into(), container: None };
+        let target = PodContainer::new("c", "n", "p", None).unwrap();
         let ticket = tickets.issue(Download { target, path: "/x".into(), dir: false });
         assert_eq!(tickets.redeem(&ticket).map(|d| d.path), Some("/x".into()));
         assert!(tickets.redeem(&ticket).is_none());

@@ -96,7 +96,7 @@ pub(super) async fn remove(State(app): State<AppState>, Path(id): Path<String>) 
 
 pub(super) async fn restore(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let w = q.workload()?;
-    app.settings.ensure_writable(&w.context)?;
+    app.settings.ensure_writable(w.context())?;
     localrun::restore(&app, &w).await?;
     ok()
 }

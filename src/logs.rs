@@ -23,6 +23,8 @@ pub const MAX_PODS: usize = 12;
 const START_POLL: Duration = Duration::from_secs(2);
 /// … höchstens so lange.
 const START_WAIT: Duration = Duration::from_secs(600);
+/// So beginnt die Meldung statt der Logs, wenn der Cluster einen Lauf schon weggeräumt hat.
+const GONE: &str = "unable to retrieve container logs";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LogLine {
@@ -70,26 +72,24 @@ pub enum Window {
     Since(u32),
 }
 
-fn log_args(context: &str, namespace: &str, pod: &str, window: Window, extra: &[&str]) -> Vec<String> {
+/// `oc logs` über alle Container des Pods.
+fn log_args(pod: &PodContainer, window: Window, extra: &[&str]) -> Vec<String> {
     let window = match window {
         Window::Tail(n) => format!("--tail={n}"),
         Window::Since(secs) => format!("--since={secs}s"),
     };
-    let target = format!("pod/{pod}");
-    let mut args = vec!["--timestamps", "--prefix", "--all-containers", &window];
-    args.extend_from_slice(extra);
-    args.push(&target);
-    Oc::in_namespace(context, namespace, &["logs"], &args)
+    pod.logs(&[&["--timestamps", "--prefix", "--all-containers", &window], extra].concat())
 }
 
 /// Startet das Mitlesen. Der Strom endet, sobald der Empfänger fallen gelassen wird;
 /// die `oc`-Prozesse werden dann beendet. Startet ein Container erst noch, wartet das Mitlesen auf
 /// ihn: So erscheint ein neuer Pod von der ersten Zeile an.
-pub fn follow(oc: Arc<Oc>, context: String, namespace: String, pods: Vec<String>, window: Window) -> mpsc::Receiver<LogMessage> {
+pub fn follow(oc: Arc<Oc>, pods: Vec<PodContainer>, window: Window) -> mpsc::Receiver<LogMessage> {
     let (tx, rx) = mpsc::channel(1024);
-    for pod in pods.into_iter().take(MAX_PODS) {
+    for target in pods.into_iter().take(MAX_PODS) {
         let (oc, tx) = (oc.clone(), tx.clone());
-        let args = log_args(&context, &namespace, &pod, window, &["--follow"]);
+        let args = log_args(&target, window, &["--follow"]);
+        let pod = target.pod().to_string();
         tokio::spawn(async move {
             let waiting_since = Instant::now();
             loop {
@@ -158,16 +158,15 @@ fn is_still_starting(error: &str) -> bool {
 }
 
 /// Logs des vorherigen Containers eines Pods, also des Laufs vor dem letzten Neustart.
-pub async fn previous(oc: &Oc, context: &str, namespace: &str, pod: &str, tail: u32) -> Result<Vec<LogLine>, Error> {
-    let text = oc.run(&log_args(context, namespace, pod, Window::Tail(tail), &["--previous"])).await?;
-    let lines: Vec<LogLine> = text.lines().filter(|l| !l.is_empty()).map(|l| parse_line(l, pod)).collect();
+pub async fn previous(oc: &Oc, pod: &PodContainer, tail: u32) -> Result<Vec<LogLine>, Error> {
+    let read = |text: String| text.lines().filter(|l| !l.is_empty()).map(|l| parse_line(l, pod.pod())).collect::<Vec<_>>();
+    let lines = read(oc.run(&log_args(pod, Window::Tail(tail), &["--previous"])).await?);
     if !previous_is_gone(&lines) {
         return Ok(lines);
     }
     // Wartet der Container auf seinen Neustart, ist sein letzter Lauf der aktuelle; `--previous`
     // meint dann den Lauf davor, den der Cluster oft schon weggeräumt hat.
-    let text = oc.run(&log_args(context, namespace, pod, Window::Tail(tail), &[])).await?;
-    Ok(text.lines().filter(|l| !l.is_empty()).map(|l| parse_line(l, pod)).collect())
+    Ok(read(oc.run(&log_args(pod, Window::Tail(tail), &[])).await?))
 }
 
 /// Die letzten Zeilen eines Containers, ohne Zeitstempel. `previous`: der Lauf vor dem letzten Neustart.
@@ -178,13 +177,12 @@ pub async fn tail(oc: &Oc, target: &PodContainer, previous: bool, lines: u32) ->
         flags.push("--previous");
     }
     let text = oc.run(&target.logs(&flags)).await?;
-    // Hat der Cluster den Lauf schon weggeräumt, kommt statt Zeilen nur diese Meldung.
-    Ok(text.lines().filter(|l| !l.starts_with("unable to retrieve container logs")).map(str::to_string).collect())
+    Ok(text.lines().filter(|l| !l.starts_with(GONE)).map(str::to_string).collect())
 }
 
 /// Kam statt Logs nur die Meldung, dass es den vorherigen Container nicht mehr gibt?
 fn previous_is_gone(lines: &[LogLine]) -> bool {
-    !lines.is_empty() && lines.iter().all(|l| l.text.starts_with("unable to retrieve container logs"))
+    !lines.is_empty() && lines.iter().all(|l| l.text.starts_with(GONE))
 }
 
 #[cfg(test)]

@@ -20,25 +20,25 @@ use crate::{
 };
 
 pub(super) async fn follow_logs(State(app): State<AppState>, Query(q): Query<Scope>) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, Error> {
-    let (context, namespace, names) = (q.context()?, q.namespace()?, q.pod_names()?);
+    let pods = q.pods()?;
     let window = match q.since {
         Some(secs) => logs::Window::Since(secs.clamp(1, 3600)),
         None => logs::Window::Tail(q.tail(200)),
     };
-    let lines = logs::follow(app.oc.clone(), context.to_string(), namespace.to_string(), names, window);
+    let lines = logs::follow(app.oc.clone(), pods, window);
     let stream = ReceiverStream::new(lines).map(|message| Ok(SseEvent::default().data(serde_json::to_string(&message).unwrap_or_default())));
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 pub(super) async fn previous_logs(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let lines = logs::previous(&app.oc, q.context()?, q.namespace()?, q.name()?, q.tail(500)).await?;
+    let lines = logs::previous(&app.oc, &q.pod()?, q.tail(500)).await?;
     Ok(Json(json!({"lines": lines})))
 }
 
 /// Die letzten Zeilen eines Containers, für die Diagnose eines Pods.
 pub(super) async fn log_tail(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let target = q.pod_container()?;
-    if target.container.is_none() {
+    if target.container().is_none() {
         return Err(Error::invalid("Container fehlt."));
     }
     let lines = logs::tail(&app.oc, &target, q.previous.unwrap_or(false), q.tail(20)).await?;
@@ -64,21 +64,21 @@ pub(super) async fn read_file(State(app): State<AppState>, Query(q): Query<Scope
 /// Dateien fließen durch, ohne ganz im Speicher zu landen.
 pub(super) async fn write_file(State(app): State<AppState>, Query(q): Query<Scope>, body: Body) -> ApiResult<Written> {
     let (target, path) = (q.pod_container()?, q.changeable_path()?);
-    app.settings.ensure_writable(&target.context)?;
+    app.settings.ensure_writable(target.context())?;
     let new = q.new.unwrap_or(false);
     Ok(Json(files::write(&app.oc, &target, path, q.expect, new, body.into_data_stream()).await?))
 }
 
 pub(super) async fn delete_file(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (target, path) = (q.pod_container()?, q.changeable_path()?);
-    app.settings.ensure_writable(&target.context)?;
+    app.settings.ensure_writable(target.context())?;
     files::delete(&app.oc, &target, path, q.recursive.unwrap_or(false)).await?;
     ok()
 }
 
 pub(super) async fn make_dir(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let (target, path) = (q.pod_container()?, q.changeable_path()?);
-    app.settings.ensure_writable(&target.context)?;
+    app.settings.ensure_writable(target.context())?;
     files::mkdir(&app.oc, &target, path).await?;
     ok()
 }

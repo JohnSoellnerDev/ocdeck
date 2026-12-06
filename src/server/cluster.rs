@@ -35,14 +35,13 @@ pub(super) async fn pods(State(app): State<AppState>, Query(q): Query<Scope>) ->
 }
 
 pub(super) async fn pod(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult<PodReport> {
-    let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
-    Ok(Json(cluster::pod_report(&app.oc, context, namespace, name).await?))
+    Ok(Json(cluster::pod_report(&app.oc, &q.pod()?).await?))
 }
 
 pub(super) async fn delete_pod(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let (context, namespace, name) = (q.context()?, q.namespace()?, q.name()?);
-    app.settings.ensure_writable(context)?;
-    cluster::delete_pod(&app.oc, context, namespace, name).await?;
+    let pod = q.pod()?;
+    app.settings.ensure_writable(pod.context())?;
+    cluster::delete_pod(&app.oc, &pod).await?;
     ok()
 }
 
@@ -63,7 +62,7 @@ pub(super) async fn workloads(State(app): State<AppState>, Query(q): Query<Scope
 
 pub(super) async fn restart_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let w = q.workload()?;
-    app.settings.ensure_writable(&w.context)?;
+    app.settings.ensure_writable(w.context())?;
     cluster::restart(&app.oc, &w).await?;
     ok()
 }
@@ -71,7 +70,7 @@ pub(super) async fn restart_workload(State(app): State<AppState>, Json(q): Json<
 pub(super) async fn scale_workload(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let w = q.workload()?;
     let replicas = q.replicas.filter(|r| *r <= 50).ok_or_else(|| Error::invalid("Anzahl zwischen 0 und 50 angeben."))?;
-    app.settings.ensure_writable(&w.context)?;
+    app.settings.ensure_writable(w.context())?;
     cluster::scale(&app.oc, &w, replicas).await?;
     ok()
 }

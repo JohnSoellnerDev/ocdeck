@@ -14,9 +14,10 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    disk, kube,
+    disk,
+    kube::{self, valid_resource_name},
     oc::Oc,
-    profiles::{valid_resource_name, Profile},
+    profiles::Profile,
     Error,
 };
 

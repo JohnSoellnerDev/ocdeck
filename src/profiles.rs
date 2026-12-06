@@ -9,7 +9,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{disk::JsonFile, kube::WorkloadKind, props, Error};
+use crate::{
+    disk::JsonFile,
+    kube::{valid_context, valid_namespace, ForwardTarget},
+    props, Error,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Forward {
@@ -73,35 +77,6 @@ impl Default for FileFormat {
     fn default() -> Self {
         Self { version: 1, profiles: Vec::new() }
     }
-}
-
-fn is_dns_name(s: &str, allow_dots: bool) -> bool {
-    let edge = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-    !s.is_empty()
-        && s.len() <= 253
-        && s.starts_with(edge)
-        && s.ends_with(edge)
-        && s.chars().all(|c| edge(c) || c == '-' || (allow_dots && c == '.'))
-}
-
-/// Name eines Pods, Service, Secrets usw.
-pub fn valid_resource_name(s: &str) -> bool {
-    is_dns_name(s, true)
-}
-
-pub fn valid_namespace(s: &str) -> bool {
-    s.len() <= 63 && is_dns_name(s, false)
-}
-
-/// Kontextnamen sind frei wählbar; wichtig ist nur, dass sie nie als Option von `oc` gelesen werden können.
-pub fn valid_context(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 300 && !s.starts_with('-') && !s.chars().any(|c| c.is_control() || c.is_whitespace())
-}
-
-/// Ziel eines Forwards: Service, Pod oder Workload, wie `oc port-forward` sie nimmt.
-pub fn valid_target(s: &str) -> bool {
-    let known = |kind: &str| matches!(kind, "svc" | "service" | "pod") || WorkloadKind::parse(kind).is_some();
-    s.split_once('/').is_some_and(|(kind, name)| known(kind) && is_dns_name(name, true))
 }
 
 /// IPv4-Adresse oder Hostname. Der Wert landet in einem Befehl, der im Pod läuft; erlaubt sind deshalb nur
@@ -196,10 +171,10 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
             if !valid_host(&host) {
                 return Err(Error::invalid(format!("„{host}“ ist keine gültige Adresse. Erwartet wird eine IP wie 10.20.30.40 oder ein Hostname.")));
             }
-            if !valid_target(&target) {
+            if ForwardTarget::parse(&target).is_none() {
                 return Err(Error::invalid(format!("{host}: Bitte angeben, über welchen Pod es läuft, z. B. deploy/payment-api.")));
             }
-        } else if !valid_target(&target) {
+        } else if ForwardTarget::parse(&target).is_none() {
             return Err(Error::invalid(format!("„{target}“ ist kein gültiges Ziel. Erwartet wird z. B. svc/postgres oder deploy/payment-api.")));
         }
         let target_label = if host.is_empty() { &target } else { &host };
@@ -313,26 +288,6 @@ mod tests {
 
     fn ext(host: &str, via: &str, remote: u16, local: u16) -> ForwardInput {
         ForwardInput { host: host.into(), ..fw(via, remote, local, "db.url=jdbc:oracle:thin:@localhost:{port}/X") }
-    }
-
-    #[test]
-    fn targets_must_name_a_resource_and_never_look_like_an_option() {
-        assert!(valid_target("svc/postgres"));
-        assert!(valid_target("deploy/payment-api"));
-        assert!(valid_target("statefulset/kafka"));
-        assert!(valid_target("pod/payment-api-7c9d8b6f4-x2kqp"));
-        assert!(!valid_target("postgres"));
-        assert!(!valid_target("svc/"));
-        assert!(!valid_target("--kubeconfig=/etc/passwd"));
-        assert!(!valid_target("svc/-x"));
-        assert!(!valid_target("svc/Postgres"));
-        assert!(!valid_target("secret/postgres"));
-        assert!(valid_namespace("payments-dev"));
-        assert!(!valid_namespace("-n"));
-        assert!(!valid_namespace("a.b"));
-        assert!(valid_context("payments-dev/api-dev-example:6443/kube:admin"));
-        assert!(!valid_context("--context"));
-        assert!(!valid_context("a b"));
     }
 
     #[test]

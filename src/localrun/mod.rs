@@ -254,13 +254,13 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         .plan
         .links
         .keys()
-        .map(|l| LinkState { link: l.clone(), forward_id: link_forward_id(&w.context, l) })
+        .map(|l| LinkState { link: l.clone(), forward_id: link_forward_id(w.context(), l) })
         .collect();
     for state in &links {
         let link = &state.link;
         app.forwards.launch(Spec {
             key: state.key(),
-            context: w.context.clone(),
+            context: w.context().to_string(),
             namespace: link.namespace.clone(),
             target: link.target(),
             remote_port: link.port,
@@ -308,8 +308,8 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
 
 /// Leitet den Verkehr aus dem Cluster zur lokalen App um.
 async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: &BTreeMap<u16, u16>, computed: &Computed) -> Result<Run, Error> {
-    app.settings.ensure_writable(&w.context)?;
-    let user = cluster::whoami(&app.oc, &w.context).await?;
+    app.settings.ensure_writable(w.context())?;
+    let user = cluster::whoami(&app.oc, w.context()).await?;
     let (patch, old) = takeover::start_patch(&computed.workload, &user, now_ms())?;
     let stopped_only = old.ports.is_empty();
     // Vor dem Patch: Danach soll nichts mehr scheitern, was den Dienst umgeleitet zurückließe.
@@ -326,8 +326,8 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
     if !stopped_only {
         app.forwards.launch(Spec {
             key: Key::new(Owner::Local, &forward_id),
-            context: w.context.clone(),
-            namespace: w.namespace.clone(),
+            context: w.context().to_string(),
+            namespace: w.namespace().to_string(),
             target: w.target(),
             remote_port: old.tunnel,
             local_port: tunnel_port,
@@ -372,7 +372,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
             }
             app.forwards.stop(&Key::new(Owner::Local, &redirect.forward_id)).await;
             if let Err(e) = restore_own(app, w, &redirect).await {
-                app.alert(format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", w.name));
+                app.alert(format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", w.name()));
             }
             Err(Error::invalid("Der lokale Start wurde inzwischen beendet."))
         }
@@ -412,7 +412,7 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
                 Err(e) => {
                     retry_at = now_ms() + RESTORE_RETRY.as_millis() as u64;
                     if !std::mem::replace(&mut warned, true) {
-                        app.alert(format!("{} ließ sich nicht zurück in den Cluster holen ({e}). ocdeck versucht es weiter.", w.name));
+                        app.alert(format!("{} ließ sich nicht zurück in den Cluster holen ({e}). ocdeck versucht es weiter.", w.name()));
                     }
                     continue;
                 }
@@ -447,7 +447,7 @@ fn look(app: &App, id: &str, app_up: bool) -> Option<(WorkloadRef, Redirect)> {
 /// Tunnel offen, längstens `RETURN_WAIT`.
 async fn relays_left(app: &App, w: &WorkloadRef) -> bool {
     match w.get(&app.oc).await {
-        Ok(workload) => kube::pods_of(&app.oc, &w.context, &w.namespace, &workload).await.map_or(true, |pods| takeover::has_relay_pods(&pods)),
+        Ok(workload) => w.pods(&app.oc, &workload).await.map_or(true, |pods| takeover::has_relay_pods(&pods)),
         Err(e) => e.kind != ErrorKind::NotFound,
     }
 }
@@ -455,7 +455,7 @@ async fn relays_left(app: &App, w: &WorkloadRef) -> bool {
 /// Warum ocdeck den Dienst von selbst zurückholt: Die App fehlt zu lange, oder der Weiterleiter
 /// startet nicht.
 async fn restore_reason(app: &App, w: &WorkloadRef, r: &Redirect, app_up: bool, round: u32) -> Option<String> {
-    let name = &w.name;
+    let name = w.name();
     if !r.stopped_only && !app_up && r.app_gone() {
         let secs = r.gone_after_secs;
         let minutes = (secs + 30) / 60;
@@ -464,7 +464,7 @@ async fn restore_reason(app: &App, w: &WorkloadRef, r: &Redirect, app_up: bool, 
     }
     if r.phase == Phase::Starting && round % RELAY_EVERY == 0 {
         let workload = w.get(&app.oc).await.ok()?;
-        let pods = kube::pods_of(&app.oc, &w.context, &w.namespace, &workload).await.unwrap_or_default();
+        let pods = w.pods(&app.oc, &workload).await.unwrap_or_default();
         return takeover::relay_problem(&pods).map(|problem| format!("{name} läuft wieder im Cluster. {problem}"));
     }
     None
@@ -473,7 +473,7 @@ async fn restore_reason(app: &App, w: &WorkloadRef, r: &Redirect, app_up: bool, 
 /// Was ocdeck meldet, wenn die Umleitung im Cluster nicht mehr die eigene ist: Jemand kann
 /// zurückgeholt und selbst umgeleitet haben.
 async fn no_longer_ours(app: &App, w: &WorkloadRef, r: &Redirect) -> Option<String> {
-    let name = &w.name;
+    let name = w.name();
     match w.get(&app.oc).await {
         Ok(workload) => match takeover::mark(&workload) {
             Some(m) if m.user == r.user && m.since == r.since_ms => None,

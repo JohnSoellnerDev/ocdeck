@@ -12,7 +12,7 @@ pub(super) async fn sessions(State(app): State<AppState>) -> ApiResult {
 
 pub(super) async fn start(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult<Session> {
     let w = q.workload()?;
-    app.settings.ensure_writable(&w.context)?;
+    app.settings.ensure_writable(w.context())?;
     debug::enable(&app.oc, &w).await?;
     Ok(Json(app.debug.connect(&app.forwards, &app.settings, &w)?))
 }
@@ -30,7 +30,7 @@ pub(super) async fn disconnect(State(app): State<AppState>, Json(q): Json<Scope>
 
 pub(super) async fn stop(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let w = q.workload()?;
-    app.settings.ensure_writable(&w.context)?;
+    app.settings.ensure_writable(w.context())?;
     app.debug.disconnect(&app.forwards, &w).await;
     debug::disable(&app.oc, &w).await?;
     ok()

@@ -149,7 +149,7 @@ async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Quer
         return Err(denied());
     }
     let target = q.pod_container()?;
-    app.settings.ensure_writable(&target.context)?;
+    app.settings.ensure_writable(target.context())?;
     let oc = app.oc.clone();
     Ok(upgrade.on_upgrade(move |socket| shell::session(socket, oc, target)))
 }

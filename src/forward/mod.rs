@@ -29,7 +29,7 @@ use tokio::{
 
 use crate::{
     events::Event,
-    kube,
+    kube::{self, ForwardTarget, PodContainer},
     oc::{classify, now_ms, tidy_line, Oc},
     ports,
     profiles::{Forward, Profile},
@@ -187,7 +187,7 @@ pub struct Spec {
 /// Wohin der nächste `oc port-forward` zeigt.
 enum Plan {
     /// Auf einen ausgesuchten Pod, der dann beobachtet wird.
-    Pod { pod: String, port: u16 },
+    Pod { pod: PodContainer, port: u16 },
     /// Auf das Ziel selbst, wie angegeben; `oc` sucht den Pod dann selbst aus.
     AsGiven,
     /// Hinter dem Ziel ist gerade kein Pod bereit.
@@ -358,26 +358,27 @@ fn is_hopeless(kind: ErrorKind) -> bool {
 
 /// Sucht den Pod aus, auf den weitergeleitet wird.
 async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
-    let Some((kind, name)) = spec.target.split_once('/') else { return Ok(Plan::AsGiven) };
-    if kind == "pod" {
-        return Ok(Plan::Pod { pod: name.to_string(), port: spec.remote_port });
+    let Some(target) = ForwardTarget::parse(&spec.target) else { return Ok(Plan::AsGiven) };
+    let pod_named = |name: &str| PodContainer::new(&spec.context, &spec.namespace, name, None);
+    if let ForwardTarget::Pod(name) = target {
+        return Ok(Plan::Pod { pod: pod_named(name)?, port: spec.remote_port });
     }
-    let target = kube::get_json(oc, &spec.context, &spec.namespace, &[&spec.target]).await?;
+    let object = kube::get_json(oc, &spec.context, &spec.namespace, &[&spec.target]).await?;
     // Ohne Selector kann nur `oc` selbst sagen, wohin es geht, oder warum nicht.
-    if kube::selector(&target).is_empty() {
+    if kube::selector(&object).is_empty() {
         return Ok(Plan::AsGiven);
     }
     // Ein Service gibt seinen Port an einen Port der Pods weiter. Geht es über den Pod nach außen,
     // dient er nur dazu, einen seiner Pods zu finden.
-    let service_port = if matches!(kind, "svc" | "service") && spec.host.is_none() {
-        let Some(port) = kube::target_port(&target, spec.remote_port) else { return Ok(Plan::AsGiven) };
+    let service_port = if matches!(target, ForwardTarget::Service(_)) && spec.host.is_none() {
+        let Some(port) = kube::target_port(&object, spec.remote_port) else { return Ok(Plan::AsGiven) };
         Some(port)
     } else {
         None
     };
-    let pods = kube::pods_of(oc, &spec.context, &spec.namespace, &target).await?;
+    let pods = kube::pods_of(oc, &spec.context, &spec.namespace, &object).await?;
     let Some(pod) = kube::candidates(pods, spec.choose).into_iter().next() else { return Ok(Plan::NoPod) };
-    let Some(name) = kube::text(&pod, "/metadata/name") else { return Ok(Plan::AsGiven) };
+    let Some(name) = kube::str_at(&pod, "/metadata/name") else { return Ok(Plan::AsGiven) };
     let port = match service_port {
         None => spec.remote_port,
         Some(target) => match target.resolve(kube::pod_ports(&pod)) {
@@ -386,13 +387,13 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
             None => return Ok(Plan::AsGiven),
         },
     };
-    Ok(Plan::Pod { pod: name, port })
+    Ok(Plan::Pod { pod: pod_named(name)?, port })
 }
 
 /// Der Beobachter eines Pods; er schreibt je Änderung eine Zeile "TYP|Löschzeitpunkt|Phase".
-fn watch_args(context: &str, namespace: &str, pod: &str) -> Vec<String> {
+fn watch_args(pod: &PodContainer) -> Vec<String> {
     let template = r#"jsonpath={.type}|{.object.metadata.deletionTimestamp}|{.object.status.phase}{"\n"}"#;
-    Oc::in_namespace(context, namespace, &["get", "pod", pod], &["--watch", "--output-watch-events", "-o", template])
+    Oc::in_namespace(pod.context(), pod.namespace(), &["get", "pod", pod.pod()], &["--watch", "--output-watch-events", "-o", template])
 }
 
 /// Eine Zeile des Beobachters (siehe `watch_args`). Mit `drain` zählt erst das Ende, nicht schon
@@ -504,7 +505,7 @@ struct Supervisor {
     attempt: u32,
     restarts: u32,
     /// Der Pod des laufenden Versuchs.
-    pod: Option<String>,
+    pod: Option<PodContainer>,
     /// Stand der Forward im laufenden Versuch?
     stood: bool,
 }
@@ -543,7 +544,7 @@ impl Supervisor {
                     // Kein Zurückhalten: Der Wechsel auf einen anderen Pod soll sofort geschehen.
                     self.attempt = 0;
                     self.restarts += 1;
-                    reason = Some(format!("Pod {} wurde beendet", pod.unwrap_or_default()));
+                    reason = Some(format!("Pod {} wurde beendet", pod.as_ref().map_or("", PodContainer::pod)));
                     continue;
                 }
                 Ended::NoPod => {
@@ -577,7 +578,7 @@ impl Supervisor {
         };
         let (target, remote) = match planned {
             Ok(Plan::Pod { pod, port }) => {
-                let target = format!("pod/{pod}");
+                let target = pod.target();
                 self.pod = Some(pod);
                 (target, port)
             }
@@ -585,7 +586,7 @@ impl Supervisor {
             Ok(Plan::NoPod) => return Ended::NoPod,
             Err(e) => return e.into(),
         };
-        let watcher = self.pod.as_deref().map(|pod| self.watch(pod));
+        let watcher = self.pod.as_ref().map(|pod| self.watch(pod));
         let ended = match self.spec.host.clone() {
             None => self.port_forward(&target, remote, None).await,
             Some(host) => self.via_pod(&host).await,
@@ -598,14 +599,15 @@ impl Supervisor {
 
     /// Beobachtet `pod` im Hintergrund und meldet über `halt.gone`, sobald er beendet wird (mit
     /// `drain`: sobald er weg ist).
-    fn watch(&self, pod: &str) -> JoinHandle<()> {
-        let args = watch_args(&self.spec.context, &self.spec.namespace, pod);
+    fn watch(&self, pod: &PodContainer) -> JoinHandle<()> {
+        let args = watch_args(pod);
         tokio::spawn(watch_pod(self.shared.oc.clone(), args, self.spec.drain, self.halt.gone.clone()))
     }
 
     /// Meldet den Zustand, mit dem Pod des laufenden Versuchs.
     fn report(&self, state: FwState, detail: Option<String>) {
-        let status = ForwardStatus { detail, pod: self.pod.clone(), restarts: self.restarts, ..ForwardStatus::new(self.spec.key.clone(), state) };
+        let pod = self.pod.as_ref().map(|p| p.pod().to_string());
+        let status = ForwardStatus { detail, pod, restarts: self.restarts, ..ForwardStatus::new(self.spec.key.clone(), state) };
         self.shared.publish(status);
     }
 
