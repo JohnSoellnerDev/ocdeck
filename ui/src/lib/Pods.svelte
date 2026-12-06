@@ -45,7 +45,7 @@
     return out;
   });
 
-  /** Mehr Pods lässt der Kern nicht zu (`scale_workload` in src/server/cluster.rs). */
+  /** Mehr Pods lässt der Kern nicht zu (`MAX_REPLICAS` in src/server/scope.rs). */
   const MAX_REPLICAS = 50;
 
   // Gewünschte Anzahl je Workload (nach `target`), solange sie noch nicht bestätigt ist.
