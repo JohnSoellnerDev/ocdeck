@@ -126,12 +126,12 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk::TempDir;
     use std::fs;
 
     #[test]
     fn settings_survive_a_restart_and_old_files_get_defaults() {
-        let dir = std::env::temp_dir().join(format!("ocdeck-settings-{}", uuid::Uuid::new_v4().simple()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("settings");
         let store = SettingsStore::load(&dir).unwrap();
         assert!(store.get().notifications && store.get().restore);
         store
@@ -150,6 +150,5 @@ mod tests {
         fs::write(dir.join("settings.json"), r#"{"favorites":[{"context":"dev","namespace":"a"}]}"#).unwrap();
         let old = SettingsStore::load(&dir).unwrap().get();
         assert!(old.notifications && old.restore && old.favorites.len() == 1);
-        fs::remove_dir_all(dir).unwrap();
     }
 }

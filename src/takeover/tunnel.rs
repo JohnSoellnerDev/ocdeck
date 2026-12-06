@@ -170,7 +170,10 @@ async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, mut wai
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::takeover::{CLASS_NAME, RELAY_CLASS};
+    use crate::{
+        disk::TempDir,
+        takeover::{CLASS_NAME, RELAY_CLASS},
+    };
 
     /// Weiterleiter und Gegenstelle zusammen, mit einer echten JVM, falls es eine gibt.
     #[tokio::test]
@@ -179,8 +182,7 @@ mod tests {
             eprintln!("kein java, übersprungen");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("ocdeck-relay-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("relay");
         std::fs::write(dir.join("OcdeckRelay.class"), RELAY_CLASS).unwrap();
         let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let (tunnel, health, app_port, local_app) = (free(), free(), free(), free());
@@ -276,6 +278,5 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Die App antwortet nicht"), "{answer}");
         task.abort();
         let _ = relay.kill().await;
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
