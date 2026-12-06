@@ -16,6 +16,5 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 ocdeck = { path = ".." }
-serde_json = "1"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }

@@ -1,0 +1,367 @@
+//! Java-Code im Pod debuggen, mit Breakpoints aus der IDE.
+//!
+//! Den Debug-Agenten der JVM (JDWP) schaltet `JAVA_TOOL_OPTIONS` ein; die liest jede JVM beim Start,
+//! egal wie das Image sie aufruft. Der Agent lauscht nur auf 127.0.0.1 im Pod: Andere Pods kommen
+//! nicht an ihn heran, nur `oc port-forward` (Recht `pods/portforward`) und Container im selben Pod.
+//! Wer sich verbindet, kann in der JVM beliebigen Code ausführen; deshalb nur in Dev-Umgebungen.
+//!
+//! Die IDE wartet auf localhost (IntelliJ: Remote JVM Debug, „Listen to remote JVM“, „Auto
+//! restart“). ocdeck hält einen Forward zum Agenten offen und verbindet beide, sobald beide da
+//! sind; nach einem Neustart des Pods von selbst wieder. ocdeck spricht dafür nur localhost an.
+//!
+//! Eingeschaltet wird am Deployment (StatefulSet, DeploymentConfig); das startet seine Pods neu.
+//! Debuggt wird ab dem Start wie lokal: Die JVM wartet vor der ersten Zeile auf den Debugger
+//! (`suspend=y`), damit auch Breakpoints im Startcode halten. Damit OpenShift den Pod dabei und an
+//! Breakpoints nicht neu startet, nimmt ocdeck Liveness- und Startup-Probe heraus. Es geht auf einen
+//! Pod herunter, sonst wartete jeder weitere auf einen eigenen Debugger. Der alte Stand steht in
+//! der Annotation `ocdeck/debug-before`; „Beenden“ stellt ihn wieder her, auch über das Ende von
+//! ocdeck hinaus. Alles geht in einem Patch, also mit einem Neustart.
+//!
+//! Steht `JAVA_TOOL_OPTIONS` schon anderswo (ConfigMap, `envFrom`, Image), lässt ocdeck es in Ruhe:
+//! Ein eigener Wert am Container würde den vorhandenen verdecken.
+
+mod session;
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::{
+    kube::{self, list, str_at, text, valid_resource_name, WorkloadRef},
+    oc::Oc,
+    rework::{self, Remembered},
+    Error,
+};
+
+pub use session::{Session, Sessions};
+
+/// Port des Agenten im Pod.
+pub const REMOTE_PORT: u16 = 5005;
+/// So steht der Agent in `JAVA_TOOL_OPTIONS`. `suspend=y`: Die JVM wartet beim Start auf den
+/// Debugger. Nur 127.0.0.1: von außen nur über `oc port-forward`. Der Port ist `REMOTE_PORT`.
+pub const AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:5005";
+/// Die Form bis 0.6.0, ohne Warten. ocdeck erkennt sie, nimmt sie heraus und ersetzt sie.
+const OLD_AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005";
+const VAR: &str = "JAVA_TOOL_OPTIONS";
+/// Die Probes, die ocdeck beim Debuggen herausnimmt; wie sie vorher waren, merkt sich `Before`.
+const PROBES: [&str; 2] = ["livenessProbe", "startupProbe"];
+
+/// Wie `JAVA_TOOL_OPTIONS` in einem Container gesetzt ist.
+#[derive(Debug, PartialEq)]
+enum ToolOptions {
+    Unset,
+    Value(String),
+    /// Aus einer ConfigMap oder einem Secret (`valueFrom`). Daran ändert ocdeck nichts.
+    FromSource,
+}
+
+fn tool_options(container: &Value) -> ToolOptions {
+    match kube::named(container, "/env", VAR) {
+        None => ToolOptions::Unset,
+        Some(e) if e.get("valueFrom").is_some() => ToolOptions::FromSource,
+        Some(e) => ToolOptions::Value(text(e, "/value").unwrap_or_default()),
+    }
+}
+
+fn is_ours(option: &str) -> bool {
+    option == AGENT || option == OLD_AGENT
+}
+
+/// Hat der Container den Agenten von ocdeck, auch in der Form bis 0.6.0?
+pub fn has_agent(container: &Value) -> bool {
+    matches!(tool_options(container), ToolOptions::Value(v) if v.split_whitespace().any(is_ours))
+}
+
+/// Der Wert mit dem Agenten. `Ok(None)`: Er steht schon so drin.
+fn with_agent(current: &ToolOptions) -> Result<Option<String>, Error> {
+    let value = match current {
+        ToolOptions::FromSource => {
+            return Err(Error::invalid(format!("{VAR} kommt in diesem Container aus einer ConfigMap oder einem Secret. ocdeck ändert es dort nicht.")))
+        }
+        ToolOptions::Value(v) => v.as_str(),
+        ToolOptions::Unset => "",
+    };
+    if value.split_whitespace().any(|o| o.contains("jdwp") && !is_ours(o)) {
+        return Err(Error::invalid(format!("In {VAR} steht schon ein anderer Debug-Agent. Den bitte zuerst entfernen.")));
+    }
+    let mut options: Vec<&str> = value.split_whitespace().filter(|o| !is_ours(o)).collect();
+    options.push(AGENT);
+    let next = options.join(" ");
+    Ok((next != value.trim()).then_some(next))
+}
+
+/// Der Wert ohne den Agenten. `None`: nichts zu tun; `Some(None)`: die Variable entfernen.
+fn without_agent(current: &ToolOptions) -> Option<Option<String>> {
+    let ToolOptions::Value(v) = current else { return None };
+    if !v.split_whitespace().any(is_ours) {
+        return None;
+    }
+    let rest = v.split_whitespace().filter(|o| !is_ours(o)).collect::<Vec<_>>().join(" ");
+    Some((!rest.is_empty()).then_some(rest))
+}
+
+/// Der Stand vor dem Debuggen, soweit ocdeck ihn ändert; als JSON in der Annotation.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Before {
+    /// Der Container mit dem Agenten.
+    container: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replicas: Option<u64>,
+    /// Die Probes aus `PROBES`, wie sie vorher waren.
+    #[serde(flatten)]
+    probes: BTreeMap<String, Value>,
+}
+
+impl Remembered for Before {
+    const KEY: &'static str = "ocdeck/debug-before";
+
+    fn decode(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+
+    fn encode(&self) -> String {
+        rework::to_json(self)
+    }
+}
+
+/// Debuggt ocdeck gerade im Workload? Auch ohne Annotation, wenn ocdeck bis 0.6.0 den Agenten
+/// eingeschaltet hat.
+pub fn is_active(workload: &Value) -> bool {
+    Before::of(workload).is_some() || list(workload, "/spec/template/spec/containers").any(has_agent)
+}
+
+/// Schaltet den Agenten im Workload ein; seine Pods starten dabei neu, die JVM wartet auf den Debugger.
+pub async fn enable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
+    let workload = w.get(oc).await?;
+    if kube::annotation(&workload, rework::REDIRECT).is_some() {
+        return Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."));
+    }
+    let container = kube::app_container(&workload)?;
+    let current = tool_options(container);
+    if current == ToolOptions::Unset {
+        let pods = w.ready_pods(oc, &workload).await.unwrap_or_default();
+        if set_elsewhere(oc, w, container, pods.first()).await {
+            return Err(Error::invalid(
+                "JAVA_TOOL_OPTIONS kommt im Container aus dem Image oder über envFrom. Ein eigener Wert würde ihn verdecken, deshalb ändert ocdeck nichts.",
+            ));
+        }
+    }
+    let options = with_agent(&current)?;
+    rework::apply(oc, w, &start_patch(&workload, container, options.as_deref())).await
+}
+
+/// Nimmt den Agenten heraus und stellt den Stand von vor dem Debuggen wieder her; die Pods starten
+/// dabei neu.
+pub async fn disable(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
+    rework::undo(oc, w, stop_patch).await
+}
+
+/// Der Patch (Strategic Merge) zum Einschalten: Agent in `JAVA_TOOL_OPTIONS` (`options`, falls
+/// er noch fehlt), ohne Liveness- und Startup-Probe, ein Pod, und der alte Stand in der Annotation.
+/// Steht die Annotation schon da, bleibt sie: Sie hält den Stand von vor dem ersten Einschalten.
+fn start_patch(workload: &Value, container: &Value, options: Option<&str>) -> Value {
+    let name = text(container, "/name").unwrap_or_default();
+    let replicas = kube::u64_at(workload, "/spec/replicas");
+    let mut c = json!({"name": name});
+    for key in PROBES {
+        c[key] = Value::Null;
+    }
+    if let Some(v) = options {
+        c["env"] = json!([rework::set_env(VAR, Some(v))]);
+    }
+    let mut patch = json!({"spec": {"template": {"spec": {"containers": [c]}}}});
+    if replicas.is_some_and(|r| r != 1) {
+        patch["spec"]["replicas"] = json!(1);
+    }
+    if Before::of(workload).is_none() {
+        let old = Before { container: name, replicas: replicas.filter(|r| *r != 1), probes: rework::save_fields(container, &PROBES) };
+        old.remember(&mut patch);
+    }
+    patch
+}
+
+/// Der Patch zum Beenden: Agent heraus, Probes und Anzahl der Pods wie vorher, Annotation weg.
+/// Ohne Annotation (eingeschaltet von ocdeck bis 0.6.0) nur der Agent. Findet sich weder der
+/// gemerkte Container noch einer mit dem Agenten, kommen trotzdem Anzahl und Annotation zurück.
+/// `None`: nichts zu tun.
+fn stop_patch(workload: &Value) -> Option<Value> {
+    let old = Before::of(workload);
+    let container = rework::container(workload, old.as_ref().map(|b| b.container.as_str()), has_agent);
+    if old.is_none() && container.is_none() {
+        return None;
+    }
+    let mut patch = json!({});
+    if let Some(b) = &old {
+        if let Some(r) = b.replicas {
+            patch["spec"]["replicas"] = json!(r);
+        }
+        Before::forget(&mut patch);
+    }
+    if let Some(container) = container {
+        let mut c = json!({"name": text(container, "/name").unwrap_or_default()});
+        if let Some(rest) = without_agent(&tool_options(container)) {
+            c["env"] = json!([rework::set_env(VAR, rest.as_deref())]);
+        }
+        if let Some(b) = &old {
+            rework::restore_fields(&mut c, &PROBES, &b.probes, container);
+        }
+        patch["spec"]["template"] = json!({"spec": {"containers": [c]}});
+    }
+    Some(patch)
+}
+
+/// Kommt `JAVA_TOOL_OPTIONS` im Container von woanders als aus `env`: aus einer ConfigMap oder einem
+/// Secret über `envFrom` oder aus dem Image? Gefragt wird zuerst der laufende Pod selbst; geht das
+/// nicht (kein `printenv` im Image, kein Recht auf `oc exec`), werden die Quellen von `envFrom`
+/// durchgesehen. Was im Image steht, bleibt dann unbemerkt.
+async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<&Value>) -> bool {
+    let name = str_at(container, "/name").unwrap_or_default();
+    if let Some(target) = pod.and_then(|pod| w.pod(pod, Some(name)).ok()) {
+        match oc.run(&target.exec(&[], &["printenv", VAR])).await {
+            Ok(value) => return !value.trim().is_empty(),
+            // printenv endet mit 1, wenn es die Variable nicht gibt.
+            Err(e) if e.message.ends_with("exit code 1") => return false,
+            // Sonst ließ sich nicht nachsehen; dann wenigstens die Quellen von envFrom prüfen.
+            Err(_) => {}
+        }
+    }
+    for source in list(container, "/envFrom") {
+        let Some(key) = VAR.strip_prefix(str_at(source, "/prefix").unwrap_or_default()) else { continue };
+        let (kind, source_name) = match (text(source, "/configMapRef/name"), text(source, "/secretRef/name")) {
+            (Some(n), _) => ("configmap", n),
+            (None, Some(n)) => ("secret", n),
+            _ => continue,
+        };
+        // Auch Namen aus dem Cluster prüfen: Als Argument an `oc` gälte einer mit `-` vorn als Option.
+        if !valid_resource_name(&source_name) {
+            continue;
+        }
+        // Nur die Schlüssel; Werte aus Secrets braucht es dafür nicht.
+        let keys = r#"go-template={{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}"#;
+        if let Ok(out) = oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["get", kind, &source_name], &["-o", keys])).await {
+            if out.lines().any(|l| l.trim() == key) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container(env: Value) -> Value {
+        json!({"name": "app", "env": env})
+    }
+
+    #[test]
+    fn the_agent_is_added_and_removed_without_touching_other_options() {
+        let none = tool_options(&container(json!([{"name": "OTHER", "value": "x"}])));
+        assert_eq!(none, ToolOptions::Unset);
+        assert_eq!(with_agent(&none).unwrap().as_deref(), Some(AGENT));
+
+        let heap = tool_options(&container(json!([{"name": "JAVA_TOOL_OPTIONS", "value": "-Xmx512m "}])));
+        let on = with_agent(&heap).unwrap().unwrap();
+        assert_eq!(on, format!("-Xmx512m {AGENT}"));
+        assert_eq!(without_agent(&ToolOptions::Value(on.clone())), Some(Some("-Xmx512m".into())));
+        assert_eq!(with_agent(&ToolOptions::Value(on)).unwrap(), None);
+
+        assert_eq!(without_agent(&ToolOptions::Value(AGENT.into())), Some(None));
+        assert_eq!(without_agent(&ToolOptions::Value("-Xmx1g".into())), None);
+        assert_eq!(without_agent(&ToolOptions::Unset), None);
+        assert!(AGENT.ends_with(&format!("address=127.0.0.1:{REMOTE_PORT}")));
+    }
+
+    #[test]
+    fn the_agent_of_0_6_0_is_recognized_and_replaced() {
+        let old = ToolOptions::Value(format!("-Xmx512m {OLD_AGENT}"));
+        assert!(has_agent(&container(json!([{"name": "JAVA_TOOL_OPTIONS", "value": OLD_AGENT}]))));
+        assert_eq!(with_agent(&old).unwrap(), Some(format!("-Xmx512m {AGENT}")));
+        assert_eq!(without_agent(&old), Some(Some("-Xmx512m".into())));
+    }
+
+    fn workload(replicas: u64, container: Value, annotations: Value) -> Value {
+        json!({"metadata": {"annotations": annotations}, "spec": {"replicas": replicas, "template": {"spec": {"containers": [container]}}}})
+    }
+
+    #[test]
+    fn starting_takes_out_the_probes_goes_to_one_pod_and_remembers_the_rest() {
+        let liveness = json!({"httpGet": {"path": "/actuator/health", "port": 8081}, "periodSeconds": 10});
+        let app = json!({"name": "app", "livenessProbe": liveness, "readinessProbe": {"tcpSocket": {"port": 8080}}});
+        let w = workload(3, app.clone(), json!({}));
+        let patch = start_patch(&w, &app, Some(AGENT));
+        let c = &patch["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(c["name"], "app");
+        assert_eq!(c["env"], json!([{"name": VAR, "value": AGENT, "valueFrom": null}]));
+        // null löscht beim Strategic Merge; die Readiness-Probe bleibt.
+        assert!(c["livenessProbe"].is_null() && c.get("livenessProbe").is_some() && c.get("readinessProbe").is_none());
+        assert_eq!(patch["spec"]["replicas"], 1);
+        let marked = workload(1, app.clone(), patch["metadata"]["annotations"].clone());
+        let old = Before::of(&marked).unwrap();
+        assert_eq!(old, Before { container: "app".into(), replicas: Some(3), probes: BTreeMap::from([("livenessProbe".into(), liveness)]) });
+
+        // Noch einmal eingeschaltet: Die Annotation mit dem ersten Stand bleibt.
+        let again = start_patch(&marked, &app, None);
+        assert!(again.get("metadata").is_none() && again["spec"].get("replicas").is_none());
+        assert!(again["spec"]["template"]["spec"]["containers"][0].get("env").is_none());
+    }
+
+    #[test]
+    fn stopping_restores_what_was_there() {
+        let liveness = json!({"tcpSocket": {"port": 8080}});
+        let app = json!({"name": "app", "livenessProbe": liveness});
+        let start = start_patch(&workload(2, app.clone(), json!({})), &app, Some(&format!("-Xmx1g {AGENT}")));
+        let debugging = json!({"name": "app", "env": [{"name": VAR, "value": format!("-Xmx1g {AGENT}")}]});
+        let w = workload(1, debugging, start["metadata"]["annotations"].clone());
+        let patch = stop_patch(&w).unwrap();
+        let c = &patch["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(c["env"], json!([{"name": VAR, "value": "-Xmx1g", "valueFrom": null}]));
+        assert_eq!(c["livenessProbe"], liveness);
+        // Eine Startup-Probe gab es vorher nicht; eine inzwischen gesetzte kommt wieder weg.
+        assert!(c["startupProbe"].is_null() && c.get("startupProbe").is_some());
+        assert_eq!(patch["spec"]["replicas"], 2);
+        assert!(patch["metadata"]["annotations"][Before::KEY].is_null());
+
+        // Hat jemand inzwischen eine andere Probe gesetzt, ersetzt die alte sie ganz, statt sich mit
+        // ihr zu mischen.
+        let other = json!({"httpGet": {"path": "/health", "port": 8081}});
+        let changed = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": AGENT}], "livenessProbe": other}), start["metadata"]["annotations"].clone());
+        let c = &stop_patch(&changed).unwrap()["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(c["livenessProbe"], json!({"tcpSocket": {"port": 8080}, "$patch": "replace"}));
+
+        // Nur der Agent stand in der Variablen: Sie kommt ganz weg.
+        let alone = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": AGENT}]}), start["metadata"]["annotations"].clone());
+        assert_eq!(stop_patch(&alone).unwrap()["spec"]["template"]["spec"]["containers"][0]["env"], json!([{"name": VAR, "$patch": "delete"}]));
+        // Eingeschaltet von 0.6.0, ohne Annotation: nur den Agenten heraus.
+        let legacy = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": OLD_AGENT}]}), json!({}));
+        let p = stop_patch(&legacy).unwrap();
+        assert!(p.get("metadata").is_none() && p["spec"].get("replicas").is_none());
+        // Nichts von ocdeck da: nichts zu tun.
+        assert_eq!(stop_patch(&workload(1, json!({"name": "app"}), json!({}))), None);
+
+        // Der vermerkte Container heißt inzwischen anders: Es gilt der mit dem Agenten.
+        let marks = start["metadata"]["annotations"].clone();
+        let renamed = workload(1, json!({"name": "api", "env": [{"name": VAR, "value": AGENT}]}), marks.clone());
+        let p = stop_patch(&renamed).unwrap();
+        assert_eq!(
+            p["spec"]["template"]["spec"]["containers"][0],
+            json!({"name": "api", "env": [{"name": VAR, "$patch": "delete"}], "livenessProbe": liveness, "startupProbe": null})
+        );
+        assert_eq!(p["spec"]["replicas"], 2);
+        // Auch der ist weg: Anzahl und Annotation kommen trotzdem zurück.
+        let gone = workload(1, json!({"name": "api"}), marks);
+        assert_eq!(stop_patch(&gone).unwrap(), json!({"metadata": {"annotations": {Before::KEY: null}}, "spec": {"replicas": 2}}));
+    }
+
+    #[test]
+    fn foreign_settings_are_left_alone() {
+        let from_map = tool_options(&container(json!([{"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"configMapKeyRef": {"name": "jvm", "key": "opts"}}}])));
+        assert_eq!(from_map, ToolOptions::FromSource);
+        assert!(with_agent(&from_map).is_err());
+        let other_agent = ToolOptions::Value("-agentlib:jdwp=transport=dt_socket,server=y,address=*:8000".into());
+        assert!(with_agent(&other_agent).is_err());
+        assert!(!has_agent(&container(json!([{"name": "JAVA_TOOL_OPTIONS", "value": "-agentlib:jdwp=transport=dt_socket,address=*:5005"}]))));
+    }
+}

@@ -1,4 +1,21 @@
-// Spiegelt die JSON-Formen der lokalen Schnittstelle (src/server.rs).
+// Spiegelt die JSON-Formen, die Kern (src/) und Oberfläche über die lokale Schnittstelle austauschen.
+
+/** Die Art eines Fehlers, den der Kern meldet (`ErrorKind` in src/error.rs). */
+export type ErrorKind =
+  | 'not_installed'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'unreachable'
+  | 'unknown_resource'
+  | 'not_found'
+  | 'no_pod'
+  | 'conflict'
+  | 'other'
+  | 'invalid'
+  | 'token'
+  | 'protected'
+  | 'missing'
+  | 'io';
 
 export type ContextInfo = {
   name: string;
@@ -8,8 +25,6 @@ export type ContextInfo = {
   namespace: string | null;
   current: boolean;
 };
-
-export type NamespaceInfo = { name: string; display_name: string | null; phase: string };
 
 export type Severity = 'ok' | 'warn' | 'error';
 
@@ -32,21 +47,13 @@ export type ContainerDetail = {
   init: boolean;
   ready: boolean;
   restarts: number;
+  /** Zum Anzeigen, z. B. „läuft“ oder „wartet: CrashLoopBackOff“; `severity` sagt, ob das in Ordnung ist. */
   state: string;
+  severity: Severity;
   last: Termination | null;
 };
 
-export type PodDetail = {
-  name: string;
-  status: string;
-  severity: Severity;
-  ready: string;
-  restarts: number;
-  created: string | null;
-  node: string | null;
-  workload: string | null;
-  containers: ContainerDetail[];
-};
+export type PodDetail = PodInfo & { node: string | null; containers: ContainerDetail[] };
 
 export type EventInfo = { warning: boolean; reason: string; message: string; count: number; time: string | null };
 
@@ -60,13 +67,18 @@ export type Diagnosis = {
   logs: { container: string; previous: boolean } | null;
 };
 
+/** Ein Workload, wie der Kern ihn in Anfragen und Antworten nennt; `target` etwa `deployment/orders-api`. */
+export type WorkloadRef = { context: string; namespace: string; target: string };
+
 export type WorkloadInfo = {
   kind: 'deploy' | 'sts' | 'dc';
   name: string;
+  /** So nennt ihn ein `WorkloadRef`. */
+  target: string;
   replicas: number;
   ready: number;
   images: string[];
-  /** Läuft der Debug-Agent von ocdeck in den Pods? */
+  /** Steht der Debug-Agent von ocdeck im Pod-Template? Die laufenden Pods können noch die alten sein. */
   debug: boolean;
   /** Hat ocdeck `/actuator/loggers` freigegeben? */
   loggers_exposed: boolean;
@@ -88,8 +100,14 @@ export type LocalLink = { namespace: string; service: string; port: number; loca
 /** Ein Name aus dem Cluster, den die App behält (Kafka); ocdeck leitet ihn an `link` weiter. */
 export type LocalHost = { host: string; port: number; link: LocalLink };
 
+/**
+ * Woher eine Variable kommt: `env` des Workloads, eine ConfigMap, ein Secret, Angaben zum Pod
+ * (`fieldRef`, `resourceFieldRef`), oder ocdeck legt sie an; `why` sagt dann wofür.
+ */
+export type LocalOrigin = { kind: 'workload' | 'pod' } | { kind: 'config_map' | 'secret'; name: string } | { kind: 'ocdeck'; why: string };
+
 /** `pod_value`: der Wert im Pod, wenn ocdeck ihn für den Rechner angepasst hat. */
-export type LocalVar = { name: string; value: string; source: string; secret: boolean; changed: boolean; pod_value?: string };
+export type LocalVar = { name: string; value: string; origin: LocalOrigin; secret: boolean; changed: boolean; pod_value?: string };
 
 /** Was ocdeck aus dem Pod nicht übernimmt. */
 export type LocalSkipped = { name: string; reason: string };
@@ -98,10 +116,7 @@ export type LocalSkipped = { name: string; reason: string };
 export type LocalNote = { about: string; text: string };
 
 /** Ein gemerkter lokaler Start. `ports`: Ports der App im Pod, die lokal anders liegen. */
-export type LocalSetup = {
-  context: string;
-  namespace: string;
-  target: string;
+export type LocalSetup = WorkloadRef & {
   project: string;
   main_class: string;
   module: string;
@@ -109,13 +124,17 @@ export type LocalSetup = {
   ports: Record<string, number>;
 };
 
+/** Ein Ordner auf dem Rechner; `short` zum Anzeigen, mit `~` für den Benutzerordner. */
+export type Folder = { path: string; short: string };
+
 /** Was ein lokaler Start übernähme. */
 export type LocalPreview = {
   id: string;
   setup: LocalSetup | null;
   vars: LocalVar[];
   files: { pod_path: string; secret: boolean }[];
-  links: LocalLink[];
+  /** `vars`: die Variablen, deren Adressen über den Forward gehen. */
+  links: (LocalLink & { vars: string[] })[];
   hosts: LocalHost[];
   skipped: LocalSkipped[];
   notes: LocalNote[];
@@ -127,10 +146,10 @@ export type LocalPreview = {
   /** Zuletzt in IntelliJ geöffnete Projekte. */
   projects: string[];
   env_file: string;
-  /** Hier liegen die Kopien der Dateien aus dem Pod. */
-  files_dir: string;
-  /** Derselbe Ordner zum Anzeigen, der Benutzerordner als `~`. */
-  files_dir_short: string;
+  /** Der Ordner des lokalen Starts. */
+  dir: Folder;
+  /** Darin die Kopien der Dateien aus dem Pod. */
+  files_dir: Folder;
 };
 
 export type LocalProject = { main_class: string; module: string };
@@ -138,19 +157,19 @@ export type LocalProject = { main_class: string; module: string };
 export type LocalSetupResult = { id: string; setup: LocalSetup; written: string[]; env_file: string; run_config: string };
 
 /** Ein vorbereiteter lokaler Start in diesem ocdeck. */
-export type LocalRun = {
+export type LocalRun = WorkloadRef & {
   id: string;
-  context: string;
-  namespace: string;
-  target: string;
   env_file: string;
   links: (LocalLink & { forward_id: string })[];
+  hosts: LocalHost[];
   redirect: {
     phase: 'starting' | 'waiting' | 'active';
     /** [Port im Pod, Port auf dem Rechner] */
     ports: [number, number][];
     stopped_only: boolean;
     forward_id: string;
+    /** Wer umgeleitet hat. */
+    user: string;
     since_ms: number;
     app_seen_ms: number | null;
     served: number;
@@ -161,10 +180,7 @@ export type LocalRun = {
 };
 
 /** Eine Debug-Sitzung: Forward zum Agenten, die IDE wartet auf `port`. */
-export type DebugSession = {
-  context: string;
-  namespace: string;
-  target: string;
+export type DebugSession = WorkloadRef & {
   port: number;
   forward_id: string;
   /** `foreign`: Auf dem Port lauscht ein Programm, das kein Debugger ist. */
@@ -183,7 +199,7 @@ export type LoggersReply =
   | { state: 'error'; exposed: true; message: string };
 
 export type ConfigMapInfo = { name: string; data: Record<string, string> };
-export type SecretInfo = { name: string; kind: string; keys: string[] };
+export type SecretInfo = { name: string; keys: string[] };
 export type SecretValue = { text: string | null; bytes: number };
 
 export type LogLine = { pod: string; container: string; time: string | null; text: string };
@@ -192,8 +208,8 @@ export type LogMessage = ({ type: 'line' } & LogLine) | { type: 'end'; pod: stri
 export type Favorite = { context: string; namespace: string };
 export type Settings = { protected_contexts: string[]; favorites: Favorite[]; notifications: boolean; restore: boolean };
 
-export type ServicePort = { name: string | null; port: number; target_port: string; protocol: string };
-export type ServiceInfo = { name: string; kind: string; ports: ServicePort[] };
+export type ServicePort = { name: string | null; port: number };
+export type ServiceInfo = { name: string; ports: ServicePort[] };
 export type RouteInfo = { name: string; url: string; service: string | null };
 
 export type Forward = {
@@ -212,7 +228,7 @@ export type Profile = {
   context: string;
   namespace: string;
   forwards: Forward[];
-  /** Block für die application.properties; Platzhalter für Secrets stehen noch darin. */
+  /** Block für die application.properties; Platzhalter für Secrets und ConfigMaps stehen noch darin. */
   properties: string;
   /** Datei, in die der Block beim Start geschrieben wird (leer = keine). */
   properties_file: string;
@@ -288,5 +304,5 @@ export type ServerEvent =
   | { type: 'settings' }
   | { type: 'debug' }
   | { type: 'local' }
-  | { type: 'notice'; data: { text: string; problem: boolean } }
+  | { type: 'notice'; data: { text: string } }
   | { type: 'resync' };

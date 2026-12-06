@@ -2,8 +2,12 @@
   // Nimmt ein geteiltes Profil an: die Zeile aus dem Chat oder die Profildatei.
   // Danach öffnet sich der Editor; gespeichert wird erst, wenn der Empfänger das Profil gesehen hat.
   import { onMount } from 'svelte';
+  import { importShared } from './draft';
+  import { dropzone } from './dropzone';
+  import Modal from './Modal.svelte';
   import { parseShared } from './share';
-  import { importShared, ui } from './state.svelte';
+
+  let { onclose }: { onclose: () => void } = $props();
 
   let text = $state('');
   let problem = $state<string | null>(null);
@@ -13,12 +17,10 @@
 
   onMount(() => area?.focus());
 
-  const close = () => (ui.importing = false);
-
   function take(input: string) {
     try {
       importShared(parseShared(input));
-      close();
+      onclose();
     } catch (e) {
       problem = e instanceof Error ? e.message : String(e);
     }
@@ -35,32 +37,14 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={(e) => e.target === e.currentTarget && close()}>
+<Modal {onclose}>
   <div
-    class="importwin"
+    class="win importwin"
     class:drag={dragging}
     role="dialog"
     aria-label="Profil importieren"
     tabindex="-1"
-    ondragover={(e) => {
-      e.preventDefault();
-      dragging = true;
-    }}
-    ondragleave={(e) => {
-      // Auch der Wechsel auf ein Element im Fenster meldet sich hier; weg ist die Datei erst
-      // außerhalb. Gemessen an der Position, denn wohin es geht, nennt nicht jeder Browser.
-      const box = e.currentTarget.getBoundingClientRect();
-      const inside = e.clientX > box.left && e.clientX < box.right && e.clientY > box.top && e.clientY < box.bottom;
-      if (!inside) dragging = false;
-    }}
-    ondrop={(e) => {
-      e.preventDefault();
-      dragging = false;
-      void fromFile(e.dataTransfer?.files[0]);
-    }}
+    {@attach dropzone({ over: (on) => (dragging = on), drop: (data) => void fromFile(data.files[0]) })}
   >
     <form
       onsubmit={(e) => {
@@ -94,9 +78,35 @@
           onchange={(e) => void fromFile(e.currentTarget.files?.[0])}
         />
         <span class="sp"></span>
-        <button type="button" class="btn" onclick={close}>Abbrechen</button>
+        <button type="button" class="btn" onclick={onclose}>Abbrechen</button>
         <button class="btn pri" disabled={!text.trim()}>Weiter</button>
       </div>
     </form>
   </div>
-</div>
+</Modal>
+
+<style>
+  .importwin {
+    width: min(560px, calc(100vw - 32px));
+    padding: 18px 20px;
+    border: 1px dashed transparent;
+  }
+  .importwin form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .importwin.drag {
+    border-color: var(--accent);
+  }
+  .importwin p {
+    margin: 0;
+    line-height: 1.45;
+  }
+  .importwin textarea {
+    height: auto;
+    padding: 8px 10px;
+    resize: vertical;
+    word-break: break-all;
+  }
+</style>

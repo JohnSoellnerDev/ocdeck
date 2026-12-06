@@ -1,13 +1,17 @@
 <script lang="ts">
   // Details zu einem Pod: oben die wahrscheinliche Ursache, wenn er nicht läuft, darunter die Container mit
   // Zustand und dem Ende des vorherigen Laufs, zuletzt die Ereignisse.
-  import { untrack } from 'svelte';
-  import { api } from './api';
+  import { api, ApiError } from './api';
+  import ConfirmButton from './ConfirmButton.svelte';
+  import { attempt, errorText, notify } from './feedback.svelte';
+  import { age, imageTag, SEVERITY_TONE, statusClass } from './format';
   import Icon from './Icon.svelte';
-  import { age, attempt, describe, imageTag, isProtected, notify, showLogs, ui } from './state.svelte';
+  import { isProtected, showLogs, ui } from './state.svelte';
   import type { Diagnosis, EventInfo, PodDetail } from './types';
 
   let { context, namespace, name, reload }: { context: string; namespace: string; name: string; reload: () => void } = $props();
+
+  const REFRESH_MS = 5000;
 
   let detail = $state<PodDetail | null>(null);
   let events = $state<EventInfo[]>([]);
@@ -15,25 +19,17 @@
   /** Letzte Log-Zeilen des Containers, den die Diagnose nennt. */
   let tail = $state<string[]>([]);
   let problem = $state<string | null>(null);
-  let confirmDelete = $state(false);
   let now = $state(Date.now());
 
   const locked = $derived(isProtected(context));
-  const tone = $derived(detail ? (detail.severity === 'error' ? 'err' : detail.severity) : 'mut');
+  const tone = $derived(detail ? SEVERITY_TONE[detail.severity] : 'mut');
 
   $effect(() => {
     const pod = name;
     let current = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     // Die Zeilen eines beendeten Laufs ändern sich nicht mehr; sie kommen nur neu, wenn sich der Lauf ändert.
     let tailFor = '';
-    untrack(() => {
-      detail = null;
-      events = [];
-      diagnosis = null;
-      tail = [];
-      problem = null;
-      confirmDelete = false;
-    });
     const loadTail = async (want: NonNullable<Diagnosis['logs']>, key: string) => {
       try {
         const r = await api.logTail(context, namespace, pod, want.container, want.previous);
@@ -56,32 +52,35 @@
         if (key !== tailFor) {
           tailFor = key;
           tail = [];
-          if (want) void loadTail(want, key);
+          if (want) await loadTail(want, key);
         } else if (want && !want.previous) {
           // Der Container läuft noch und schreibt weiter.
-          void loadTail(want, key);
+          await loadTail(want, key);
         }
       } catch (e) {
         if (!current) return;
-        const p = describe(e);
-        problem = p.kind === 'not_found' ? 'Diesen Pod gibt es nicht mehr.' : p.title;
+        problem = e instanceof ApiError && e.kind === 'not_found' ? 'Diesen Pod gibt es nicht mehr.' : errorText(e);
       }
     };
-    void load();
-    const timer = setInterval(load, 5000);
+    // Erst nach der Antwort wieder fragen; bei einem langsamen Cluster überholten sich die Anfragen sonst.
+    const poll = async () => {
+      await load();
+      if (current) timer = setTimeout(poll, REFRESH_MS);
+    };
+    void poll();
     return () => {
       current = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   });
 
   function open(view: 'files' | 'shell') {
     if (!detail) return;
-    ui[view] = { context, namespace, pod: name, containers: detail.containers.filter((c) => !c.init).map((c) => c.name) };
+    const containers = detail.containers.filter((c) => !c.init).map((c) => c.name);
+    ui.dialog = { kind: view, session: { context, namespace, pod: name, containers } };
   }
 
   async function remove() {
-    confirmDelete = false;
     if (await attempt(() => api.deletePod(context, namespace, name))) {
       notify('Pod wird gelöscht');
       ui.pod = null;
@@ -122,13 +121,7 @@
       {#if !locked}
         <button class="btn sm" onclick={() => open('shell')}>Shell</button>
         <span class="sp"></span>
-        {#if confirmDelete}
-          <button class="btn sm danger" onclick={remove}>Wirklich löschen?</button>
-        {:else}
-          <button class="icon" aria-label="Pod löschen" title="Pod löschen" onclick={() => (confirmDelete = true)}>
-            <Icon name="trash" size={14} />
-          </button>
-        {/if}
+        <ConfirmButton icon="trash" label="Pod löschen" confirm="Wirklich löschen?" danger onconfirm={remove} />
       {/if}
     </div>
 
@@ -139,7 +132,7 @@
           {#if c.init}<span class="faint">init</span>{/if}
           <span class="faint ell" title={c.image}>{imageTag(c.image)}</span>
           <span class="sp"></span>
-          <span class={c.state === 'läuft' ? 'mut' : c.state.startsWith('beendet: Completed') ? 'mut' : 'warn'}>{c.state}</span>
+          <span class={statusClass(c.severity)}>{c.state}</span>
         </div>
         {#if c.last}
           <div class="last">
@@ -165,3 +158,86 @@
     {/if}
   {/if}
 </aside>
+
+<style>
+  .panel {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(440px, 100%);
+    padding: 22px 22px 28px;
+    border-left: 1px solid var(--line);
+    background: var(--bg);
+    box-shadow: -14px 0 34px rgba(0, 0, 0, 0.1);
+    overflow: auto;
+  }
+  .wrap {
+    font-size: var(--fs-base);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .actions {
+    flex-wrap: wrap;
+  }
+  .cont {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  .last {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .panel .code {
+    max-height: 170px;
+    font-size: var(--fs-xs);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .panel > .label {
+    padding-top: 8px;
+  }
+  .why {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-left: 3px solid currentColor;
+    border-radius: 0 var(--r-lg) var(--r-lg) 0;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+  }
+  .why > * {
+    color: var(--fg);
+  }
+  .why > .mut {
+    color: var(--fg2);
+  }
+  .why > .faint {
+    margin-top: 4px;
+    color: var(--fg3);
+    font-size: var(--fs-sm);
+  }
+  .why .code {
+    background: var(--bg);
+  }
+  .ev {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+  .evmsg {
+    flex-basis: 100%;
+    color: var(--fg2);
+    overflow-wrap: anywhere;
+  }
+</style>

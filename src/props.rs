@@ -11,13 +11,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use base64::Engine;
 use serde_json::Value;
 
 use crate::{
     disk,
-    oc::{Oc, OcError},
-    profiles::{valid_resource_name, Profile},
+    kube::{self, valid_resource_name},
+    oc::Oc,
+    profiles::Profile,
+    Error,
 };
 
 /// Erste Zeile jeder von ocdeck geschriebenen Datei. Daran erkennt ocdeck seine eigenen Dateien wieder.
@@ -44,7 +45,7 @@ fn is_key(s: &str) -> bool {
 
 /// Findet alle Platzhalter für Secrets und ConfigMaps. Fehlerhaft geschriebene sind ein Fehler,
 /// damit sie nicht unbemerkt als Text in der Datei landen.
-pub fn lookups(text: &str) -> Result<Vec<Lookup>, String> {
+pub fn lookups(text: &str) -> Result<Vec<Lookup>, Error> {
     let mut found = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find('{') {
@@ -60,12 +61,12 @@ pub fn lookups(text: &str) -> Result<Vec<Lookup>, String> {
             rest = &after[1..];
             continue;
         };
-        let end = after.find('}').ok_or_else(|| format!("Platzhalter ohne schließende Klammer: {after}"))?;
+        let end = after.find('}').ok_or_else(|| Error::invalid(format!("Platzhalter ohne schließende Klammer: {after}")))?;
         let token = &after[..=end];
         let (name, key) = after[prefix..end]
             .split_once('/')
             .filter(|(name, key)| valid_resource_name(name) && is_key(key))
-            .ok_or_else(|| format!("Ungültiger Platzhalter {token}. Erwartet wird z. B. {{secret:postgres-credentials/password}}."))?;
+            .ok_or_else(|| Error::invalid(format!("Ungültiger Platzhalter {token}. Erwartet wird z. B. {{secret:postgres-credentials/password}}.")))?;
         found.push(Lookup { source, name: name.to_string(), key: key.to_string(), token: token.to_string() });
         rest = &after[end + 1..];
     }
@@ -78,49 +79,33 @@ pub struct Resolved {
     pub sensitive: bool,
 }
 
-fn object_data(json: &str, source: Source) -> Result<HashMap<String, String>, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("Unerwartete Ausgabe von oc: {e}"))?;
-    let mut out = HashMap::new();
-    for (key, value) in v.get("data").and_then(Value::as_object).into_iter().flatten() {
-        let Some(raw) = value.as_str() else { continue };
-        let text = match source {
-            Source::ConfigMap => raw.to_string(),
-            Source::Secret => {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(raw)
-                    .map_err(|_| format!("Der Wert von „{key}“ ist nicht lesbar kodiert."))?;
-                match String::from_utf8(bytes) {
-                    Ok(t) => t,
-                    // Binäre Werte (Zertifikate, Keystores) passen nicht in eine Property-Zeile.
-                    Err(_) => continue,
-                }
-            }
-        };
-        out.insert(key.clone(), text);
+fn object_data(v: &Value, source: Source) -> HashMap<String, String> {
+    match source {
+        Source::ConfigMap => kube::text_pairs(v, "/data").into_iter().collect(),
+        // Binäre Werte (Zertifikate, Keystores) passen nicht in eine Property-Zeile.
+        Source::Secret => kube::secret_data(v).into_iter().filter_map(|(k, bytes)| Some((k, String::from_utf8(bytes).ok()?))).collect(),
     }
-    Ok(out)
 }
 
 /// Setzt Ports und die Werte aus dem Cluster ein.
-pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, OcError> {
+pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, Error> {
     let preview = profile.properties();
-    let wanted = lookups(&preview).map_err(OcError::other)?;
-    let ns = format!("--namespace={}", profile.namespace);
+    let wanted = lookups(&preview)?;
     let mut cache: HashMap<(Source, String), HashMap<String, String>> = HashMap::new();
     let mut text = preview;
     for lookup in &wanted {
         let id = (lookup.source, lookup.name.clone());
         if !cache.contains_key(&id) {
             let kind = if lookup.source == Source::Secret { "secret" } else { "configmap" };
-            let json = oc.run(Some(&profile.context), &["get", kind, &lookup.name, &ns, "-o", "json"]).await?;
-            cache.insert(id.clone(), object_data(&json, lookup.source).map_err(OcError::other)?);
+            let object = kube::get_json(oc, &profile.context, &profile.namespace, &[kind, &lookup.name]).await?;
+            cache.insert(id.clone(), object_data(&object, lookup.source));
         }
         let value = cache[&id]
             .get(&lookup.key)
-            .ok_or_else(|| OcError::other(format!("{} hat keinen als Text lesbaren Schlüssel „{}“.", lookup.name, lookup.key)))?;
+            .ok_or_else(|| Error::other(format!("{} hat keinen als Text lesbaren Schlüssel „{}“.", lookup.name, lookup.key)))?;
         let value = value.trim_end_matches(['\r', '\n']);
         if value.contains('\n') {
-            return Err(OcError::other(format!("Der Wert von {} ist mehrzeilig und passt nicht in eine Property.", lookup.token)));
+            return Err(Error::other(format!("Der Wert von {} ist mehrzeilig und passt nicht in eine Property.", lookup.token)));
         }
         text = text.replace(&lookup.token, value);
     }
@@ -129,48 +114,59 @@ pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, OcError> {
 
 /// `~/…` auf den Benutzerordner abbilden; sonst muss der Pfad absolut sein.
 /// Auf Windows heißt das `C:\…` oder `\\server\…`, und `~\…` geht auch.
-pub fn expand_path(path: &str) -> Result<PathBuf, String> {
+pub fn expand_path(path: &str) -> Result<PathBuf, Error> {
     let path = path.trim();
     let in_home = path.strip_prefix("~/").or_else(|| if cfg!(windows) { path.strip_prefix("~\\") } else { None });
     if let Some(rest) = in_home {
-        return dirs::home_dir().map(|h| h.join(rest)).ok_or_else(|| "Der Benutzerordner ist nicht bekannt.".to_string());
+        return dirs::home_dir().map(|h| h.join(rest)).ok_or_else(|| Error::io("Der Benutzerordner ist nicht bekannt."));
     }
     if Path::new(path).is_absolute() {
         return Ok(PathBuf::from(path));
     }
     if cfg!(windows) {
-        Err("Der Dateipfad muss vollständig sein (etwa C:\\…) oder mit ~\\ beginnen.".into())
+        Err(Error::invalid("Der Dateipfad muss vollständig sein (etwa C:\\…) oder mit ~\\ beginnen."))
     } else {
-        Err("Der Dateipfad muss mit / oder ~/ beginnen.".into())
+        Err(Error::invalid("Der Dateipfad muss mit / oder ~/ beginnen."))
     }
 }
 
+/// Löst die Platzhalter auf und schreibt den Block in die Properties-Datei des Profils.
+pub async fn write(oc: &Oc, profile: &Profile) -> Result<PathBuf, Error> {
+    if profile.properties_file.is_empty() {
+        return Err(Error::invalid("Für dieses Profil ist keine Properties-Datei eingetragen."));
+    }
+    let resolved = resolve(oc, profile).await?;
+    write_file(&profile.properties_file, &profile.name, &resolved.text, resolved.sensitive)
+}
+
 /// Schreibt den Block in die Datei. Eine vorhandene Datei wird nur ersetzt, wenn sie von ocdeck stammt.
-pub fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Result<PathBuf, String> {
+fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Result<PathBuf, Error> {
     let target = expand_path(path)?;
-    let err = |e: io::Error| format!("{} lässt sich nicht schreiben: {e}", target.display());
+    let err = |e: io::Error| disk::cannot_write(&target, e);
     match fs::File::open(&target) {
         Ok(existing) => {
             let mut first = String::new();
             io::BufReader::new(existing).read_line(&mut first).map_err(err)?;
             if !first.starts_with(MARKER) {
-                return Err(format!(
+                return Err(Error::invalid(format!(
                     "{} gibt es schon und stammt nicht von ocdeck. Bitte einen anderen Dateinamen wählen.",
                     target.display()
-                ));
+                )));
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(err(e)),
     }
     let content = format!("{MARKER} Profil „{profile_name}“. Wird bei jedem Start neu geschrieben.\n{body}\n");
-    disk::replace(&target, content.as_bytes(), sensitive).map_err(err)?;
+    disk::replace(&target, content.as_bytes(), sensitive)?;
     Ok(target)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk::TempDir;
+    use serde_json::json;
 
     #[test]
     fn placeholders_are_found_and_malformed_ones_rejected() {
@@ -187,18 +183,17 @@ mod tests {
 
     #[test]
     fn secrets_are_decoded_and_binary_values_skipped() {
-        let json = r#"{"data":{"password":"czNjcjN0Cg==","keystore":"//79/A=="}}"#;
-        let data = object_data(json, Source::Secret).unwrap();
+        let json = json!({"data": {"password": "czNjcjN0Cg==", "keystore": "//79/A=="}});
+        let data = object_data(&json, Source::Secret);
         assert_eq!(data.get("password").map(String::as_str), Some("s3cr3t\n"));
         assert!(!data.contains_key("keystore"));
-        let cm = object_data(r#"{"data":{"LOG_LEVEL":"INFO"}}"#, Source::ConfigMap).unwrap();
+        let cm = object_data(&json!({"data": {"LOG_LEVEL": "INFO"}}), Source::ConfigMap);
         assert_eq!(cm["LOG_LEVEL"], "INFO");
     }
 
     #[test]
     fn only_files_written_by_ocdeck_are_replaced() {
-        let dir = std::env::temp_dir().join(format!("ocdeck-props-{}", uuid::Uuid::new_v4().simple()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("props");
         let own = dir.join("application-local.properties");
         let own_path = own.to_str().unwrap();
         write_file(own_path, "SIT", "a=1", false).unwrap();
@@ -209,11 +204,10 @@ mod tests {
         let foreign = dir.join("application.properties");
         fs::write(&foreign, "spring.application.name=payments\n").unwrap();
         let refused = write_file(foreign.to_str().unwrap(), "SIT", "a=1", false).unwrap_err();
-        assert!(refused.contains("stammt nicht von ocdeck"), "{refused}");
+        assert!(refused.message.contains("stammt nicht von ocdeck"), "{refused}");
         assert_eq!(fs::read_to_string(&foreign).unwrap(), "spring.application.name=payments\n");
 
         assert!(write_file("relativ/pfad.properties", "SIT", "a=1", false).is_err());
         assert!(write_file(dir.join("gibt/es/nicht.properties").to_str().unwrap(), "SIT", "a=1", false).is_err());
-        fs::remove_dir_all(dir).unwrap();
     }
 }

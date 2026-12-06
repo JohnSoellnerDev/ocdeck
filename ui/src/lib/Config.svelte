@@ -1,9 +1,9 @@
 <script lang="ts">
   // ConfigMaps und Secrets eines Namespace. Secret-Werte holt erst ein Klick auf das Auge.
-  import { untrack } from 'svelte';
   import { api } from './api';
+  import { attempt, copyText, errorText } from './feedback.svelte';
   import Icon from './Icon.svelte';
-  import { attempt, copyText, describe } from './state.svelte';
+  import { latest } from './latest';
   import type { ConfigMapInfo, SecretInfo } from './types';
 
   let { context, namespace, refresh }: { context: string; namespace: string; refresh: number } = $props();
@@ -17,20 +17,22 @@
 
   $effect(() => {
     const [c, n] = [context, namespace];
+    // Steigt bei jedem Neuladen des Namespace (`reload` im Explorer); gelesen, damit dann auch die
+    // Konfiguration neu kommt.
     void refresh;
-    let current = true;
-    untrack(() => (revealed = {}));
-    Promise.allSettled([api.configmaps(c, n), api.secrets(c, n)]).then(([maps, secs]) => {
-      if (!current) return;
-      const failed: string[] = [];
-      if (maps.status === 'fulfilled') configmaps = maps.value.configmaps;
-      else failed.push(`ConfigMaps: ${describe(maps.reason).title}`);
-      if (secs.status === 'fulfilled') secrets = secs.value.secrets;
-      else failed.push(`Secrets: ${describe(secs.reason).title}`);
-      problems = failed;
-      loaded = true;
-    });
-    return () => (current = false);
+    revealed = {};
+    return latest(
+      () => Promise.allSettled([api.configmaps(c, n), api.secrets(c, n)]),
+      ([maps, secs]) => {
+        const failed: string[] = [];
+        if (maps.status === 'fulfilled') configmaps = maps.value.configmaps;
+        else failed.push(`ConfigMaps: ${errorText(maps.reason)}`);
+        if (secs.status === 'fulfilled') secrets = secs.value.secrets;
+        else failed.push(`Secrets: ${errorText(secs.reason)}`);
+        problems = failed;
+        loaded = true;
+      },
+    );
   });
 
   async function reveal(name: string, key: string) {

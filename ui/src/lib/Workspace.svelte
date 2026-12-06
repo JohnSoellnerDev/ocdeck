@@ -1,37 +1,32 @@
 <script lang="ts">
   // Ein Profil: seine Forwards mit Schalter und Zustand, darunter der Block für die application.properties.
   import { inApp } from './api';
+  import { duplicateProfile, editProfile, emptyForward } from './draft';
+  import { dismiss } from './dismiss';
+  import { attempt, Busy, copyText } from './feedback.svelte';
+  import { forwardLabel, STATE_LABEL, STATE_TONE } from './format';
   import Icon from './Icon.svelte';
   import {
-    STATE_LABEL,
-    STATE_TONE,
-    attempt,
     copyProperties,
-    copyText,
     deleteProfile,
-    duplicateProfile,
-    editProfile,
-    emptyForward,
-    forwardLabel,
     forwardOn,
     forwardState,
+    openExternal,
     profileRunning,
+    saveProfileFile,
+    shareProfile,
     toggleForward,
     toggleProfile,
     ui,
-    openExternal,
-    saveProfileFile,
-    shareProfile,
     writeProperties,
   } from './state.svelte';
   import type { Profile } from './types';
 
   let { profile }: { profile: Profile } = $props();
 
-  let busy = $state(false);
+  const busy = new Busy();
   let menu = $state(false);
   let confirmDelete = $state(false);
-  let menuWrap = $state<HTMLElement>();
 
   const running = $derived(profileRunning(profile));
   const contextKnown = $derived(ui.contexts.some((c) => c.name === profile.context));
@@ -40,23 +35,11 @@
   const HTTP_PORTS = new Set([80, 443, 3000, 4200, 5000, 8443, 9000, 9090]);
   const looksHttp = (port: number) => HTTP_PORTS.has(port) || (port >= 8000 && port <= 8099);
 
-  async function run(action: () => Promise<unknown>) {
-    busy = true;
-    await attempt(action);
-    busy = false;
-  }
-
   function closeMenu() {
     menu = false;
     confirmDelete = false;
   }
 </script>
-
-<!-- Der Klickpfad statt `contains`: Ein Menüpunkt, der sich beim Klick selbst ersetzt, hängt danach nicht mehr im Menü. -->
-<svelte:window
-  onclick={(e) => menu && menuWrap && !e.composedPath().includes(menuWrap) && closeMenu()}
-  onkeydown={(e) => e.key === 'Escape' && closeMenu()}
-/>
 
 <div class="page">
   <header class="top">
@@ -67,12 +50,12 @@
     <button
       class="btn"
       class:pri={!running}
-      disabled={busy || profile.forwards.length === 0}
-      onclick={() => run(() => toggleProfile(profile))}
+      disabled={busy.on || profile.forwards.length === 0}
+      onclick={() => busy.run(() => toggleProfile(profile))}
     >
       {running ? 'Stoppen' : 'Starten'}
     </button>
-    <div class="menuwrap" bind:this={menuWrap}>
+    <div class="menuwrap" {@attach menu && dismiss(closeMenu)}>
       <button class="icon" aria-label="Mehr" aria-expanded={menu} onclick={() => (menu ? closeMenu() : (menu = true))}>
         <Icon name="more" />
       </button>
@@ -88,6 +71,7 @@
               void attempt(() => shareProfile(profile));
             }}><Icon name="share" />Teilen</button
           >
+          <!-- Die Fenster-Hülle speichert keine Downloads. -->
           {#if !inApp}
             <button
               role="menuitem"
@@ -98,7 +82,7 @@
             >
           {/if}
           {#if confirmDelete}
-            <button role="menuitem" class="danger" disabled={busy} onclick={() => run(() => deleteProfile(profile.id))}>
+            <button role="menuitem" class="danger" disabled={busy.on} onclick={() => busy.run(() => deleteProfile(profile.id))}>
               <Icon name="trash" />Wirklich löschen?
             </button>
           {:else}
@@ -189,3 +173,57 @@
     </section>
   {/if}
 </div>
+
+<style>
+  /* Forwards eines Profils: ein gemeinsames Raster, damit die Spalten aller Zeilen fluchten */
+  .list {
+    display: grid;
+    grid-template-columns: 7px minmax(0, max-content) 14px max-content minmax(0, 1fr) 30px;
+    column-gap: 10px;
+    border-top: 1px solid var(--line);
+  }
+  .fwd {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    row-gap: 4px;
+    min-height: 46px;
+    padding: 9px 2px;
+    border-bottom: 1px solid var(--line);
+  }
+  .local {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .addr {
+    margin: 0 -6px;
+    padding: 3px 6px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: none;
+    font-family: var(--mono);
+    font-size: var(--fs-sm);
+  }
+  .addr:hover {
+    background: var(--hover);
+  }
+  .ghost {
+    opacity: 0;
+  }
+  .fwd:hover .ghost,
+  .ghost:focus-visible {
+    opacity: 1;
+  }
+  .state {
+    font-size: var(--fs-sm);
+    text-align: right;
+  }
+  .props {
+    margin-top: 26px;
+  }
+  .props .row {
+    margin-bottom: 8px;
+  }
+</style>
