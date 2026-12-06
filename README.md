@@ -632,8 +632,8 @@ Ideen für später stehen in [ROADMAP.md](ROADMAP.md).
 - `src/local/` rechnet die Konfiguration eines Deployments für den Rechner um,
   `src/intellij.rs` schreibt die Run-Konfigurationen, `src/localrun/` richtet die lokalen Starts
   ein (`setup.rs`) und hält sie.
-- `src/takeover.rs` leitet die Anfragen aus dem Cluster um; `relay/OcdeckRelay.java` ist der
-  Weiterleiter im Pod. Nach einer Änderung neu übersetzen:
+- `src/takeover/` leitet die Anfragen aus dem Cluster um; `relay/OcdeckRelay.java` ist der
+  Weiterleiter im Pod, `tunnel.rs` seine Gegenstelle auf dem Rechner. Nach einer Änderung neu übersetzen:
   `javac --release 8 -d relay relay/OcdeckRelay.java` (die Prüfung in GitHub Actions vergleicht).
 - `src/hosts.rs` macht Kafka aus dem Cluster erreichbar; `agent/` ist der Java-Agent dafür. Nach
   einer Änderung neu übersetzen: `javac --release 8 -d agent agent/OcdeckHosts.java` und
