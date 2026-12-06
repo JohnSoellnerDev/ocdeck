@@ -108,3 +108,13 @@ impl IntoResponse for Error {
         (self.kind.status(), Json(json!({ "error": self }))).into_response()
     }
 }
+
+/// Für Angaben aus Anfragen und Dateien: `value`, wenn `valid` ihn annimmt, sonst ein Fehler, der mit
+/// `problem` sagt, welche Angabe nicht passt.
+pub fn checked<'a>(value: &'a str, valid: fn(&str) -> bool, problem: &str) -> Result<&'a str, Error> {
+    if valid(value) {
+        Ok(value)
+    } else {
+        Err(Error::invalid(problem))
+    }
+}
