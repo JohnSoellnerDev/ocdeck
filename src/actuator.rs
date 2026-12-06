@@ -293,6 +293,12 @@ pub async fn expose(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
         // Schon freigegeben; nichts zu tun.
         Actuator::Loggers(..) => return Ok(()),
     };
+    // Die Suche dauert. Der Patch baut auf dem Workload danach auf, damit sich die Annotation keinen
+    // Wert merkt, den inzwischen etwa ein Deploy geändert hat.
+    let workload = w.get(oc).await?;
+    if exposed(&workload) {
+        return Ok(());
+    }
     rework::apply(oc, w, &expose_patch(container_for(&workload, port)?, &others)?).await
 }
 
