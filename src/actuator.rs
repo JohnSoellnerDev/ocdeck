@@ -489,7 +489,7 @@ async fn probe(oc: &Oc, pod: &PodContainer, candidate: &Candidate) -> Probe {
     };
     let mut outcome = Probe::Nothing;
     for base in &candidate.bases {
-        match http::request(tunnel.local, "GET", &format!("{base}/loggers"), &[], None, HTTP_TIMEOUT).await {
+        match http::request(tunnel.local, "GET", &format!("{base}/loggers"), &[], None, Some(HTTP_TIMEOUT)).await {
             Ok((200, body)) => {
                 if let Some(loggers) = parse_loggers(&body) {
                     outcome = Probe::Answer(Actuator::Loggers(Endpoint { port, base: base.clone() }, loggers));
@@ -498,7 +498,7 @@ async fn probe(oc: &Oc, pod: &PodContainer, candidate: &Candidate) -> Probe {
             }
             Ok((401 | 403, _)) => outcome = Probe::Locked,
             Ok((404, _)) => {
-                if let Ok((200, body)) = http::request(tunnel.local, "GET", base, &[], None, HTTP_TIMEOUT).await {
+                if let Ok((200, body)) = http::request(tunnel.local, "GET", base, &[], None, Some(HTTP_TIMEOUT)).await {
                     if let Some(exposed) = parse_exposure(&body) {
                         outcome = Probe::Answer(Actuator::Hidden { port, exposed });
                     }
@@ -554,7 +554,7 @@ fn judge(probes: Vec<Probe>, candidates: &[Candidate]) -> Result<Actuator, Error
 async fn set_level_in(oc: &Oc, pod: &PodContainer, endpoint: &Endpoint, logger: &str, level: Option<&str>) -> Result<(), Error> {
     let tunnel = open_tunnel(oc, pod, endpoint.port).await?;
     let body = json!({ "configuredLevel": level }).to_string();
-    let result = http::request(tunnel.local, "POST", &format!("{}/loggers/{logger}", endpoint.base), &[], Some(&body), HTTP_TIMEOUT).await;
+    let result = http::request(tunnel.local, "POST", &format!("{}/loggers/{logger}", endpoint.base), &[], Some(&body), Some(HTTP_TIMEOUT)).await;
     tunnel.close().await;
     match result? {
         (200 | 204, _) => Ok(()),

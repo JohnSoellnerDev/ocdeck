@@ -15,11 +15,11 @@ const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 
 /// Schickt eine Anfrage an 127.0.0.1:`port` und liefert Status und Körper der Antwort. Alles zusammen
 /// dauert höchstens `wait`: Lauscht auf dem Port ein Programm, das nicht antwortet, hinge der Aufrufer
-/// sonst für immer.
+/// sonst für immer. Ohne `wait` wartet die Anfrage, bis die Antwort da ist.
 ///
 /// HTTP/1.0, damit der Server die Verbindung nach der Antwort schließt und nicht in Stücken (chunked)
 /// antwortet; das hält diesen Client klein.
-pub async fn request(port: u16, method: &str, path: &str, headers: &[(&str, &str)], json: Option<&str>, wait: Duration) -> Result<(u16, String), Error> {
+pub async fn request(port: u16, method: &str, path: &str, headers: &[(&str, &str)], json: Option<&str>, wait: Option<Duration>) -> Result<(u16, String), Error> {
     let exchange = async {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
         let mut request = format!("{method} {path} HTTP/1.0\r\nHost: localhost:{port}\r\nAccept: application/json\r\nConnection: close\r\n");
@@ -39,10 +39,11 @@ pub async fn request(port: u16, method: &str, path: &str, headers: &[(&str, &str
         }
         parse_response(&raw)
     };
-    match tokio::time::timeout(wait, exchange).await {
-        Ok(answer) => answer.map_err(Error::other),
-        Err(_) => Err(Error::other("Keine Antwort in der Zeit.")),
-    }
+    let answer = match wait {
+        Some(wait) => tokio::time::timeout(wait, exchange).await.unwrap_or_else(|_| Err("Keine Antwort in der Zeit.".to_string())),
+        None => exchange.await,
+    };
+    answer.map_err(Error::other)
 }
 
 fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
@@ -89,7 +90,7 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
-    const WAIT: Duration = Duration::from_secs(5);
+    const WAIT: Option<Duration> = Some(Duration::from_secs(5));
 
     #[test]
     fn responses_are_read_with_and_without_chunks() {
@@ -130,7 +131,7 @@ mod tests {
             let (_socket, _) = listener.accept().await.unwrap();
             std::future::pending::<()>().await;
         });
-        let error = request(port, "GET", "/api/session", &[], None, Duration::from_millis(200)).await.unwrap_err();
+        let error = request(port, "GET", "/api/session", &[], None, Some(Duration::from_millis(200))).await.unwrap_err();
         assert_eq!(error.message, "Keine Antwort in der Zeit.");
         silent.abort();
     }
