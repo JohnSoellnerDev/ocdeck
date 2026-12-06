@@ -26,7 +26,7 @@
 {:else if d.kind === 'files'}
   <Files session={d.session} onclose={close} />
 {:else if d.kind === 'loggers'}
-  <Loggers target={d.target} workload={d.workload} onclose={close} />
+  <Loggers context={d.context} namespace={d.namespace} workload={d.workload} onclose={close} />
 {:else if d.kind === 'local'}
-  <LocalDialog target={d.target} workload={d.workload} onclose={close} />
+  <LocalDialog context={d.context} namespace={d.namespace} workload={d.workload} onclose={close} />
 {/if}

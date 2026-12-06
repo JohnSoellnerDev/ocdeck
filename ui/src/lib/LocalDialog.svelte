@@ -3,7 +3,7 @@
   // ocdeck übernimmt, und richtet die Run-Konfiguration in IntelliJ ein. Auf Wunsch gehen danach
   // die Anfragen aus dem Cluster an die App auf dem Rechner. Erklärungen stehen hinter ⓘ.
   import { onMount } from 'svelte';
-  import { api } from './api';
+  import { api, workloadRef } from './api';
   import { Busy, errorText, notify } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
@@ -12,9 +12,16 @@
   import LocalTaken from './LocalTaken.svelte';
   import Modal from './Modal.svelte';
   import { loadLocalRuns, ui } from './state.svelte';
-  import type { LocalPreview, LocalProject, LocalSetupResult, WorkloadInfo, WorkloadRef } from './types';
+  import type { LocalPreview, LocalProject, LocalSetupResult, WorkloadInfo } from './types';
 
-  let { target, workload, onclose }: { target: WorkloadRef; workload: WorkloadInfo; onclose: () => void } = $props();
+  let {
+    context,
+    namespace,
+    workload,
+    onclose,
+  }: { context: string; namespace: string; workload: WorkloadInfo; onclose: () => void } = $props();
+
+  const target = $derived(workloadRef(context, namespace, workload));
 
   let preview = $state<LocalPreview | null>(null);
   let problem = $state<string | null>(null);
@@ -157,7 +164,7 @@
             Env-Datei stehen sie im Klartext, nur für dich lesbar.
           </Info>
         </div>
-        <LocalTaken {preview} namespace={target.namespace} kind={workload.kind} />
+        <LocalTaken {preview} {namespace} kind={workload.kind} />
       </section>
 
       <section class="sec">

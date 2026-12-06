@@ -32,7 +32,7 @@ export type Dialog =
   | { kind: 'palette' }
   | { kind: 'import' }
   | { kind: 'shell' | 'files'; session: PodSession }
-  | { kind: 'loggers' | 'local'; target: WorkloadRef; workload: WorkloadInfo };
+  | { kind: 'loggers' | 'local'; context: string; namespace: string; workload: WorkloadInfo };
 
 export type UiState = {
   tokenMissing: boolean;
