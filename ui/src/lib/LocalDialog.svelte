@@ -59,18 +59,6 @@
   /** Namen, die die App für einen Dienst behält (Kafka). */
   const keptNames = (l: LocalLink) => (preview?.hosts ?? []).filter((h) => h.link.local_port === l.local_port).map((h) => h.host);
 
-  /** Variablen, die einen Dienst erreichen: über seinen Forward oder mit seinem Namen (Kafka). */
-  function usedBy(l: LocalLink): string[] {
-    const names = keptNames(l);
-    return (preview?.vars ?? [])
-      .filter(
-        (v) =>
-          !v.secret &&
-          (v.value.includes(`localhost:${l.local_port}`) || v.value.trim() === String(l.local_port) || names.some((n) => v.value.toLowerCase().includes(n))),
-      )
-      .map((v) => v.name);
-  }
-
   /** Die Vorschau holen; beim ersten Mal übernimmt sie auch, was schon eingerichtet ist. */
   function load(delay: number, first = false) {
     previewRequest.run(
@@ -264,20 +252,11 @@
         </div>
 
         {#if tab === 'vars'}
-          <LocalVars
-            vars={preview.vars}
-            skipped={preview.skipped}
-            notes={preview.notes}
-            filesDir={preview.files_dir}
-            filesLabel={preview.files_dir_short}
-            kind={target.kind}
-            bind:filter={varFilter}
-          />
+          <LocalVars {preview} kind={target.kind} bind:filter={varFilter} />
         {:else if tab === 'links'}
           <div class="box links" data-local-links>
             {#each preview.links as l (`${l.namespace}/${l.pod ?? ''}/${l.service}:${l.port}`)}
               {@const kept = keptNames(l)}
-              {@const users = usedBy(l)}
               <code class="svc">{l.pod ? `${l.pod}.` : ''}{l.service}{l.namespace !== target.namespace ? `.${l.namespace}` : ''}:{l.port}</code>
               <span class="line" aria-label="über einen Forward nach"></span>
               {#if kept.length > 0}
@@ -286,8 +265,8 @@
                 <code class="local">localhost:{l.local_port}</code>
               {/if}
               <span class="used">
-                {#each users as name (name)}<span class="lsbadge">{name}</span>{/each}
-                {#if l.pod && users.length === 0}<span class="lsbadge">Broker</span>{/if}
+                {#each l.vars as name (name)}<span class="lsbadge">{name}</span>{/each}
+                {#if l.pod && l.vars.length === 0}<span class="lsbadge">Broker</span>{/if}
               </span>
             {/each}
           </div>
@@ -302,7 +281,7 @@
                 {#each fileNotes as n (n.text)}<span class="iconnote filenote"><Icon name="warn" size={12} />{n.text}</span>{/each}
               </div>
             {/each}
-            <div class="foot faint">Kopien unter <code title={preview.files_dir}>{preview.files_dir_short}</code></div>
+            <div class="foot faint">Kopien unter <code title={preview.files_dir.path}>{preview.files_dir.short}</code></div>
           </div>
         {:else if tab === 'notes'}
           <div class="box" data-local-notes>

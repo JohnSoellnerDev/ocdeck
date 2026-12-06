@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{
     paths::{safe_path, Mount},
-    Inputs, LocalFile, Report, Var,
+    Inputs, LocalFile, Origin, Report, Var,
 };
 use crate::kube::{self, is_true, list, str_at, text};
 
@@ -77,7 +77,7 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
             match inputs.configmaps.get(&name) {
                 Some(cm) => {
                     for (k, v) in kube::text_pairs(cm, "/data") {
-                        put(&mut vars, Var::new(format!("{prefix}{k}"), v, format!("ConfigMap {name}")));
+                        put(&mut vars, Var::new(format!("{prefix}{k}"), v, Origin::ConfigMap { name: name.clone() }));
                     }
                 }
                 None if optional("configMapRef") => {}
@@ -89,7 +89,7 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
                 Some(secret) => {
                     for (k, v) in secret_texts(secret) {
                         match v {
-                            Some(v) => put(&mut vars, Var { secret: true, ..Var::new(format!("{prefix}{k}"), v, format!("Secret {name}")) }),
+                            Some(v) => put(&mut vars, Var::new(format!("{prefix}{k}"), v, Origin::Secret { name: name.clone() })),
                             None => report.skip(format!("{prefix}{k}"), format!("binär, aus Secret {name}")),
                         }
                     }
@@ -103,9 +103,9 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
         let Some(name) = text(e, "/name") else { continue };
         if let Some(raw) = str_at(e, "/value") {
             let value = expand(raw, |n| vars.get(n).map(|v| v.value.as_str()));
-            put(&mut vars, Var::new(name, value, "Wert im Deployment"));
+            put(&mut vars, Var::new(name, value, Origin::Workload));
         } else if e.get("valueFrom").is_none() {
-            put(&mut vars, Var::new(name, "", "Wert im Deployment"));
+            put(&mut vars, Var::new(name, "", Origin::Workload));
         } else {
             match value_from(inputs, &name, e) {
                 Ok(Some(var)) => put(&mut vars, var),
@@ -124,7 +124,7 @@ fn value_from(inputs: &Inputs, name: &str, e: &Value) -> Result<Option<Var>, Str
     if let (Some(cm), Some(key)) = (text(from, "/configMapKeyRef/name"), text(from, "/configMapKeyRef/key")) {
         let found = inputs.configmaps.get(&cm).and_then(|c| kube::text_pairs(c, "/data").into_iter().find(|(k, _)| *k == key));
         return match found {
-            Some((_, v)) => Ok(Some(Var::new(name, v, format!("ConfigMap {cm}/{key}")))),
+            Some((_, v)) => Ok(Some(Var::new(name, v, Origin::ConfigMap { name: cm }))),
             None if optional("configMapKeyRef") => Ok(None),
             None => Err(format!("ConfigMap {cm}/{key} fehlt oder ist nicht lesbar")),
         };
@@ -132,17 +132,17 @@ fn value_from(inputs: &Inputs, name: &str, e: &Value) -> Result<Option<Var>, Str
     if let (Some(secret), Some(key)) = (text(from, "/secretKeyRef/name"), text(from, "/secretKeyRef/key")) {
         let found = inputs.secrets.get(&secret).and_then(|s| secret_texts(s).remove(&key));
         return match found {
-            Some(Some(v)) => Ok(Some(Var { secret: true, ..Var::new(name, v, format!("Secret {secret}/{key}")) })),
+            Some(Some(v)) => Ok(Some(Var::new(name, v, Origin::Secret { name: secret }))),
             Some(None) => Err(format!("binär, aus Secret {secret}/{key}")),
             None if optional("secretKeyRef") => Ok(None),
             None => Err(format!("Secret {secret}/{key} fehlt oder ist nicht lesbar")),
         };
     }
     if let Some(path) = text(from, "/fieldRef/fieldPath") {
-        return field_value(inputs, &path).map(|v| Some(Var::new(name, v, format!("Pod: {path}"))));
+        return field_value(inputs, &path).map(|v| Some(Var::new(name, v, Origin::Pod)));
     }
-    if let Some(resource) = text(from, "/resourceFieldRef/resource") {
-        return resource_value(inputs, from).map(|v| Some(Var::new(name, v, format!("Ressourcen: {resource}"))));
+    if text(from, "/resourceFieldRef/resource").is_some() {
+        return resource_value(inputs, from).map(|v| Some(Var::new(name, v, Origin::Pod)));
     }
     Err("diese Art von valueFrom kennt ocdeck nicht".into())
 }

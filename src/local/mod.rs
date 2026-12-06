@@ -42,8 +42,7 @@ const SPRING_BOOT_PORT: u16 = 8080;
 pub struct Var {
     pub name: String,
     pub value: String,
-    /// Woher der Wert kommt, z. B. `Secret db/password`.
-    pub source: String,
+    pub origin: Origin,
     pub secret: bool,
     /// ocdeck hat den Wert für den Rechner angepasst (Adressen, Pfade, Ports, Optionen) oder die
     /// Variable selbst angelegt; dann fehlt `pod_value`.
@@ -55,9 +54,24 @@ pub struct Var {
 
 impl Var {
     /// Eine Variable, wie ein Schritt sie anlegt; `changed` und `pod_value` setzt erst `Draft::finish`.
-    fn new(name: impl Into<String>, value: impl Into<String>, source: impl Into<String>) -> Self {
-        Var { name: name.into(), value: value.into(), source: source.into(), secret: false, changed: false, pod_value: None }
+    fn new(name: impl Into<String>, value: impl Into<String>, origin: Origin) -> Self {
+        let secret = matches!(origin, Origin::Secret { .. });
+        Var { name: name.into(), value: value.into(), origin, secret, changed: false, pod_value: None }
     }
+}
+
+/// Woher eine Variable kommt.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    /// `env` des Containers im Workload.
+    Workload,
+    ConfigMap { name: String },
+    Secret { name: String },
+    /// Angaben zum Pod: `fieldRef` oder `resourceFieldRef`.
+    Pod,
+    /// ocdeck legt die Variable an; `why` sagt wofür, zum Anzeigen.
+    Ocdeck { why: &'static str },
 }
 
 /// Eine Datei, die im Pod aus einer ConfigMap oder einem Secret kommt.
@@ -139,7 +153,8 @@ pub struct Plan {
     /// Nach Namen geordnet.
     pub vars: Vec<Var>,
     pub files: Vec<LocalFile>,
-    pub links: Vec<Link>,
+    /// Die Forwards, je mit den Variablen, deren Adressen über sie gehen.
+    pub links: BTreeMap<Link, BTreeSet<String>>,
     /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel.
     pub hosts: Vec<HostRoute>,
     /// Was ocdeck aus dem Pod nicht übernimmt, mit dem Grund.
@@ -226,12 +241,12 @@ impl<'a> Draft<'a> {
         Draft { inputs, in_pod, vars, files, copies, forwards, report }
     }
 
-    /// Setzt eine Variable; gibt es sie noch nicht, legt ocdeck sie mit `source` an.
-    fn set(&mut self, name: &str, value: String, source: &str) {
+    /// Setzt eine Variable; gibt es sie noch nicht, legt ocdeck sie an, `why` sagt wofür.
+    fn set(&mut self, name: &str, value: String, why: &'static str) {
         match self.vars.get_mut(name) {
             Some(v) => v.value = value,
             None => {
-                self.vars.insert(name.to_string(), Var::new(name, value, source));
+                self.vars.insert(name.to_string(), Var::new(name, value, Origin::Ocdeck { why }));
             }
         }
     }
@@ -273,7 +288,11 @@ impl<'a> Draft<'a> {
     /// Der fertige Plan. Nur hier entscheidet sich, was als angepasst gilt: Was es im Pod nicht gab,
     /// hat ocdeck angelegt („neu“); sonst ist angepasst, was am Ende anders dasteht als im Pod.
     fn finish(self) -> Plan {
-        let Draft { in_pod, vars, files, forwards, report, .. } = self;
+        let Draft { in_pod, vars, files, mut forwards, report, .. } = self;
+        // Was nach dem Umschreiben noch wegfiel, nutzt keinen Forward.
+        for users in forwards.links.values_mut() {
+            users.retain(|name| vars.contains_key(name));
+        }
         let vars = vars
             .into_values()
             .map(|mut v| {
@@ -282,8 +301,7 @@ impl<'a> Draft<'a> {
                 v
             })
             .collect();
-        let links = forwards.links.into_iter().collect();
-        Plan { vars, files, links, hosts: forwards.hosts, skipped: report.skipped, notes: report.notes, missing: forwards.missing }
+        Plan { vars, files, links: forwards.links, hosts: forwards.hosts, skipped: report.skipped, notes: report.notes, missing: forwards.missing }
     }
 }
 
@@ -461,7 +479,8 @@ mod tests {
         assert_eq!(value(&p, "API_KEY"), "geheim");
         assert!(var(&p, "API_KEY").unwrap().secret);
         assert_eq!(value(&p, "DB_PASSWORD"), "pw#1\"x");
-        assert_eq!(var(&p, "DB_PASSWORD").unwrap().source, "Secret db/password");
+        assert_eq!(var(&p, "DB_PASSWORD").unwrap().origin, Origin::Secret { name: "db".into() });
+        assert_eq!(var(&p, "TEAM").unwrap().origin, Origin::Pod);
         assert_eq!(value(&p, "LEVEL"), "debug");
         assert_eq!(value(&p, "GREETING"), "Hallo Kasse, $(PROFILE) bleibt");
         assert_eq!(value(&p, "POD_NAMESPACE"), "orders-dev");

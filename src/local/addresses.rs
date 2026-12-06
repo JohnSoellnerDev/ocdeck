@@ -14,13 +14,15 @@ const HOST_SUFFIXES: &[&str] = &["_HOST", "_HOSTNAME", "_SERVER", "_ADDR", "_ADD
 /// solchen Port bekommt deshalb einen Forward wie jede andere statt einer Route.
 const FIRST_UNPRIVILEGED_PORT: u16 = 1024;
 
-/// Eine Adresse von Kafka in der Konfiguration: Service, Port und der Name, wie er dasteht.
+/// Eine Adresse von Kafka in der Konfiguration: Service, Port, der Name, wie er dasteht, und die
+/// Variable, in der sie steht.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct KafkaUse {
     namespace: String,
     service: String,
     port: u16,
     host: String,
+    var: Option<String>,
 }
 
 /// Ein Service, auf den ein Hostname zeigt.
@@ -37,7 +39,8 @@ pub(super) struct Forwards<'a> {
     namespace: &'a str,
     services: &'a HashMap<(String, String), Value>,
     local_port: &'a mut dyn FnMut(&str, &str, u16) -> u16,
-    pub(super) links: BTreeSet<Link>,
+    /// Je Forward die Variablen, deren Adressen über ihn gehen.
+    pub(super) links: BTreeMap<Link, BTreeSet<String>>,
     /// Adressen von Kafka; sie bleiben stehen und bekommen Routen (siehe `route_kafka`).
     kafka: BTreeSet<KafkaUse>,
     /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel; `route_kafka` legt sie an.
@@ -51,7 +54,7 @@ impl<'a> Forwards<'a> {
             namespace: inputs.namespace,
             services: inputs.services,
             local_port,
-            links: BTreeSet::new(),
+            links: BTreeMap::new(),
             kafka: BTreeSet::new(),
             hosts: Vec::new(),
             missing: Missing::default(),
@@ -76,21 +79,22 @@ impl<'a> Forwards<'a> {
         Some(ServiceName { namespace: namespace.to_string(), name: name.to_string(), explicit })
     }
 
-    /// Der Forward zu `service` oder, mit `pod`, zu einem einzelnen Pod dahinter. Er kommt in den Plan.
-    fn forward(&mut self, namespace: &str, service: &str, port: u16, pod: Option<&str>) -> Link {
+    /// Der Forward zu `service` oder, mit `pod`, zu einem einzelnen Pod dahinter, für die Variablen
+    /// `vars`. Er kommt in den Plan.
+    fn forward(&mut self, namespace: &str, service: &str, port: u16, pod: Option<&str>, vars: &[&str]) -> Link {
         let key = match pod {
             Some(pod) => format!("pod/{pod}"),
             None => service.to_string(),
         };
         let local_port = (self.local_port)(namespace, &key, port);
         let link = Link { namespace: namespace.to_string(), service: service.to_string(), port, local_port, pod: pod.map(str::to_string) };
-        self.links.insert(link.clone());
+        self.links.entry(link.clone()).or_default().extend(vars.iter().map(|v| v.to_string()));
         link
     }
 
     /// Schreibt Adressen von Services auf `localhost:<Port des Forwards>` um. Adressen von Kafka
-    /// bleiben stehen (siehe `route_kafka`); `hint` ist der Name der Variablen.
-    fn rewrite(&mut self, s: &str, hint: &str) -> String {
+    /// bleiben stehen (siehe `route_kafka`). `var` ist die Variable mit dem Text; ohne steht er in einer Datei.
+    fn rewrite(&mut self, s: &str, var: Option<&str>) -> String {
         let mut out = String::with_capacity(s.len());
         let mut i = 0;
         while i < s.len() {
@@ -108,7 +112,7 @@ impl<'a> Forwards<'a> {
                 let digits: String = r.chars().take_while(char::is_ascii_digit).collect();
                 digits.parse().ok()
             });
-            match self.local_address(host, port, &s[..i], hint) {
+            match self.local_address(host, port, &s[..i], var) {
                 Some(local) => {
                     out.push_str(&format!("localhost:{local}"));
                     i += len + port.map_or(0, |p| 1 + p.to_string().len());
@@ -124,7 +128,7 @@ impl<'a> Forwards<'a> {
 
     /// Der lokale Port für `host` mit `port` dahinter, falls er einen Service meint. `before` ist,
     /// was davor steht (etwa `http://`).
-    fn local_address(&mut self, host: &str, port: Option<u16>, before: &str, hint: &str) -> Option<u16> {
+    fn local_address(&mut self, host: &str, port: Option<u16>, before: &str, var: Option<&str>) -> Option<u16> {
         let bare = before.ends_with("//") || before.ends_with('@') || port.is_some();
         let host = host.trim_end_matches('.');
         let service = self.resolve(host, bare)?;
@@ -142,11 +146,12 @@ impl<'a> Forwards<'a> {
             None
         };
         let wanted = port.or(default).filter(|p| ports.contains(p))?;
-        if port.is_some_and(|p| p >= FIRST_UNPRIVILEGED_PORT) && is_kafka(hint, before, &service.name) {
-            self.kafka.insert(KafkaUse { namespace: service.namespace, service: service.name, port: wanted, host: host.to_ascii_lowercase() });
+        if port.is_some_and(|p| p >= FIRST_UNPRIVILEGED_PORT) && is_kafka(var.unwrap_or_default(), before, &service.name) {
+            let host = host.to_ascii_lowercase();
+            self.kafka.insert(KafkaUse { namespace: service.namespace, service: service.name, port: wanted, host, var: var.map(str::to_string) });
             return None;
         }
-        Some(self.forward(&service.namespace, &service.name, wanted, None).local_port)
+        Some(self.forward(&service.namespace, &service.name, wanted, None, var.as_slice()).local_port)
     }
 
     /// Die Namen von Kafka mit ihrem Ziel: der Service, wie er in der Konfiguration steht, und die
@@ -157,7 +162,7 @@ impl<'a> Forwards<'a> {
         let services = self.services;
         let mut routes: BTreeSet<HostRoute> = BTreeSet::new();
         for u in std::mem::take(&mut self.kafka) {
-            let link = self.forward(&u.namespace, &u.service, u.port, None);
+            let link = self.forward(&u.namespace, &u.service, u.port, None, u.var.as_deref().as_slice());
             routes.insert(HostRoute { host: u.host.clone(), port: u.port, link });
             let key = (u.namespace.clone(), u.service.clone());
             let Some(pods) = pods.get(&key) else {
@@ -170,7 +175,7 @@ impl<'a> Forwards<'a> {
                     continue;
                 };
                 let port = broker_port(service, u.port, pod);
-                let link = self.forward(&u.namespace, &sub, port, Some(&name));
+                let link = self.forward(&u.namespace, &sub, port, Some(&name), &[]);
                 let ns = &u.namespace;
                 for host in [format!("{hostname}.{sub}"), format!("{hostname}.{sub}.{ns}"), format!("{hostname}.{sub}.{ns}.svc"), format!("{hostname}.{sub}.{ns}.svc.cluster.local")] {
                     routes.insert(HostRoute { host: host.to_ascii_lowercase(), port, link: link.clone() });
@@ -187,11 +192,11 @@ impl Draft<'_> {
     pub(super) fn addresses(&mut self) {
         let paired = self.host_port_pairs();
         for v in self.vars.values_mut().filter(|v| !paired.contains(&v.name)) {
-            v.value = self.forwards.rewrite(&v.value, &v.name);
+            v.value = self.forwards.rewrite(&v.value, Some(&v.name));
         }
         for f in self.files.iter_mut() {
             if let Some(text) = rewritable(&f.pod_path, &f.content) {
-                let out = self.forwards.rewrite(&text, "");
+                let out = self.forwards.rewrite(&text, None);
                 if out != text {
                     f.content = out.into_bytes();
                 }
@@ -217,9 +222,14 @@ impl Draft<'_> {
                     self.report.note(name.clone(), format!("zeigt auf den Dienst {}, der Port dazu ist unklar; nicht umgeschrieben", service.name));
                     continue;
                 };
-                let local = self.forwards.forward(&service.namespace, &service.name, port, None).local_port;
+                let sets_port = !done.contains_key(&port_var);
+                let both = [name.as_str(), port_var.as_str()];
+                let users = if sets_port { &both[..] } else { &both[..1] };
+                let local = self.forwards.forward(&service.namespace, &service.name, port, None, users).local_port;
                 done.insert(name.clone(), "localhost".into());
-                done.entry(port_var).or_insert(local.to_string());
+                if sets_port {
+                    done.insert(port_var, local.to_string());
+                }
             }
         }
         for (name, value) in &done {
@@ -278,13 +288,24 @@ mod tests {
         Plan,
     };
 
+    fn link<'a>(p: &'a Plan, service: &str) -> &'a Link {
+        p.links.keys().find(|l| l.service == service).unwrap()
+    }
+
+    /// Die Variablen, deren Adressen über einen Forward zu `service` gehen.
+    fn users<'a>(p: &'a Plan, service: &str) -> BTreeSet<&'a str> {
+        p.links.iter().filter(|(l, _)| l.service == service).flat_map(|(_, vars)| vars.iter().map(String::as_str)).collect()
+    }
+
     #[test]
     fn addresses_of_services_point_to_local_forwards() {
         let p = run(&fixture(), &BTreeMap::new());
-        let shipping = p.links.iter().find(|l| l.service == "shipping-api").unwrap();
+        let shipping = link(&p, "shipping-api");
         assert_eq!(shipping.port, 80);
         assert_eq!(value(&p, "SHIPPING_URL"), format!("http://localhost:{}/api", shipping.local_port));
-        let ledger = p.links.iter().find(|l| l.service == "ledger").unwrap();
+        // Die Datei, die ihn auch nennt, ist keine Variable.
+        assert_eq!(users(&p, "shipping-api"), BTreeSet::from(["SHIPPING_URL"]));
+        let ledger = link(&p, "ledger");
         assert_eq!((ledger.namespace.as_str(), ledger.port), ("payments", 8080));
         assert_eq!(value(&p, "LEDGER_URL"), format!("http://localhost:{}/v1", ledger.local_port));
         assert!(var(&p, "LEDGER_URL").unwrap().changed);
@@ -292,9 +313,10 @@ mod tests {
         assert_eq!(value(&p, "APP_NAME"), "shipping-api");
         assert_eq!(value(&p, "DOCS"), "https://shipping-api.example.com/docs");
         // Host und Port getrennt.
-        let redis = p.links.iter().find(|l| l.service == "redis").unwrap();
+        let redis = link(&p, "redis");
         assert_eq!(value(&p, "REDIS_HOST"), "localhost");
         assert_eq!(value(&p, "REDIS_PORT"), redis.local_port.to_string());
+        assert_eq!(users(&p, "redis"), BTreeSet::from(["REDIS_HOST", "REDIS_PORT"]));
         // Ein Service in einem anderen Namespace, den ocdeck noch nicht kennt, wird nachgefragt.
         assert!(p.missing.services.contains(&("other".to_string(), "nowhere".to_string())));
         assert_eq!(value(&p, "UNKNOWN_URL"), "http://nowhere.other.svc:9000");
@@ -363,8 +385,12 @@ mod tests {
         ] {
             assert!(hosts.contains(&want), "{want:?} fehlt in {hosts:?}");
         }
-        assert!(p.links.iter().any(|l| l.pod.as_deref() == Some("kafka-0") && l.port == 9443 && l.service == "kafka-brokers"));
+        assert!(p.links.keys().any(|l| l.pod.as_deref() == Some("kafka-0") && l.port == 9443 && l.service == "kafka-brokers"));
         assert!(p.missing.pods.is_empty());
+        // Die Variablen nennen den Service von Kafka, die Broker nennt erst Kafka selbst.
+        assert_eq!(users(&p, "kafka-bootstrap"), BTreeSet::from(["OTHER_BROKERS", "SPRING_KAFKA_BOOTSTRAP_SERVERS"]));
+        assert!(users(&p, "kafka-brokers").is_empty());
+        assert_eq!(users(&p, "postgres"), BTreeSet::from(["JAVA_TOOL_OPTIONS"]));
     }
 
     #[test]

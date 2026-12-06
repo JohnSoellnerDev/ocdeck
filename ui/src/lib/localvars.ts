@@ -2,20 +2,24 @@
 // Listen wie JVM-Optionen einzeln, Änderungen gegenüber dem Wert im Pod markiert.
 
 import { KIND_LABEL } from './format';
-import type { LocalVar, WorkloadInfo } from './types';
+import type { LocalOrigin, LocalPreview, LocalVar, WorkloadInfo } from './types';
 
 export type Group = { key: string; label: string; name: string | null; order: number; vars: LocalVar[] };
 
-/**
- * Woher eine Variable kommt, als Gruppe: der Workload, eine ConfigMap, ein Secret, der Pod, ocdeck.
- * Der Kern schickt die Herkunft nur als Anzeigetext (`source`); diese Funktion liest ihn zurück.
- */
-export function groupOf(source: string, kind: WorkloadInfo['kind']): Omit<Group, 'vars'> {
-  if (source === 'Wert im Deployment') return { key: 'own', label: KIND_LABEL[kind], name: null, order: 0 };
-  const ref = /^(ConfigMap|Secret) ([^/]+)/.exec(source);
-  if (ref) return { key: source.split('/')[0], label: ref[1], name: ref[2], order: ref[1] === 'ConfigMap' ? 1 : 2 };
-  if (source.startsWith('Pod: ') || source.startsWith('Ressourcen: ')) return { key: 'pod', label: 'Angaben zum Pod', name: null, order: 3 };
-  return { key: source, label: source, name: null, order: 4 };
+/** Die Gruppe zur Herkunft einer Variablen; `kind` ist die Art des Workloads. */
+export function groupOf(origin: LocalOrigin, kind: WorkloadInfo['kind']): Omit<Group, 'vars'> {
+  switch (origin.kind) {
+    case 'workload':
+      return { key: 'workload', label: KIND_LABEL[kind], name: null, order: 0 };
+    case 'config_map':
+      return { key: `config_map/${origin.name}`, label: 'ConfigMap', name: origin.name, order: 1 };
+    case 'secret':
+      return { key: `secret/${origin.name}`, label: 'Secret', name: origin.name, order: 2 };
+    case 'pod':
+      return { key: 'pod', label: 'Angaben zum Pod', name: null, order: 3 };
+    case 'ocdeck':
+      return { key: `ocdeck/${origin.why}`, label: origin.why, name: null, order: 4 };
+  }
 }
 
 /** Wörter wie die JVM sie liest: Anführungszeichen halten zusammen und fallen weg. */
@@ -106,14 +110,15 @@ export type Place = { path: string; label: string; copy: boolean; title: string 
 
 export type Seg = { text: string; mark: boolean; copy?: boolean; title?: string };
 
-/** Ordner von ocdeck, die in Werten kurz dastehen: die Kopien aus dem Pod und daneben etwa der Agent für Kafka. */
-export function placesOf(filesDir: string, filesLabel: string): Place[] {
-  if (!filesDir) return [];
-  const label = filesLabel || filesDir;
+/**
+ * Ordner von ocdeck, die in Werten kurz dastehen: die Kopien aus dem Pod und daneben etwa der Agent für Kafka.
+ * Die Kopien zuerst, denn sie liegen im Ordner des Starts.
+ */
+export function placesOf({ dir, files_dir }: Pick<LocalPreview, 'dir' | 'files_dir'>): Place[] {
   return [
-    { path: filesDir, label, copy: true, title: `Kopie der Datei aus dem Pod, unter ${filesDir}` },
-    { path: filesDir.replace(/\/files$/, ''), label: label.replace(/\/files$/, ''), copy: false, title: 'Ordner von ocdeck für diesen lokalen Start' },
-  ].filter((p, i) => i === 0 || p.path !== filesDir);
+    { path: files_dir.path, label: files_dir.short, copy: true, title: `Kopie der Datei aus dem Pod, unter ${files_dir.path}` },
+    { path: dir.path, label: dir.short, copy: false, title: 'Ordner von ocdeck für diesen lokalen Start' },
+  ];
 }
 
 /** Teile eines Werts zum Anzeigen: Ordner von ocdeck stehen kurz da, Geändertes ist markiert. */

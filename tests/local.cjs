@@ -93,6 +93,12 @@ run(
       JSON.stringify([v('PRICE_LABEL'), v('TEAM')]),
     );
     check('Werte aus Secrets stehen verdeckt in der Vorschau', v('DB_PASSWORD')?.secret === true && v('DB_PASSWORD').value === '••••••');
+    check(
+      'Jede Variable nennt ihre Herkunft',
+      JSON.stringify([v('DB_PASSWORD')?.origin, v('CURRENCY')?.origin, v('PRICE_LABEL')?.origin, v('TEAM')?.origin, v('SERVER_PORT')?.origin.kind]) ===
+        JSON.stringify([{ kind: 'secret', name: 'checkout-api-secrets' }, { kind: 'config_map', name: 'checkout-api-env' }, { kind: 'workload' }, { kind: 'pod' }, 'ocdeck']),
+      JSON.stringify([v('DB_PASSWORD'), v('CURRENCY'), v('PRICE_LABEL'), v('TEAM'), v('SERVER_PORT')]),
+    );
     const shipping = pv.body.links.find((l) => l.service === 'shipping-api');
     const orders = pv.body.links.find((l) => l.service === 'orders-api');
     check(
@@ -100,6 +106,7 @@ run(
       shipping?.port === 80 && v('SHIPPING_URL')?.value === `http://localhost:${shipping.local_port}/` && orders?.port === 8080 && v('ORDERS_URL')?.value === `http://localhost:${orders.local_port}/`,
       JSON.stringify(pv.body.links),
     );
+    check('Jeder Forward nennt die Variablen, die ihn nutzen', shipping?.vars.join() === 'SHIPPING_URL' && orders?.vars.join() === 'ORDERS_URL', JSON.stringify(pv.body.links));
     check('-D-Optionen aus JAVA_TOOL_OPTIONS und dem Befehl', v('JAVA_TOOL_OPTIONS')?.value === '-Dcheckout.tool=an -Dcheckout.mode=cluster', v('JAVA_TOOL_OPTIONS')?.value);
     check('Argumente des Pods als Spring-Properties', JSON.parse(v('SPRING_APPLICATION_JSON')?.value || '{}')['spring.profiles.active'] === 'dev');
     check('Die Ports der App liegen lokal woanders', v('SERVER_PORT')?.value === String(APP_PORT) && v('MANAGEMENT_SERVER_PORT')?.value === String(MGMT_PORT));
@@ -129,12 +136,16 @@ run(
         v('CURRENCY')?.pod_value === undefined,
       JSON.stringify([v('SHIPPING_URL'), v('ORDERS_URL'), v('JAVA_TOOL_OPTIONS'), v('SERVER_PORT'), v('MANAGEMENT_SERVER_PORT')]),
     );
-    check('Die Vorschau nennt den Ordner der Kopien', pv.body.files_dir.endsWith('/local/checkout-api/files') && v('KEYSTORE')?.value.startsWith(pv.body.files_dir));
+    const { dir, files_dir: files } = pv.body;
+    check(
+      'Die Vorschau nennt den Ordner des Starts und darin den der Kopien',
+      dir.path.endsWith('/local/checkout-api') && files.path === `${dir.path}/files` && v('KEYSTORE')?.value.startsWith(files.path),
+      JSON.stringify([dir, files]),
+    );
     check(
       '… auch kurz zum Anzeigen, mit ~ für den Benutzerordner',
-      pv.body.files_dir_short.endsWith('/local/checkout-api/files') &&
-        (pv.body.files_dir_short === pv.body.files_dir || (pv.body.files_dir_short.startsWith('~/') && pv.body.files_dir.startsWith(os.homedir()))),
-      pv.body.files_dir_short,
+      files.short.endsWith('/local/checkout-api/files') && (files.short === files.path || (files.short.startsWith('~/') && files.path.startsWith(os.homedir()))),
+      files.short,
     );
     check('Relative Pfade bleiben, wie sie sind', v('SSL_RELATIVE')?.value === 'file:ssl/zertifikat.p12' && !v('SSL_RELATIVE').changed);
     check('classpath: ist kein Pfad und bleibt, wie es ist', v('SSL_CLASSPATH')?.value === 'classpath:/etc/checkout/keys/store.p12' && !v('SSL_CLASSPATH').changed, JSON.stringify(v('SSL_CLASSPATH')));

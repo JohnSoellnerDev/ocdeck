@@ -94,6 +94,8 @@ async function scenario(shared, otherJava) {
       hosts.includes('kafka-0.kafka-brokers.orders-dev.svc.cluster.local:9093 pod/kafka-0'),
     hosts.join(' | '),
   );
+  const bootstrap = pv.body.links.find((l) => l.service === 'kafka-bootstrap' && !l.pod);
+  check('… der Forward zum Service nennt die Variable, in der Kafka steht', !!bootstrap?.vars.includes('SPRING_KAFKA_BOOTSTRAP_SERVERS'), JSON.stringify(pv.body.links));
   check(
     'Der Agent kommt über JAVA_TOOL_OPTIONS dazu',
     /-javaagent:\S+\/local\/billing-worker\/ocdeck-hosts\.jar=\S+\/local\/billing-worker\/hosts\.txt$/.test(v('JAVA_TOOL_OPTIONS')?.value ?? '') && v('JAVA_TOOL_OPTIONS').changed,
@@ -101,8 +103,8 @@ async function scenario(shared, otherJava) {
   );
   check(
     'Keystore und Truststore zeigen auf die Kopien aus dem Secret',
-    v('SPRING_KAFKA_SSL_KEY_STORE_LOCATION')?.value === `file:${pv.body.files_dir}/etc/kafka-client/keystore.p12` &&
-      v('SPRING_KAFKA_SSL_TRUST_STORE_LOCATION')?.value === `file:${pv.body.files_dir}/etc/kafka-client/truststore.p12`,
+    v('SPRING_KAFKA_SSL_KEY_STORE_LOCATION')?.value === `file:${pv.body.files_dir.path}/etc/kafka-client/keystore.p12` &&
+      v('SPRING_KAFKA_SSL_TRUST_STORE_LOCATION')?.value === `file:${pv.body.files_dir.path}/etc/kafka-client/truststore.p12`,
     JSON.stringify([v('SPRING_KAFKA_SSL_KEY_STORE_LOCATION'), pv.body.files_dir]),
   );
 

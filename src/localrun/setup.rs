@@ -2,7 +2,7 @@
 //! die Vorschau für die Oberfläche und die Run-Konfigurationen für IntelliJ.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::TcpListener,
     path::{Path, PathBuf},
     sync::Arc,
@@ -191,7 +191,7 @@ pub struct Preview {
     setup: Option<LocalSetup>,
     vars: Vec<Var>,
     files: Vec<LocalFile>,
-    links: Vec<Link>,
+    links: Vec<UsedLink>,
     hosts: Vec<HostRoute>,
     skipped: Vec<Skipped>,
     notes: Vec<Note>,
@@ -204,10 +204,31 @@ pub struct Preview {
     /// Zuletzt in IntelliJ geöffnete Projekte.
     projects: Vec<String>,
     env_file: String,
-    /// Hier liegen die Kopien der Dateien aus dem Pod.
-    files_dir: String,
-    /// Derselbe Ordner zum Anzeigen, der Benutzerordner als `~`.
-    files_dir_short: String,
+    /// Der Ordner des lokalen Starts.
+    dir: Folder,
+    /// Darin die Kopien der Dateien aus dem Pod.
+    files_dir: Folder,
+}
+
+/// Ein Forward und die Variablen, deren Adressen über ihn gehen.
+#[derive(Serialize)]
+struct UsedLink {
+    #[serde(flatten)]
+    link: Link,
+    vars: BTreeSet<String>,
+}
+
+/// Ein Ordner auf dem Rechner; `short` zum Anzeigen, mit `~` für den Benutzerordner.
+#[derive(Serialize)]
+struct Folder {
+    path: String,
+    short: String,
+}
+
+impl Folder {
+    fn new(path: &Path) -> Self {
+        Folder { path: disk::slash_path(path), short: disk::short_path(path, dirs::home_dir().as_deref()) }
+    }
 }
 
 /// Ein Port der App; `local` ist der Port auf dem Rechner.
@@ -243,7 +264,7 @@ pub async fn preview(app: &App, w: &WorkloadRef, ports: BTreeMap<u16, u16>) -> R
         setup,
         vars: plan.vars,
         files: plan.files,
-        links: plan.links,
+        links: plan.links.into_iter().map(|(link, vars)| UsedLink { link, vars }).collect(),
         hosts: plan.hosts,
         skipped: plan.skipped,
         notes: plan.notes,
@@ -253,8 +274,8 @@ pub async fn preview(app: &App, w: &WorkloadRef, ports: BTreeMap<u16, u16>) -> R
         protected: app.settings.is_protected(&w.context),
         projects: intellij::recent_projects(),
         env_file: disk::slash_path(&paths.env_file),
-        files_dir: disk::slash_path(&paths.files()),
-        files_dir_short: disk::short_path(&paths.files(), dirs::home_dir().as_deref()),
+        dir: Folder::new(&paths.dir),
+        files_dir: Folder::new(&paths.files()),
     })
 }
 
