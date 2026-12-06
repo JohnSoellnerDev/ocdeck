@@ -8,31 +8,26 @@ use std::{
 
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 
-use crate::{cluster::{self, Severity}, events::Event, forward::FwState, notify, server::App, ErrorKind};
+use crate::{
+    app::{duration_from_env, App},
+    cluster::{self, Severity},
+    events::Event,
+    forward::FwState,
+    ErrorKind,
+};
 
 /// So lange darf ein Forward unterbrochen sein, bevor gemeldet wird. Ein Pod-Wechsel ist schneller.
-const DEFAULT_ALERT_SECS: u64 = 10;
+const ALERT_AFTER: Duration = Duration::from_secs(10);
 /// So oft sieht ocdeck in den gemerkten Namespaces nach abstürzenden Pods.
-const DEFAULT_WATCH_SECS: u64 = 60;
+const WATCH_EVERY: Duration = Duration::from_secs(60);
 /// Ab so vielen Neustarts gilt ein Pod im Fehlerzustand als wiederholt abstürzend.
 const CRASH_RESTARTS: u64 = 3;
 /// Derselbe abstürzende Dienst wird höchstens so oft gemeldet.
 const REPEAT_AFTER: Duration = Duration::from_secs(30 * 60);
 
-fn seconds(var: &str, default: u64) -> Duration {
-    Duration::from_secs(std::env::var(var).ok().and_then(|v| v.parse().ok()).unwrap_or(default))
-}
-
-fn alert(app: &App, text: String) {
-    let _ = app.events.send(Event::Notice { text: text.clone(), problem: true });
-    if app.settings.get().notifications {
-        notify::send("ocdeck", &text);
-    }
-}
-
 /// Meldet einen Forward, der lief und nicht von selbst wiederkommt.
 pub fn forward_alerts(app: Arc<App>) {
-    let delay = seconds("OCDECK_ALERT_SECS", DEFAULT_ALERT_SECS);
+    let delay = duration_from_env("OCDECK_ALERT_SECS", ALERT_AFTER);
     let mut events = app.events.subscribe();
     tokio::spawn(async move {
         let mut last: HashMap<(String, String), FwState> = HashMap::new();
@@ -64,7 +59,7 @@ pub fn forward_alerts(app: Arc<App>) {
                 let Ok(profile) = app.store.get(&profile_id) else { return };
                 let target = profile.forwards.iter().find(|f| f.id == forward_id).map(|f| f.label()).unwrap_or_default();
                 let reason = now.detail.map(|d| format!(": {d}")).unwrap_or_default();
-                alert(&app, format!("{}: {target} ist unterbrochen{reason}", profile.name));
+                app.alert(format!("{}: {target} ist unterbrochen{reason}", profile.name));
             });
             waiting.insert(key, wait.abort_handle());
         }
@@ -73,7 +68,7 @@ pub fn forward_alerts(app: Arc<App>) {
 
 /// Achtet in den gemerkten Namespaces auf Pods, die wiederholt abstürzen.
 pub fn crash_watch(app: Arc<App>) {
-    let interval = seconds("OCDECK_WATCH_SECS", DEFAULT_WATCH_SECS);
+    let interval = duration_from_env("OCDECK_WATCH_SECS", WATCH_EVERY);
     tokio::spawn(async move {
         let mut reported: HashMap<String, Instant> = HashMap::new();
         loop {
@@ -104,10 +99,7 @@ pub fn crash_watch(app: Arc<App>) {
                         continue;
                     }
                     reported.insert(id, Instant::now());
-                    alert(
-                        &app,
-                        format!("{}: {service} stürzt wiederholt ab ({}, {} Neustarts)", fav.namespace, pod.state.status, pod.state.restarts),
-                    );
+                    app.alert(format!("{}: {service} stürzt wiederholt ab ({}, {} Neustarts)", fav.namespace, pod.state.status, pod.state.restarts));
                 }
             }
         }

@@ -21,4 +21,17 @@ pub enum Event {
     Local,
     /// Kurzer Hinweis für den Nutzer, z. B. dass ein Forward dauerhaft unterbrochen ist.
     Notice { text: String, problem: bool },
+    /// Die Oberfläche war zu langsam und hat Ereignisse verpasst; sie lädt alles neu. Das geht nicht
+    /// an alle, sondern nur an die eine Verbindung, die zurückgefallen ist (siehe `server`).
+    Resync,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_without_data_carry_only_their_type() {
+        assert_eq!(serde_json::to_string(&Event::Resync).unwrap(), r#"{"type":"resync"}"#);
+    }
 }

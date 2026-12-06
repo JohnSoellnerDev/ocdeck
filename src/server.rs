@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     convert::Infallible,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -30,60 +30,23 @@ use futures_util::{Stream, StreamExt};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{broadcast, Notify};
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
 use crate::{
-    actuator, cluster, debug,
+    actuator, app::App, cluster, debug,
     events::Event,
     files,
-    forward::ForwardManager,
     intellij,
     kube::{self, PodContainer, WorkloadKind, WorkloadRef},
     local, localrun, logs,
     oc::Oc,
-    profiles::{valid_context, valid_namespace, valid_resource_name, Profile, ProfileInput, Store},
+    profiles::{valid_context, valid_namespace, valid_resource_name, Profile, ProfileInput},
     props,
-    settings::{Favorite, LocalSetup, SettingsStore},
+    settings::{Favorite, LocalSetup},
     shell, takeover, Error, ErrorKind,
 };
 
-pub struct App {
-    pub oc: Arc<Oc>,
-    pub store: Store,
-    pub settings: SettingsStore,
-    pub forwards: ForwardManager,
-    pub events: broadcast::Sender<Event>,
-    pub token: String,
-    pub port: u16,
-    pub config_dir: PathBuf,
-    /// Je Kontext: Kennt der Cluster die OpenShift-Projekte?
-    pub openshift: Mutex<HashMap<String, bool>>,
-    /// Wird ausgelöst, wenn ocdeck sich beenden soll (`ocdeck quit`).
-    pub quit: Notify,
-    /// Offene Download-Links für Dateien aus Containern.
-    pub downloads: files::Tickets,
-    /// Forwards zu Debug-Agenten in Pods.
-    pub debug: debug::Sessions,
-    /// Wo der Actuator eines Workloads antwortet, sobald er einmal gefunden wurde.
-    pub actuators: Mutex<HashMap<String, actuator::Endpoint>>,
-    /// Lokale Starts mit ihren Forwards und Umleitungen.
-    pub local: localrun::Runs,
-}
-
 impl App {
-    /// Merkt sich, welche Forwards eingeschaltet sind, damit der nächste Start sie fortsetzen kann.
-    pub fn remember_running(&self) {
-        // Forwards zum Debuggen und für lokale Starts gehören zu keinem Profil; sie startet der Nutzer jedes Mal selbst.
-        let on: Vec<_> = self
-            .forwards
-            .switched_on()
-            .into_iter()
-            .filter(|(p, _)| p != debug::FORWARD_PROFILE && p != localrun::FORWARD_PROFILE)
-            .collect();
-        let _ = self.settings.update(|s| s.running = on);
-    }
-
     fn is_local(&self, host: &str) -> bool {
         host == format!("127.0.0.1:{}", self.port) || host == format!("localhost:{}", self.port)
     }
@@ -970,8 +933,7 @@ async fn update_profile(State(app): State<AppState>, Path(id): Path<String>, Jso
     if was_running {
         app.forwards.start_profile(&profile);
     }
-    app.remember_running();
-    let _ = app.events.send(Event::Profiles);
+    app.profiles_changed();
     Ok(Json(profile_json(&profile)))
 }
 
@@ -979,8 +941,7 @@ async fn delete_profile(State(app): State<AppState>, Path(id): Path<String>) -> 
     app.forwards.stop_profile(&id).await;
     app.store.delete(&id)?;
     app.forwards.forget_profile(&id);
-    app.remember_running();
-    let _ = app.events.send(Event::Profiles);
+    app.profiles_changed();
     Ok(Json(json!({"deleted": id})))
 }
 
@@ -997,8 +958,7 @@ async fn start_profile(State(app): State<AppState>, Path(id): Path<String>) -> A
         return Err(Error::invalid("Dieses Profil hat noch keine Forwards."));
     }
     app.forwards.start_profile(&profile);
-    app.remember_running();
-    let _ = app.events.send(Event::Profiles);
+    app.profiles_changed();
     let mut out = profile_json(&profile);
     if !profile.properties_file.is_empty() {
         match write_profile_file(&app, &profile).await {
@@ -1012,8 +972,7 @@ async fn start_profile(State(app): State<AppState>, Path(id): Path<String>) -> A
 async fn stop_profile(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let profile = app.store.get(&id)?;
     app.forwards.stop_profile(&id).await;
-    app.remember_running();
-    let _ = app.events.send(Event::Profiles);
+    app.profiles_changed();
     Ok(Json(profile_json(&profile)))
 }
 
@@ -1056,11 +1015,9 @@ async fn commands(State(app): State<AppState>) -> ApiResult {
 
 async fn events(State(app): State<AppState>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let stream = BroadcastStream::new(app.events.subscribe()).map(|item| {
-        Ok(match item {
-            Ok(event) => SseEvent::default().data(serde_json::to_string(&event).unwrap_or_default()),
-            // Die Oberfläche war zu langsam und hat Ereignisse verpasst: alles neu laden lassen.
-            Err(_) => SseEvent::default().data(r#"{"type":"resync"}"#),
-        })
+        // Ein Fehler heißt hier: Die Oberfläche war zu langsam und hat Ereignisse verpasst.
+        let event = item.unwrap_or(Event::Resync);
+        Ok(SseEvent::default().data(serde_json::to_string(&event).unwrap_or_default()))
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }

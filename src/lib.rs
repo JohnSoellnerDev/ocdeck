@@ -1,6 +1,7 @@
 //! ocdeck als Bibliothek: der Kern, den das Programm und die Fenster-Hülle gemeinsam nutzen.
 
 mod actuator;
+mod app;
 mod cluster;
 mod debug;
 mod disk;
@@ -28,12 +29,7 @@ mod watch;
 
 pub use error::{Error, ErrorKind};
 
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use tokio::{
     net::TcpListener,
@@ -57,7 +53,7 @@ pub fn default_config_dir() -> Option<PathBuf> {
 
 /// Ein laufendes ocdeck.
 pub struct Instance {
-    app: Arc<server::App>,
+    app: Arc<app::App>,
     /// Start-Link für die Oberfläche, mit Token.
     pub url: String,
     serve: JoinHandle<Result<(), Error>>,
@@ -86,7 +82,7 @@ pub async fn launch(options: Options) -> Result<Instance, Error> {
 
     let (events, _) = broadcast::channel(512);
     let oc = Arc::new(oc::Oc::new(options.oc, events.clone()));
-    let app = Arc::new(server::App {
+    let app = Arc::new(app::App {
         forwards: forward::ForwardManager::new(oc.clone(), events.clone()),
         debug: debug::Sessions::new(events.clone()),
         local: localrun::Runs::default(),
@@ -97,10 +93,10 @@ pub async fn launch(options: Options) -> Result<Instance, Error> {
         token: token.clone(),
         port,
         config_dir: options.config_dir.clone(),
-        openshift: Mutex::new(HashMap::new()),
+        openshift: Default::default(),
         quit: Notify::new(),
         downloads: Default::default(),
-        actuators: Mutex::new(HashMap::new()),
+        actuators: Default::default(),
     });
 
     let remembered = app.settings.get();
