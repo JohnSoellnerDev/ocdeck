@@ -46,6 +46,8 @@ pub struct NamespaceInfo {
 pub struct WorkloadInfo {
     pub kind: WorkloadKind,
     pub name: String,
+    /// So nennen Anfragen den Workload (siehe `WorkloadRef`), etwa `deployment/orders-api`.
+    pub target: String,
     pub replicas: u64,
     pub ready: u64,
     pub images: Vec<String>,
@@ -98,9 +100,11 @@ fn parse_namespaces(v: &Value) -> Vec<NamespaceInfo> {
 fn parse_workloads(v: &Value, kind: WorkloadKind) -> Vec<WorkloadInfo> {
     items(v)
         .filter_map(|w| {
+            let name = text(w, "/metadata/name")?;
             Some(WorkloadInfo {
                 kind,
-                name: text(w, "/metadata/name")?,
+                target: kind.target(&name),
+                name,
                 replicas: u64_at(w, "/spec/replicas").unwrap_or(1),
                 ready: u64_at(w, "/status/readyReplicas").unwrap_or(0),
                 images: list(w, "/spec/template/spec/containers").filter_map(|c| text(c, "/image")).collect(),
@@ -253,6 +257,7 @@ mod tests {
         let w = parse_workloads(&json, WorkloadKind::Deployment).remove(0);
         assert_eq!((w.kind, w.replicas, w.ready), (WorkloadKind::Deployment, 2, 1));
         assert_eq!(serde_json::to_value(&w).unwrap()["kind"], "deploy");
+        assert_eq!(w.target, "deployment/payment-api");
         assert_eq!(w.images, vec!["registry.example/payment-api:1.42.0"]);
     }
 }

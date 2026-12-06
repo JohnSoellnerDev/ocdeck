@@ -44,7 +44,7 @@ const inCluster = (route) => {
 const spec = (name) => JSON.stringify(deploy(name).spec.template.spec);
 const ordersForwards = () => ocProcesses(/port-forward --namespace=orders-dev/);
 
-const ref = { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'checkout-api' };
+const ref = { context: CONTEXT, namespace: NS, target: 'deployment/checkout-api' };
 /** Das ocdeck des Tests; es wird einmal neu gestartet. */
 let server = null;
 
@@ -52,7 +52,7 @@ async function cleanup() {
   // Was der Test im Cluster umgeleitet hat, auf jeden Fall zurückholen.
   for (const name of ['checkout-api', 'kitchen-worker']) {
     try {
-      if (mark(name)) await api('POST', '/local/restore', { context: CONTEXT, namespace: NS, kind: 'deploy', name });
+      if (mark(name)) await api('POST', '/local/restore', { context: CONTEXT, namespace: NS, target: `deployment/${name}` });
     } catch {
       // Ohne Server oder Cluster bleibt nur die Meldung.
     }
@@ -338,7 +338,7 @@ run(
     await until(() => pods('checkout-api').length === 1 && ready(pods('checkout-api')[0]), 240000, 2000);
 
     // --- Ohne Ports: nur die Pods stoppen ---
-    const worker = { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'kitchen-worker' };
+    const worker = { context: CONTEXT, namespace: NS, target: 'deployment/kitchen-worker' };
     const ws = await api('POST', '/local/setup', { ...worker, intercept: true });
     const wp = await api('POST', `/local/${ws.body.id}/prepare`);
     check('Ein Dienst ohne Ports geht auf 0 Pods', wp.status === 200 && wp.body.redirect?.stopped_only === true && deploy('kitchen-worker').spec.replicas === 0, JSON.stringify(wp.body).slice(0, 300));

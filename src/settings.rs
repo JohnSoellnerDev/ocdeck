@@ -35,12 +35,11 @@ pub struct Settings {
 }
 
 /// Ein Dienst, der auf diesem Rechner mit der Konfiguration aus dem Cluster startet.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalSetup {
-    pub context: String,
-    pub namespace: String,
-    /// z. B. `deployment/orders-api`.
-    pub target: String,
+    /// In der Datei als `context`, `namespace` und `target`.
+    #[serde(flatten)]
+    pub workload: WorkloadRef,
     /// Ordner des IntelliJ-Projekts; leer, wenn nur die Env-Datei gebraucht wird.
     #[serde(default)]
     pub project: String,
@@ -54,13 +53,6 @@ pub struct LocalSetup {
     /// Ports der App im Pod, die auf dem Rechner anders liegen.
     #[serde(default)]
     pub ports: BTreeMap<u16, u16>,
-}
-
-impl LocalSetup {
-    /// `None` nur, wenn jemand die Einstellungen von Hand verdorben hat.
-    pub fn workload(&self) -> Option<WorkloadRef> {
-        WorkloadRef::parse(&self.context, &self.namespace, &self.target)
-    }
 }
 
 impl Default for Settings {
@@ -136,5 +128,25 @@ mod tests {
         fs::write(dir.join("settings.json"), r#"{"favorites":[{"context":"dev","namespace":"a"}]}"#).unwrap();
         let old = SettingsStore::load(&dir).unwrap().get();
         assert!(old.notifications && old.restore && old.favorites.len() == 1);
+    }
+
+    #[test]
+    fn local_starts_keep_their_file_format() {
+        let dir = TempDir::new("settings-local");
+        let full = serde_json::json!({"context": "dev", "namespace": "shop", "target": "deployment/orders-api",
+            "project": "/home/du/orders", "main_class": "shop.Orders", "module": "orders", "intercept": true, "ports": {"8080": 18080}});
+        let file = serde_json::json!({"local": {"orders-api": full, "billing": {"context": "dev", "namespace": "shop", "target": "deploy/billing"}}});
+        fs::write(dir.join("settings.json"), file.to_string()).unwrap();
+
+        let store = SettingsStore::load(&dir).unwrap();
+        let local = store.get().local;
+        assert_eq!(local["orders-api"].workload, WorkloadRef::parse("dev", "shop", "deployment/orders-api").unwrap());
+        assert_eq!(local["orders-api"].ports, BTreeMap::from([(8080, 18080)]));
+        assert_eq!(serde_json::to_value(&local["orders-api"]).unwrap(), full);
+        assert_eq!((local["billing"].workload.target(), local["billing"].project.as_str()), ("deployment/billing".to_string(), ""));
+
+        store.update(|s| s.notifications = false).unwrap();
+        let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(written["local"]["orders-api"], full);
     }
 }

@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::{
     actuator, files,
-    kube::{PodContainer, WorkloadKind, WorkloadRef},
+    kube::{PodContainer, WorkloadRef},
     profiles::{valid_context, valid_namespace, valid_resource_name},
     Error,
 };
@@ -19,7 +19,8 @@ pub(super) struct Scope {
     /// Mehrere Pod-Namen, durch Komma getrennt.
     pods: Option<String>,
     container: Option<String>,
-    kind: Option<String>,
+    /// Ein Workload, wie `oc` ihn nennt, etwa `deployment/orders-api`.
+    target: Option<String>,
     pub(super) replicas: Option<u32>,
     tail: Option<u32>,
     /// Logs des Laufs vor dem letzten Neustart.
@@ -72,11 +73,11 @@ impl Scope {
         self.tail.unwrap_or(default).min(5000)
     }
 
-    /// Der Workload aus `kind` und `name`; die Oberfläche schickt `kind` als Kürzel wie `deploy`.
     pub(super) fn workload(&self) -> Result<WorkloadRef, Error> {
-        let (context, namespace) = (self.context()?, self.namespace()?);
-        let kind = self.kind.as_deref().and_then(WorkloadKind::parse).ok_or_else(|| Error::invalid("Unbekannte Art von Workload."))?;
-        Ok(WorkloadRef { context: context.into(), namespace: namespace.into(), kind, name: self.name()?.into() })
+        let (context, namespace, target) = (self.context()?, self.namespace()?, self.target.as_deref().unwrap_or_default());
+        WorkloadRef::parse(context, namespace, target)
+            .filter(|w| valid_resource_name(&w.name))
+            .ok_or_else(|| Error::invalid(format!("„{target}“ ist kein Workload.")))
     }
 
     fn container(&self) -> Result<Option<&str>, Error> {

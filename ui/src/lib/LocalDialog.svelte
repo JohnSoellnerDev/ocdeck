@@ -3,7 +3,7 @@
   // ocdeck übernimmt, und richtet die Run-Konfiguration in IntelliJ ein. Auf Wunsch gehen danach
   // die Anfragen aus dem Cluster an die App auf dem Rechner. Erklärungen stehen hinter ⓘ.
   import { onMount } from 'svelte';
-  import { api, type WorkloadRef } from './api';
+  import { api } from './api';
   import { Busy, copyText, errorText, notify } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
@@ -11,9 +11,9 @@
   import LocalVars, { type VarFilter } from './LocalVars.svelte';
   import Modal from './Modal.svelte';
   import { loadLocalRuns, ui } from './state.svelte';
-  import type { LocalLink, LocalPreview, LocalProject, LocalSetupResult } from './types';
+  import type { LocalLink, LocalPreview, LocalProject, LocalSetupResult, WorkloadInfo, WorkloadRef } from './types';
 
-  let { target, onclose }: { target: WorkloadRef; onclose: () => void } = $props();
+  let { target, workload, onclose }: { target: WorkloadRef; workload: WorkloadInfo; onclose: () => void } = $props();
 
   let preview = $state<LocalPreview | null>(null);
   let problem = $state<string | null>(null);
@@ -69,7 +69,7 @@
         if (!first) return;
         ports = Object.fromEntries(p.ports.map((x) => [String(x.port), x.local]));
         intercept = p.setup?.intercept ?? false;
-        project = p.setup?.project || p.projects.find((dir) => simple(dir.split('/').pop() ?? '') === simple(target.name)) || '';
+        project = p.setup?.project || p.projects.find((dir) => simple(dir.split('/').pop() ?? '') === simple(workload.name)) || '';
         if (project) checkProject();
       },
       { fail: (e) => (problem = errorText(e)), delay },
@@ -84,7 +84,7 @@
     if (!path) return;
     // Beim Tippen kurz warten, damit nicht jeder Buchstabe eine Anfrage wird.
     projectRequest.run(
-      () => api.localProject(path, target.name),
+      () => api.localProject(path, workload.name),
       (f) => (found = f),
       { fail: (e) => (projectProblem = errorText(e)), delay: 350 },
     );
@@ -115,7 +115,7 @@
       if (!withIde) {
         await api.localPrepare(done.id);
         await loadLocalRuns();
-        notify(`${target.name}: Forwards offen${done.setup.intercept ? ', Umleitung startet' : ''}`);
+        notify(`${workload.name}: Forwards offen${done.setup.intercept ? ', Umleitung startet' : ''}`);
       }
     });
   }
@@ -126,7 +126,7 @@
     const removed = await busy.run(async () => {
       await api.localRemove(id);
       await loadLocalRuns();
-    }, `Lokaler Start von ${target.name} entfernt`);
+    }, `Lokaler Start von ${workload.name} entfernt`);
     if (removed) onclose();
   }
 
@@ -148,9 +148,9 @@
 {/snippet}
 
 <Modal {onclose} top="6vh">
-  <div class="win localwin" role="dialog" aria-label="{target.name} lokal starten" tabindex="-1">
+  <div class="win localwin" role="dialog" aria-label="{workload.name} lokal starten" tabindex="-1">
     <header class="row">
-      <h2 class="grow ell">{target.name} lokal starten</h2>
+      <h2 class="grow ell">{workload.name} lokal starten</h2>
       <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
     </header>
 
@@ -252,7 +252,7 @@
         </div>
 
         {#if tab === 'vars'}
-          <LocalVars {preview} kind={target.kind} bind:filter={varFilter} />
+          <LocalVars {preview} kind={workload.kind} bind:filter={varFilter} />
         {:else if tab === 'links'}
           <div class="box links" data-local-links>
             {#each preview.links as l (`${l.namespace}/${l.pod ?? ''}/${l.service}:${l.port}`)}
@@ -305,7 +305,7 @@
           list="local-projects"
           bind:value={project}
           oninput={checkProject}
-          placeholder="/Users/du/projects/{target.name}"
+          placeholder="/Users/du/projects/{workload.name}"
           aria-label="Ordner des IntelliJ-Projekts"
         />
         <datalist id="local-projects">

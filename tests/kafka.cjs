@@ -68,7 +68,7 @@ function kafkaCheckIn(image, env, libs, mounts) {
 const work = workDir('kafka');
 const libs = path.join(work, 'libs');
 fs.mkdirSync(libs);
-const ref = { context: CONTEXT, namespace: NS, kind: 'deploy', name: 'billing-worker' };
+const ref = { context: CONTEXT, namespace: NS, target: 'deployment/billing-worker' };
 
 /** Ein Durchgang mit eigenem ocdeck: Vorschau, Einrichten, Vorbereiten, die App, Beenden. */
 async function scenario(shared, otherJava) {

@@ -246,9 +246,9 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         return Err(Error::invalid("ocdeck wird gerade beendet."));
     }
     let setup = app.settings.get().local.get(id).cloned().ok_or_else(|| Error::missing(format!("Einen lokalen Start „{id}“ gibt es nicht.")))?;
-    let w = setup.workload().ok_or_else(|| Error::invalid(format!("Der lokale Start „{id}“ nennt keinen gültigen Workload.")))?;
-    let computed = compute(app, id, &w, &setup.ports).await?;
-    write(&computed, &w)?;
+    let w = &setup.workload;
+    let computed = compute(app, id, w, &setup.ports).await?;
+    write(&computed, w)?;
 
     let links: Vec<LinkState> = computed
         .plan
@@ -294,7 +294,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         return Err(Error::io(format!("Kafka aus dem Cluster ist so nicht erreichbar: {}", problems.join(" "))));
     }
     let run = match (setup.intercept, run.redirect.is_some()) {
-        (true, false) => start_redirect(app, id, &w, &setup.ports, &computed).await?,
+        (true, false) => start_redirect(app, id, w, &setup.ports, &computed).await?,
         // Umleiten ist inzwischen abgewählt.
         (false, true) => {
             back(app, id).await?;
