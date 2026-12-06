@@ -22,7 +22,7 @@ use tokio::{
 use super::{is_hopeless, Ended, Supervisor};
 use crate::{
     kube::PodContainer,
-    oc::{classify, explain_or, missing_shell, with_stdin, LogEntry, Oc, Stderr},
+    oc::{classify, explain, explain_or, missing_shell, with_stdin, LogEntry, Oc, Stderr},
     profiles::valid_host,
     Error, ErrorKind,
 };
@@ -71,9 +71,14 @@ impl Supervisor {
     async fn probe(&mut self, pod: &PodContainer, host: &str) -> Result<Tool, Ended> {
         let (name, address) = (pod.pod(), format!("{host}:{}", self.spec.remote_port));
         let args = pod.exec(&[], &["sh", "-c", &probe_script(host, self.spec.remote_port)]);
-        let output = match self.halt.interruptible(self.shared.oc.run_within(PROBE_TIMEOUT, &args)).await? {
-            Ok(output) => output,
-            Err(e) if !is_hopeless(e.kind) && missing_shell(&e.message) => {
+        let mut no_shell = false;
+        let ran = self.shared.oc.run_raw(PROBE_TIMEOUT, &args, |stderr, status| {
+            no_shell = missing_shell(stderr);
+            explain(stderr, status)
+        });
+        let output = match self.halt.interruptible(ran).await? {
+            Ok(output) => String::from_utf8_lossy(&output).into_owned(),
+            Err(e) if no_shell && !is_hopeless(e.kind) => {
                 return Err(Ended::Hopeless(format!("In {name} gibt es keine Shell; über diesen Pod ist {address} nicht erreichbar")));
             }
             Err(e) => return Err(e.into()),
