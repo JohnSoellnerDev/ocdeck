@@ -23,6 +23,7 @@ use serde_json::Value;
 use tokio::{net::TcpStream, task::JoinHandle};
 
 use crate::{
+    app::{duration_from_env, App},
     cluster, debug, disk,
     events::Event,
     forward::Extra,
@@ -31,7 +32,6 @@ use crate::{
     kube::{self, WorkloadRef},
     local::{self, HostRoute, Link},
     oc::now_ms,
-    server::App,
     settings::LocalSetup,
     takeover::{self, Pool},
     Error, ErrorKind,
@@ -49,10 +49,11 @@ const FIRST_LINK_PORT: u16 = 15000;
 /// So lange hält ocdeck den Tunnel beim Zurückwechseln höchstens offen.
 const RETURN_WAIT: Duration = Duration::from_secs(300);
 
-/// So lange darf die lokale App beim Umleiten fehlen, bevor ocdeck zurückholt. Die Tests verkürzen
-/// das mit `OCDECK_LOCAL_GONE_SECS`.
-pub fn gone_after() -> Duration {
-    Duration::from_secs(std::env::var("OCDECK_LOCAL_GONE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(600))
+/// So lange darf die lokale App beim Umleiten fehlen, bevor ocdeck zurückholt.
+const GONE_AFTER: Duration = Duration::from_secs(600);
+
+fn gone_after() -> Duration {
+    duration_from_env("OCDECK_LOCAL_GONE_SECS", GONE_AFTER)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -478,7 +479,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
             app.forwards.stop_forward(FORWARD_PROFILE, &redirect.forward_id).await;
             app.forwards.forget_forward(FORWARD_PROFILE, &redirect.forward_id);
             if let Err(e) = restore_own(app, w, &redirect).await {
-                alert(app, format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", w.name));
+                app.alert(format!("{} ließ sich nicht zurück in den Cluster holen ({e}) und bleibt umgeleitet.", w.name));
             }
             Err(Error::invalid("Der lokale Start wurde inzwischen beendet."))
         }
@@ -573,7 +574,7 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
                 Err(e) => {
                     retry_at = now_ms() + 30_000;
                     if !std::mem::replace(&mut warned, true) {
-                        alert(&app, format!("{name} ließ sich nicht zurück in den Cluster holen ({e}). ocdeck versucht es weiter."));
+                        app.alert(format!("{name} ließ sich nicht zurück in den Cluster holen ({e}). ocdeck versucht es weiter."));
                     }
                     continue;
                 }
@@ -599,18 +600,11 @@ async fn watch(app: Arc<App>, id: String, ready_local: Option<u16>) {
     }
 }
 
-fn alert(app: &App, text: String) {
-    let _ = app.events.send(Event::Notice { text: text.clone(), problem: true });
-    if app.settings.get().notifications {
-        crate::notify::send("ocdeck", &text);
-    }
-}
-
 /// Holt einen Workload zurück in den Cluster (siehe `takeover::restore`) und meldet, was danach
 /// noch fehlt.
 pub async fn restore_workload(app: &App, w: &WorkloadRef, expected: Option<(&str, u64)>) -> Result<(), Error> {
     if let Some(problem) = takeover::restore(&app.oc, w, expected).await? {
-        alert(app, problem);
+        app.alert(problem);
     }
     Ok(())
 }
@@ -634,7 +628,7 @@ async fn finish(app: &Arc<App>, id: &str, restore: bool, notice: String) -> Resu
         restore_own(app, &run.workload, &r).await?;
     }
     detach(app, id, true).await;
-    alert(app, notice);
+    app.alert(notice);
     Ok(())
 }
 
