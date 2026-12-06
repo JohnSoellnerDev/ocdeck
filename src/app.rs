@@ -79,10 +79,15 @@ impl App {
 
     /// Weist auf ein Problem hin: in der Oberfläche und, wenn eingeschaltet, als Mitteilung des Systems.
     pub fn alert(&self, text: String) {
-        let _ = self.events.send(Event::Notice { text: text.clone() });
-        if self.settings.get().prefs.notifications {
-            notify::send("ocdeck", &text);
-        }
+        alert(&self.events, &self.settings, text);
+    }
+}
+
+/// Wie `App::alert`, für Abläufe, die nur Meldungen und Einstellungen in der Hand haben.
+pub fn alert(events: &broadcast::Sender<Event>, settings: &SettingsStore, text: String) {
+    let _ = events.send(Event::Notice { text: text.clone() });
+    if settings.get().prefs.notifications {
+        notify::send("ocdeck", &text);
     }
 }
 

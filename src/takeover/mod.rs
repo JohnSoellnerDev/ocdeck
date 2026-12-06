@@ -15,6 +15,7 @@
 //! Der alte Stand steht in der Annotation `ocdeck/local-before`, mit dem Nutzer, der umgeleitet
 //! hat. „Zurück in den Cluster“ stellt ihn wieder her, auch von einem anderen ocdeck aus.
 
+pub mod live;
 pub mod tunnel;
 
 use std::{collections::BTreeMap, path::Path};
@@ -244,13 +245,9 @@ impl Relay {
 /// Der Patch (Strategic Merge) zum Umleiten und der alte Stand. `Ok(None)` als Patch: Es ist
 /// schon von diesem Nutzer umgeleitet.
 fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Value>, Before), Error> {
-    if crate::debug::is_active(workload) {
-        return Err(Error::invalid("Im Dienst läuft gerade der Debugger. Erst das Debuggen beenden."));
-    }
+    let active = rework::Active { debug: crate::debug::is_active(workload), redirect: rework::redirect_owner(workload), ..Default::default() };
+    rework::allow(&active, rework::Action::Redirect { user })?;
     if let Some(b) = Before::of(workload) {
-        if b.user != user {
-            return Err(Error::invalid(format!("Der Dienst läuft schon lokal bei {}.", b.user)));
-        }
         return Ok((None, b));
     }
     let container = kube::app_container(workload)?;
@@ -352,14 +349,16 @@ pub fn relay_problem(pods: &[Value]) -> Option<String> {
     None
 }
 
-/// Leitet den Workload um, wie er in `workload` steht: erst die ConfigMap mit dem Weiterleiter, dann
-/// der Patch. Hat derselbe Nutzer schon umgeleitet, bleibt alles, wie es ist. Gibt den Stand von
-/// vorher zurück.
-pub async fn redirect(oc: &Oc, w: &WorkloadRef, workload: &Value, user: &str, scratch: &Path) -> Result<Before, Error> {
-    let (patch, old) = start_patch(workload, user, now_ms())?;
+/// Leitet den Workload um, wie er gerade im Cluster steht: erst die ConfigMap mit dem Weiterleiter,
+/// dann der Patch. Hat derselbe Nutzer schon umgeleitet, bleibt alles, wie es ist. Gibt den Stand
+/// von vorher zurück.
+pub async fn redirect(oc: &Oc, w: &WorkloadRef, user: &str, scratch: &Path) -> Result<Before, Error> {
+    // Frisch gelesen: Bis hierher kann jemand debuggen, umgeleitet oder neu ausgerollt haben.
+    let workload = w.get(oc).await?;
+    let (patch, old) = start_patch(&workload, user, now_ms())?;
     if let Some(patch) = patch {
         if old.relay.is_some() {
-            put_configmap(oc, w, workload, scratch).await?;
+            put_configmap(oc, w, &workload, scratch).await?;
         }
         rework::apply(oc, w, &patch).await?;
     }
@@ -437,7 +436,10 @@ fn runs_relay(container: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use crate::oc::FakeReply;
 
     fn workload() -> Value {
         json!({
@@ -605,36 +607,103 @@ mod tests {
         assert_eq!(configmap_name(&"x".repeat(300)).len(), 240);
     }
 
+    /// Ein `oc`, das `get` auf den Workload mit `workload` beantwortet, `get pods` mit `pods` und
+    /// alles andere mit `other`; jeder Aufruf landet in `calls`.
+    fn cluster(
+        target: &'static str,
+        workload: Value,
+        pods: Value,
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+        other: impl Fn(&[String]) -> FakeReply + Send + Sync + 'static,
+    ) -> Oc {
+        Oc::fake(tokio::sync::broadcast::channel(64).0, move |args| {
+            calls.lock().unwrap().push(args.to_vec());
+            let has = |a: &str| args.iter().any(|x| x == a);
+            if has("get") && has(target) {
+                FakeReply::json(&workload)
+            } else if has("get") && has("pods") {
+                FakeReply::json(&pods)
+            } else {
+                other(args)
+            }
+        })
+    }
+
+    fn called(calls: &Mutex<Vec<Vec<String>>>, verb: &str) -> Vec<Vec<String>> {
+        calls.lock().unwrap().iter().filter(|a| a.iter().any(|x| x == verb)).cloned().collect()
+    }
+
     /// Mit einem `oc`, das die Pods mit dem Weiterleiter eines StatefulSets nicht löschen darf.
-    #[cfg(unix)]
     #[tokio::test]
     async fn returning_a_stateful_set_reports_relay_pods_it_cannot_delete() {
-        use std::os::unix::fs::PermissionsExt;
         let mut redirected = workload();
         let (patch, _) = start_patch(&redirected, "anna", 42).unwrap();
         redirected["metadata"]["annotations"] = patch.unwrap()["metadata"]["annotations"].clone();
         let relay_pod = |name: &str| json!({"metadata": {"name": name}, "spec": {"containers": [{"name": "app", "command": ["java", "-cp", MOUNT, CLASS_NAME]}]}});
         let pods = json!({"items": [relay_pod("orders-api-0"), relay_pod("orders-api-1")]});
-        let dir = crate::disk::TempDir::new("restore");
-        std::fs::write(dir.join("workload.json"), redirected.to_string()).unwrap();
-        std::fs::write(dir.join("pods.json"), pods.to_string()).unwrap();
-        let script = format!(
-            "#!/bin/sh\ncase \"$*\" in\n\
-             *' get statefulset/orders-api '*) cat '{d}/workload.json' ;;\n\
-             *' get pods '*) cat '{d}/pods.json' ;;\n\
-             *' delete pod '*) echo \"$*\" >> '{d}/deleted'; echo 'Error from server (Forbidden): pods are forbidden' >&2; exit 1 ;;\n\
-             esac\n",
-            d = dir.display()
-        );
-        let fake_oc = dir.join("oc");
-        std::fs::write(&fake_oc, script).unwrap();
-        std::fs::set_permissions(&fake_oc, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let oc = Oc::new(fake_oc.display().to_string(), tokio::sync::broadcast::channel(16).0);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let oc = cluster("statefulset/orders-api", redirected, pods, calls.clone(), |args| {
+            if args.iter().any(|a| a == "pod") && args.iter().any(|a| a == "delete") {
+                FakeReply::err(1, "Error from server (Forbidden): pods are forbidden")
+            } else {
+                FakeReply::ok("")
+            }
+        });
         let orders = WorkloadRef::new("dev", "shop", "statefulset/orders-api").unwrap();
         let returned = restore(&oc, &orders, None).await;
-        let deleted = std::fs::read_to_string(dir.join("deleted")).unwrap_or_default();
+        let deleted: Vec<String> = called(&calls, "delete").iter().filter(|a| a.iter().any(|x| x == "pod")).map(|a| a.join(" ")).collect();
+        let deleted = deleted.join("\n");
         assert!(deleted.contains("orders-api-0") && deleted.contains("orders-api-1"), "{deleted}");
         let hint = returned.unwrap().expect("ein Hinweis auf die Pods");
         assert!(hint.contains("Weiterleiter") && hint.contains("Forbidden"), "{hint}");
+    }
+
+    #[tokio::test]
+    async fn redirecting_reads_the_workload_itself_and_patches_what_it_found() {
+        let mut current = workload();
+        current["spec"]["replicas"] = json!(7);
+        current["metadata"]["uid"] = json!("u-frisch");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        // Die ConfigMap, wie `oc apply -f` sie aus der Datei liest, solange es sie gibt.
+        let configmaps = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let applied_maps = configmaps.clone();
+        let oc = cluster("deployment/orders-api", current, json!({"items": []}), calls.clone(), move |args| {
+            if let Some(file) = args.iter().position(|a| a == "-f").and_then(|i| args.get(i + 1)) {
+                applied_maps.lock().unwrap().push(serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap());
+            }
+            FakeReply::ok("")
+        });
+        let orders = WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap();
+        let scratch = crate::disk::TempDir::new("redirect");
+        let old = redirect(&oc, &orders, "anna", &scratch).await.unwrap();
+        assert_eq!(old.replicas, Some(7));
+        assert_eq!(old.user, "anna");
+        assert_eq!(called(&calls, "apply").len(), 1, "die ConfigMap mit dem Weiterleiter");
+        // Die ConfigMap gehört dem Workload, wie er jetzt dasteht.
+        assert_eq!(configmaps.lock().unwrap()[0]["metadata"]["ownerReferences"][0]["uid"], "u-frisch");
+        let patches = called(&calls, "patch");
+        assert_eq!(patches.len(), 1);
+        let patch: Value = serde_json::from_str(patches[0].last().unwrap()).unwrap();
+        let saved: Value = serde_json::from_str(patch["metadata"]["annotations"][rework::REDIRECT].as_str().unwrap()).unwrap();
+        assert_eq!((&saved["replicas"], &saved["user"]), (&json!(7), &json!("anna")));
+        assert_eq!(patch["spec"]["replicas"], 1);
+    }
+
+    #[tokio::test]
+    async fn redirecting_refuses_what_the_fresh_workload_forbids() {
+        let mut debugging = workload();
+        debugging["spec"]["template"]["spec"]["containers"][0]["env"] = json!([{"name": "JAVA_TOOL_OPTIONS", "value": crate::debug::AGENT}]);
+        let mut taken = workload();
+        let (patch, _) = start_patch(&taken, "ben", 1).unwrap();
+        taken["metadata"]["annotations"] = patch.unwrap()["metadata"]["annotations"].clone();
+        for (current, expected) in [(debugging, "Debugger"), (taken, "läuft schon lokal bei ben.")] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let oc = cluster("deployment/orders-api", current, json!({"items": []}), calls.clone(), |_| FakeReply::ok(""));
+            let orders = WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap();
+            let scratch = crate::disk::TempDir::new("redirect");
+            let e = redirect(&oc, &orders, "anna", &scratch).await.unwrap_err();
+            assert!(e.message.contains(expected), "{}", e.message);
+            assert!(called(&calls, "apply").is_empty() && called(&calls, "patch").is_empty());
+        }
     }
 }

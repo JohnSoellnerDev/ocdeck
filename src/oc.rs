@@ -186,11 +186,66 @@ pub struct Oc {
     bin: String,
     log: Arc<Log>,
     next_id: AtomicU64,
+    /// Nur in Tests: beantwortet jeden Aufruf von `run_raw`, statt `oc` zu starten.
+    #[cfg(test)]
+    fake: Option<Box<dyn Fn(&[String]) -> FakeReply + Send + Sync>>,
+}
+
+/// Nur in Tests: die Antwort des falschen `oc` auf einen Aufruf.
+#[cfg(test)]
+pub struct FakeReply {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+#[cfg(test)]
+impl FakeReply {
+    /// Gelungen, mit `stdout` als Ausgabe.
+    pub fn ok(stdout: impl Into<Vec<u8>>) -> Self {
+        Self { code: 0, stdout: stdout.into(), stderr: String::new() }
+    }
+
+    /// Gelungen, mit `v` als JSON-Ausgabe.
+    pub fn json(v: &serde_json::Value) -> Self {
+        Self::ok(v.to_string())
+    }
+
+    /// Gescheitert mit Exit-Code `code` und `stderr` als Fehlerausgabe.
+    pub fn err(code: i32, stderr: impl Into<String>) -> Self {
+        Self { code, stdout: Vec::new(), stderr: stderr.into() }
+    }
+}
+
+/// Nur in Tests: ein `ExitStatus` mit Exit-Code `code`, auf jedem System.
+#[cfg(test)]
+fn exit_status(code: i32) -> ExitStatus {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::from_raw((code & 0xff) << 8)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::process::ExitStatusExt::from_raw(code as u32)
+    }
 }
 
 impl Oc {
     pub fn new(bin: String, events: broadcast::Sender<Event>) -> Self {
-        Self { bin, log: Arc::new(Log { records: Mutex::new(VecDeque::new()), events }), next_id: AtomicU64::new(1) }
+        Self {
+            bin,
+            log: Arc::new(Log { records: Mutex::new(VecDeque::new()), events }),
+            next_id: AtomicU64::new(1),
+            #[cfg(test)]
+            fake: None,
+        }
+    }
+
+    /// Nur in Tests: ein `oc`, dessen Aufrufe `handler` beantwortet. Befehlsprotokoll und
+    /// `Event::Command` gibt es wie sonst; Prozesse (`start`) startet es nie.
+    #[cfg(test)]
+    pub fn fake(events: broadcast::Sender<Event>, handler: impl Fn(&[String]) -> FakeReply + Send + Sync + 'static) -> Self {
+        Self { fake: Some(Box::new(handler)), ..Self::new("oc".into(), events) }
     }
 
     pub fn bin(&self) -> &str {
@@ -275,6 +330,11 @@ impl Oc {
     /// etwa um die Eingabe zu öffnen.
     pub fn start(&self, args: &[String], prepare: impl FnOnce(&mut Command)) -> Result<(Child, LogEntry), Error> {
         let mut entry = self.log_start(args);
+        // Ein falsches `oc` darf nie ein echtes aus dem PATH starten.
+        #[cfg(test)]
+        if self.fake.is_some() {
+            return Err(entry.fail(None, Error::new(ErrorKind::NotInstalled, "fake oc startet keine Prozesse")));
+        }
         let mut cmd = self.command(args);
         prepare(&mut cmd);
         match cmd.spawn() {
@@ -310,6 +370,17 @@ impl Oc {
         args: &[String],
         explain: impl FnOnce(&str, ExitStatus) -> Error,
     ) -> Result<Vec<u8>, Error> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            let mut entry = self.log_start(args);
+            let reply = fake(args);
+            if reply.code == 0 {
+                entry.finish(Some(0), None);
+                return Ok(reply.stdout);
+            }
+            let status = exit_status(reply.code);
+            return Err(entry.fail(status.code(), explain(&reply.stderr, status)));
+        }
         let (child, mut entry) = self.start(args, |_| {})?;
         let too_slow = format!("Keine Antwort nach {} Sekunden", limit.as_secs());
         let output = wait_output(child, &mut entry, limit, too_slow, explain).await?;
@@ -514,6 +585,45 @@ mod tests {
         assert_eq!(c.id, b.id);
         d.finish(Some(0), None);
         assert_eq!(oc.history().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_fake_answers_and_logs_like_a_real_oc() {
+        let (tx, mut rx) = broadcast::channel(16);
+        let oc = Oc::fake(tx, |args| match args.last().map(String::as_str) {
+            Some("ok") => FakeReply::ok("ja\n"),
+            _ => FakeReply::err(1, "Error from server (Forbidden): pods is forbidden"),
+        });
+        assert_eq!(oc.run(&Oc::args(Some("dev"), &["get", "ok"])).await.unwrap(), "ja\n");
+        let started = rx.recv().await.unwrap();
+        assert!(matches!(&started, Event::Command(r) if r.command == "oc --context=dev get ok" && r.duration_ms.is_none()));
+        let ended = rx.recv().await.unwrap();
+        assert!(matches!(&ended, Event::Command(r) if r.exit_code == Some(0) && r.duration_ms.is_some() && r.error.is_none()));
+
+        // Ein Exit-Code ungleich 0 geht durch `explain` und `classify`, wie bei einem echten `oc`.
+        let e = oc.run(&Oc::args(None, &["get", "nein"])).await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Forbidden);
+        assert_eq!(e.message, "Error from server (Forbidden): pods is forbidden");
+        // Ohne Fehlerausgabe nennt der Fehler den Exit-Code.
+        let quiet = Oc::fake(broadcast::channel(4).0, |_| FakeReply::err(3, ""));
+        let e = quiet.run(&Oc::args(None, &["x"])).await.unwrap_err();
+        assert!(e.message.starts_with("oc endete mit") && e.message.contains('3'), "{}", e.message);
+        assert_eq!(quiet.history()[0].exit_code, Some(3));
+
+        let history = oc.history();
+        assert_eq!(history.len(), 2);
+        assert_eq!((history[0].command.as_str(), history[0].exit_code), ("oc get nein", Some(1)));
+        assert_eq!(history[0].error.as_deref(), Some("Error from server (Forbidden): pods is forbidden"));
+        assert_eq!((history[1].exit_code, history[1].error.as_deref()), (Some(0), None));
+    }
+
+    #[test]
+    fn the_fake_never_starts_a_process() {
+        let oc = Oc::fake(broadcast::channel(4).0, |_| FakeReply::ok(""));
+        let e = oc.start(&Oc::args(None, &["port-forward", "pod/x", ":8080"]), |_| {}).err().unwrap();
+        assert_eq!(e.kind, ErrorKind::NotInstalled);
+        let history = oc.history();
+        assert_eq!((history[0].command.as_str(), history[0].error.as_deref()), ("oc port-forward pod/x :8080", Some("fake oc startet keine Prozesse")));
     }
 
     #[test]

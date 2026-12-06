@@ -20,6 +20,70 @@ use crate::{
 /// reicht, dass sie dasteht: Auch wo sie unlesbar ist, debuggt ocdeck nicht.
 pub const REDIRECT: &str = "ocdeck/local-before";
 
+/// Wer einen Workload umgeleitet hat, wie es in `REDIRECT` steht.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RedirectOwner {
+    User(String),
+    /// Die Annotation steht da, nennt aber keinen lesbaren Nutzer.
+    Unknown,
+}
+
+/// Wer den Workload umgeleitet hat; `None`, wenn er nicht umgeleitet ist. Gelesen wird nur der
+/// Nutzer, damit dafür nicht `takeover` nötig ist.
+pub fn redirect_owner(workload: &Value) -> Option<RedirectOwner> {
+    let text = kube::annotation(workload, REDIRECT)?;
+    let user = serde_json::from_str::<Value>(text).ok().and_then(|v| v.pointer("/user").and_then(Value::as_str).map(str::to_string));
+    Some(match user.filter(|u| !u.is_empty()) {
+        Some(u) => RedirectOwner::User(u),
+        None => RedirectOwner::Unknown,
+    })
+}
+
+/// Welche Umbauten am Workload gerade gelten.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Active {
+    pub debug: bool,
+    pub loggers_exposed: bool,
+    pub redirect: Option<RedirectOwner>,
+}
+
+/// Ein Umbau, den jemand am Workload vornehmen will.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action<'a> {
+    Debug,
+    /// Umleiten durch `user`.
+    Redirect { user: &'a str },
+    /// Die Logger freigeben, zurücknehmen oder einen Level setzen, als `user` (`None`: unbekannt).
+    Loggers { user: Option<&'a str> },
+}
+
+/// Darf `action` neben den Umbauten aus `active` laufen? Die Regeln, wie Debuggen, Umleiten und die
+/// Logger nebeneinander bestehen, stehen nur hier.
+pub fn allow(active: &Active, action: Action<'_>) -> Result<(), Error> {
+    match action {
+        Action::Debug if active.redirect.is_some() => {
+            Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."))
+        }
+        Action::Debug => Ok(()),
+        Action::Redirect { .. } if active.debug => Err(Error::invalid("Im Dienst läuft gerade der Debugger. Erst das Debuggen beenden.")),
+        Action::Redirect { user } => match &active.redirect {
+            Some(RedirectOwner::User(owner)) if owner != user => Err(Error::invalid(format!("Der Dienst läuft schon lokal bei {owner}."))),
+            Some(RedirectOwner::Unknown) => Err(Error::invalid("Der Dienst läuft schon lokal auf einem anderen Rechner.")),
+            Some(RedirectOwner::User(_)) | None => Ok(()),
+        },
+        Action::Loggers { user } => match &active.redirect {
+            None => Ok(()),
+            Some(RedirectOwner::User(owner)) if user == Some(owner.as_str()) => Ok(()),
+            Some(RedirectOwner::User(owner)) => {
+                Err(Error::invalid(format!("Der Dienst läuft gerade lokal bei {owner}. Nur {owner} darf dort die Logger ändern.")))
+            }
+            Some(RedirectOwner::Unknown) => {
+                Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Die Logger lassen sich dort gerade nicht ändern."))
+            }
+        },
+    }
+}
+
 const CONTAINERS: &str = "/spec/template/spec/containers";
 
 /// Der Stand von vor einem Umbau, soweit der Umbau ihn ändert, und wie er in seiner Annotation steht.
@@ -132,6 +196,75 @@ mod tests {
         fn encode(&self) -> String {
             self.0.clone()
         }
+    }
+
+    fn redirected(text: &str) -> Value {
+        json!({"metadata": {"annotations": {REDIRECT: text}}})
+    }
+
+    #[test]
+    fn the_redirect_owner_is_read_from_the_annotation() {
+        assert_eq!(redirect_owner(&json!({"metadata": {"annotations": {"other": "x"}}})), None);
+        assert_eq!(redirect_owner(&json!({})), None);
+        assert_eq!(redirect_owner(&redirected(r#"{"user":"anna","since":1}"#)), Some(RedirectOwner::User("anna".into())));
+    }
+
+    #[test]
+    fn a_redirect_without_a_readable_user_has_an_unknown_owner() {
+        assert_eq!(redirect_owner(&redirected(r#"{"user":"","since":1}"#)), Some(RedirectOwner::Unknown));
+        assert_eq!(redirect_owner(&redirected(r#"{"since":1}"#)), Some(RedirectOwner::Unknown));
+        assert_eq!(redirect_owner(&redirected(r#"{"user":7}"#)), Some(RedirectOwner::Unknown));
+        assert_eq!(redirect_owner(&redirected("{kaputt")), Some(RedirectOwner::Unknown));
+        assert_eq!(redirect_owner(&redirected("")), Some(RedirectOwner::Unknown));
+    }
+
+    #[test]
+    fn every_combination_of_reworks_and_actions_follows_the_rules() {
+        let anna = || Some(RedirectOwner::User("anna".into()));
+        let actions = [
+            Action::Debug,
+            Action::Redirect { user: "anna" },
+            Action::Redirect { user: "ben" },
+            Action::Loggers { user: Some("anna") },
+            Action::Loggers { user: Some("ben") },
+            Action::Loggers { user: None },
+        ];
+        // Erwartet je Aktion in der Reihenfolge von `actions`: `None` erlaubt, sonst ein Teil der Meldung.
+        let debugger = Some("Debugger");
+        let on_machine = Some("läuft gerade auf einem Rechner. Erst zurück");
+        let at_anna = Some("läuft schon lokal bei anna.");
+        let elsewhere = Some("läuft schon lokal auf einem anderen Rechner.");
+        let only_anna = Some("Nur anna darf dort die Logger ändern.");
+        let loggers_unknown = Some("Die Logger lassen sich dort gerade nicht ändern.");
+        let mut checked = 0;
+        for debug in [false, true] {
+            for loggers_exposed in [false, true] {
+                for redirect in [None, anna(), Some(RedirectOwner::Unknown)] {
+                    let expected: [Option<&str>; 6] = match (&redirect, debug) {
+                        (None, false) => [None; 6],
+                        (None, true) => [None, debugger, debugger, None, None, None],
+                        (Some(RedirectOwner::User(_)), false) => [on_machine, None, at_anna, None, only_anna, only_anna],
+                        (Some(RedirectOwner::User(_)), true) => [on_machine, debugger, debugger, None, only_anna, only_anna],
+                        (Some(RedirectOwner::Unknown), false) => [on_machine, elsewhere, elsewhere, loggers_unknown, loggers_unknown, loggers_unknown],
+                        (Some(RedirectOwner::Unknown), true) => [on_machine, debugger, debugger, loggers_unknown, loggers_unknown, loggers_unknown],
+                    };
+                    let active = Active { debug, loggers_exposed, redirect: redirect.clone() };
+                    for (action, expected) in actions.iter().zip(expected) {
+                        let result = allow(&active, *action);
+                        match expected {
+                            None => assert_eq!(result, Ok(()), "{active:?} {action:?}"),
+                            Some(part) => {
+                                let e = result.expect_err(&format!("{active:?} {action:?}"));
+                                assert_eq!(e.kind, crate::ErrorKind::Invalid);
+                                assert!(e.message.contains(part), "{active:?} {action:?}: {}", e.message);
+                            }
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 2 * 2 * 3 * 6);
     }
 
     #[test]

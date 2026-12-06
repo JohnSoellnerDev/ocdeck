@@ -36,6 +36,10 @@ pty-process = { version = "0.5", features = ["async"] }
 portable-pty = "0.9"
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading"] }
 
+# Für die Tests: falsche Zeit (`start_paused`), damit Fristen von Minuten sofort ablaufen.
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 # Auf Unix nur für die Tests: So läuft der Windows-Weg des Terminals (Threads statt tokio) auch hier.
 [target.'cfg(unix)'.dev-dependencies]
 portable-pty = "0.9"
