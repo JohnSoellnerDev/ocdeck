@@ -159,7 +159,7 @@ impl Scope {
     /// Der Workload aus `kind` und `name`; die Oberfläche schickt `kind` als Kürzel wie `deploy`.
     fn workload(&self) -> Result<WorkloadRef, Error> {
         let (context, namespace) = (self.context()?, self.namespace()?);
-        let kind = self.kind.as_deref().and_then(WorkloadKind::named).ok_or_else(|| Error::invalid("Unbekannte Art von Workload."))?;
+        let kind = self.kind.as_deref().and_then(WorkloadKind::parse).ok_or_else(|| Error::invalid("Unbekannte Art von Workload."))?;
         Ok(WorkloadRef { context: context.into(), namespace: namespace.into(), kind, name: self.name()?.into() })
     }
     fn container(&self) -> Result<Option<&str>, Error> {
@@ -168,7 +168,7 @@ impl Scope {
             container => Ok(container),
         }
     }
-    fn pod_target(&self) -> Result<PodContainer, Error> {
+    fn pod_container(&self) -> Result<PodContainer, Error> {
         let (context, namespace, pod, container) = (self.context()?, self.namespace()?, self.name()?, self.container()?);
         Ok(PodContainer {
             context: context.to_string(),
@@ -416,7 +416,7 @@ async fn stop_debug(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiRes
 /// Angaben für einen lokalen Start, aus der Oberfläche.
 #[derive(Deserialize)]
 struct LocalInput {
-    /// Der Workload: `context`, `namespace`, `kind` und `name`.
+    /// Der Workload in `context`, `namespace`, `kind` und `name`, geprüft wie in jeder anderen Anfrage.
     #[serde(flatten)]
     scope: Scope,
     #[serde(default)]
@@ -785,7 +785,7 @@ async fn previous_logs(State(app): State<AppState>, Query(q): Query<Scope>) -> A
 
 /// Die letzten Zeilen eines Containers, für die Diagnose eines Pods.
 async fn log_tail(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let target = q.pod_target()?;
+    let target = q.pod_container()?;
     if target.container.is_none() {
         return Err(Error::invalid("Container fehlt."));
     }
@@ -804,7 +804,7 @@ async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Quer
         return denied().into_response();
     }
     let checked: Result<_, Error> = (|| {
-        let target = q.pod_target()?;
+        let target = q.pod_container()?;
         app.settings.ensure_writable(&target.context)?;
         Ok(target)
     })();
@@ -818,7 +818,7 @@ async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Quer
 }
 
 async fn list_files(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let target = q.pod_target()?;
+    let target = q.pod_container()?;
     let paths: Vec<&str> = q.paths.as_deref().unwrap_or_default().split('\n').filter(|p| !p.is_empty()).collect();
     // `.` steht für das Arbeitsverzeichnis des Containers.
     if paths.len() > 64 || !paths.iter().all(|p| *p == "." || files::valid_path(p)) {
@@ -828,28 +828,28 @@ async fn list_files(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiR
 }
 
 async fn read_file(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
-    let (target, path) = (q.pod_target()?, q.path()?);
+    let (target, path) = (q.pod_container()?, q.path()?);
     Ok(Json(json!(files::read(&app.oc, &target, path).await?)))
 }
 
 /// Schreibt den Körper der Anfrage in eine Datei. Für Speichern im Editor und Hochladen; große
 /// Dateien fließen durch, ohne ganz im Speicher zu landen.
 async fn write_file(State(app): State<AppState>, Query(q): Query<Scope>, body: Body) -> ApiResult {
-    let (target, path) = (q.pod_target()?, q.changeable_path()?);
+    let (target, path) = (q.pod_container()?, q.changeable_path()?);
     app.settings.ensure_writable(&target.context)?;
     let new = q.new.unwrap_or(false);
     Ok(Json(json!(files::write(&app.oc, &target, path, q.expect, new, body.into_data_stream()).await?)))
 }
 
 async fn delete_file(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let (target, path) = (q.pod_target()?, q.changeable_path()?);
+    let (target, path) = (q.pod_container()?, q.changeable_path()?);
     app.settings.ensure_writable(&target.context)?;
     files::delete(&app.oc, &target, path, q.recursive.unwrap_or(false)).await?;
     Ok(Json(json!({"ok": true})))
 }
 
 async fn make_dir(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
-    let (target, path) = (q.pod_target()?, q.changeable_path()?);
+    let (target, path) = (q.pod_container()?, q.changeable_path()?);
     app.settings.ensure_writable(&target.context)?;
     files::mkdir(&app.oc, &target, path).await?;
     Ok(Json(json!({"ok": true})))
@@ -859,7 +859,7 @@ async fn make_dir(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResul
 async fn download_link(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let dir = q.dir.unwrap_or(false);
     let path = if dir { q.changeable_path()? } else { q.path()? };
-    let download = files::Download { target: q.pod_target()?, path: path.to_string(), dir };
+    let download = files::Download { target: q.pod_container()?, path: path.to_string(), dir };
     files::check_download(&app.oc, &download).await?;
     let name = download.file_name();
     let ticket = app.downloads.issue(download);

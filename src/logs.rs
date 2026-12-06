@@ -172,14 +172,12 @@ pub async fn previous(oc: &Oc, context: &str, namespace: &str, pod: &str, tail: 
 
 /// Die letzten Zeilen eines Containers, ohne Zeitstempel. `previous`: der Lauf vor dem letzten Neustart.
 pub async fn tail(oc: &Oc, target: &PodContainer, previous: bool, lines: u32) -> Result<Vec<String>, Error> {
-    let container = target.container.as_ref().map(|c| format!("--container={c}"));
-    let (lines, pod) = (format!("--tail={lines}"), format!("pod/{}", target.pod));
-    let mut args: Vec<&str> = container.as_deref().into_iter().chain([lines.as_str()]).collect();
+    let lines = format!("--tail={lines}");
+    let mut flags = vec![lines.as_str()];
     if previous {
-        args.push("--previous");
+        flags.push("--previous");
     }
-    args.push(&pod);
-    let text = oc.run(&Oc::in_namespace(&target.context, &target.namespace, &["logs"], &args)).await?;
+    let text = oc.run(&target.logs(&flags)).await?;
     // Hat der Cluster den Lauf schon weggeräumt, kommt statt Zeilen nur diese Meldung.
     Ok(text.lines().filter(|l| !l.starts_with("unable to retrieve container logs")).map(str::to_string).collect())
 }

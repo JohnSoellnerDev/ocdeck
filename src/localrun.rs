@@ -407,7 +407,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
         return Err(Error::io(format!("Kafka aus dem Cluster ist so nicht erreichbar: {}", problems.join(" "))));
     }
     let run = match (setup.intercept, run.redirect.is_some()) {
-        (true, false) => start_redirect(app, id, &setup, &w, &computed.workload).await?,
+        (true, false) => start_redirect(app, id, &w, &setup.ports, &computed.workload).await?,
         // Umleiten ist inzwischen abgewählt.
         (false, true) => {
             back(app, id).await?;
@@ -420,7 +420,7 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
 }
 
 /// Leitet den Verkehr aus dem Cluster zur lokalen App um.
-async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, w: &WorkloadRef, workload: &Value) -> Result<Run, Error> {
+async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: &BTreeMap<u16, u16>, workload: &Value) -> Result<Run, Error> {
     app.settings.ensure_writable(&w.context)?;
     let user = cluster::whoami(&app.oc, &w.context).await?;
     let (patch, old) = takeover::start_patch(workload, &user, now_ms())?;
@@ -433,7 +433,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, setup: &LocalSetup, w: &Worklo
         }
         debug::apply(&app.oc, w, &patch).await?;
     }
-    let ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, setup.ports.get(p).copied().unwrap_or(*p))).collect();
+    let ports: Vec<(u16, u16)> = old.ports.iter().map(|p| (*p, local_ports.get(p).copied().unwrap_or(*p))).collect();
     let forward_id = format!("{}|tunnel", w.key());
     let mut pool = None;
     if !old.ports.is_empty() {

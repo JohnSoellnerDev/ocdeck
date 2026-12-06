@@ -1,6 +1,7 @@
-//! Kubernetes-Objekte holen (`oc get … -o json`) und in ihrem JSON lesen.
+//! Kubernetes-Objekte holen (`oc get … -o json`) und in ihrem JSON lesen, dazu Workloads und
+//! Container benennen und die `oc`-Argumente bauen, die sie ändern oder in ihnen etwas ausführen.
 //!
-//! Das ist die unterste Schicht für alles, was ocdeck im Cluster liest; sie braucht selbst nur `oc`.
+//! Das ist die unterste Schicht für alles, was ocdeck im Cluster tut; sie braucht selbst nur `oc`.
 
 use std::fmt;
 
@@ -155,7 +156,7 @@ impl WorkloadKind {
     }
 
     /// Die Art zu einem Namen, wie `oc` ihn vor `/NAME` versteht, kurz oder lang.
-    pub fn named(name: &str) -> Option<Self> {
+    pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.short() == name || k.resource() == name)
     }
 }
@@ -179,7 +180,7 @@ impl WorkloadRef {
     /// Aus `deployment/NAME` oder `deploy/NAME`; `None`, wenn das kein Workload ist.
     pub fn parse(context: &str, namespace: &str, target: &str) -> Option<Self> {
         let (kind, name) = target.split_once('/')?;
-        Some(Self { context: context.into(), namespace: namespace.into(), kind: WorkloadKind::named(kind)?, name: name.into() })
+        Some(Self { context: context.into(), namespace: namespace.into(), kind: WorkloadKind::parse(kind)?, name: name.into() })
     }
 
     /// So nennt `oc` den Workload, etwa `deployment/orders-api`.
@@ -227,11 +228,22 @@ pub struct PodContainer {
 impl PodContainer {
     /// Die Argumente für `oc exec FLAGS`, das `command` im Container ausführt.
     pub fn exec<S: AsRef<str>>(&self, flags: &[&str], command: &[S]) -> Vec<String> {
-        let pod = format!("pod/{}", self.pod);
-        let container = self.container.as_ref().map(|c| format!("--container={c}"));
+        let (pod, container) = self.names();
         let target = [pod.as_str()].into_iter().chain(container.as_deref()).chain(["--"]);
         let tail: Vec<&str> = target.chain(command.iter().map(AsRef::as_ref)).collect();
         Oc::in_namespace(&self.context, &self.namespace, &[&["exec"], flags].concat(), &tail)
+    }
+
+    /// Die Argumente für `oc logs FLAGS` des Containers.
+    pub fn logs(&self, flags: &[&str]) -> Vec<String> {
+        let (pod, container) = self.names();
+        let tail: Vec<&str> = container.as_deref().into_iter().chain(flags.iter().copied()).chain([pod.as_str()]).collect();
+        Oc::in_namespace(&self.context, &self.namespace, &["logs"], &tail)
+    }
+
+    /// `pod/NAME` und, falls genannt, `--container=NAME`.
+    fn names(&self) -> (String, Option<String>) {
+        (format!("pod/{}", self.pod), self.container.as_ref().map(|c| format!("--container={c}")))
     }
 }
 
@@ -391,7 +403,7 @@ mod tests {
         assert_eq!((w.target(), w.key()), ("statefulset/kafka".to_string(), "dev|shop|statefulset/kafka".to_string()));
         assert_eq!(serde_json::to_value(&w).unwrap(), json!({"context": "dev", "namespace": "shop", "target": "statefulset/kafka"}));
         assert_eq!(serde_json::to_value(WorkloadKind::DeploymentConfig).unwrap(), json!("dc"));
-        assert_eq!(WorkloadKind::named("deploy"), WorkloadKind::named("deployment"));
+        assert_eq!(WorkloadKind::parse("deploy"), WorkloadKind::parse("deployment"));
         assert!(WorkloadRef::parse("dev", "shop", "svc/kafka").is_none());
         assert_eq!(
             w.args(&["rollout", "restart"], &[]),
@@ -405,6 +417,10 @@ mod tests {
         assert_eq!(
             target.exec(&["--stdin", "--tty"], &["sh"]),
             ["--context=dev", "exec", "--stdin", "--tty", "--namespace=payments-dev", "pod/payment-api-1", "--container=app", "--", "sh"]
+        );
+        assert_eq!(
+            target.logs(&["--tail=20"]),
+            ["--context=dev", "logs", "--namespace=payments-dev", "--container=app", "--tail=20", "pod/payment-api-1"]
         );
         target.container = None;
         assert_eq!(target.exec(&[], &["sh"]), ["--context=dev", "exec", "--namespace=payments-dev", "pod/payment-api-1", "--", "sh"]);
