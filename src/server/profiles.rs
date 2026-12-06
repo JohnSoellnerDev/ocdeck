@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{ApiResult, AppState};
@@ -12,7 +12,7 @@ use crate::{
     app::App,
     events::Event,
     forward::{Key, Owner},
-    profiles::{valid_context, valid_namespace, Profile, ProfileInput},
+    profiles::{valid_context, valid_namespace, Profile, ProfileInput, ProfileView, Started},
     props,
     settings::Favorite,
     Error,
@@ -62,36 +62,6 @@ pub(super) async fn put_settings(State(app): State<AppState>, Json(input): Json<
     })?;
     let _ = app.events.send(Event::Settings);
     Ok(Json(settings_json(&app)))
-}
-
-/// Ein Profil, wie die Oberfläche es zeigt.
-#[derive(Serialize)]
-pub(super) struct ProfileView {
-    #[serde(flatten)]
-    profile: Profile,
-    /// Der Block für die application.properties; Platzhalter für Secrets und ConfigMaps stehen noch darin.
-    properties: String,
-    /// Es gibt solche Platzhalter; erst der Cluster füllt sie.
-    needs_cluster: bool,
-}
-
-impl From<Profile> for ProfileView {
-    fn from(profile: Profile) -> Self {
-        let properties = profile.properties();
-        let needs_cluster = props::lookups(&properties).is_ok_and(|l| !l.is_empty());
-        Self { profile, properties, needs_cluster }
-    }
-}
-
-/// Ein gestartetes Profil, dazu wohin die Properties-Datei geschrieben wurde oder warum nicht.
-#[derive(Serialize)]
-pub(super) struct Started {
-    #[serde(flatten)]
-    profile: ProfileView,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    written: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    warning: Option<String>,
 }
 
 pub(super) async fn list(State(app): State<AppState>) -> ApiResult {

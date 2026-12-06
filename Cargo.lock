@@ -2490,7 +2490,6 @@ name = "ocdeck-app"
 version = "0.9.0"
 dependencies = [
  "ocdeck",
- "serde_json",
  "tauri",
  "tauri-build",
  "tokio",

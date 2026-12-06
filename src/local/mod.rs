@@ -19,7 +19,7 @@ mod pod;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{disk, intellij};
@@ -71,7 +71,7 @@ pub struct LocalFile {
 }
 
 /// Ein Dienst im Cluster, den die App anspricht, und der lokale Port seines Forwards.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Link {
     pub namespace: String,
     pub service: String,
@@ -96,7 +96,7 @@ impl Link {
 /// Ein Name aus dem Cluster, den die lokale App behält (Kafka): Ihre JVM löst ihn über den Agenten
 /// von ocdeck auf eine Adresse auf dem Rechner auf; dort nimmt ocdeck an `port` an und reicht die
 /// Verbindung an den Forward von `link` weiter (siehe `hosts.rs`).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct HostRoute {
     pub host: String,
     pub port: u16,

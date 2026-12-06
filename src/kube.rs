@@ -6,7 +6,7 @@
 use std::{collections::BTreeMap, fmt};
 
 use base64::Engine;
-use serde::{ser::SerializeStruct, Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::{oc::Oc, Error};
@@ -192,7 +192,8 @@ impl Serialize for WorkloadKind {
 }
 
 /// Ein Workload in einem Namespace eines Clusters.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "WorkloadTarget", try_from = "WorkloadTarget")]
 pub struct WorkloadRef {
     pub context: String,
     pub namespace: String,
@@ -229,14 +230,25 @@ impl WorkloadRef {
     }
 }
 
-/// Für die Oberfläche wie in den Einstellungen der lokalen Starts: `context`, `namespace` und `target`.
-impl Serialize for WorkloadRef {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_struct("WorkloadRef", 3)?;
-        out.serialize_field("context", &self.context)?;
-        out.serialize_field("namespace", &self.namespace)?;
-        out.serialize_field("target", &self.target())?;
-        out.end()
+/// Ein `WorkloadRef` für die Oberfläche, wie in den Einstellungen der lokalen Starts.
+#[derive(Serialize, Deserialize)]
+struct WorkloadTarget {
+    context: String,
+    namespace: String,
+    target: String,
+}
+
+impl From<WorkloadRef> for WorkloadTarget {
+    fn from(w: WorkloadRef) -> Self {
+        Self { target: w.target(), context: w.context, namespace: w.namespace }
+    }
+}
+
+impl TryFrom<WorkloadTarget> for WorkloadRef {
+    type Error = String;
+
+    fn try_from(w: WorkloadTarget) -> Result<Self, String> {
+        Self::parse(&w.context, &w.namespace, &w.target).ok_or_else(|| format!("„{}“ ist kein Workload.", w.target))
     }
 }
 

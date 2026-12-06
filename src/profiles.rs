@@ -12,7 +12,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{disk, kube::WorkloadKind, Error};
+use crate::{disk, kube::WorkloadKind, props, Error};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Forward {
@@ -138,6 +138,36 @@ impl Profile {
     }
 }
 
+/// Ein Profil, wie die Oberfläche es zeigt.
+#[derive(Serialize, Deserialize)]
+pub struct ProfileView {
+    #[serde(flatten)]
+    pub profile: Profile,
+    /// Der Block für die application.properties; Platzhalter für Secrets und ConfigMaps stehen noch darin.
+    pub properties: String,
+    /// Es gibt solche Platzhalter; erst der Cluster füllt sie.
+    pub needs_cluster: bool,
+}
+
+impl From<Profile> for ProfileView {
+    fn from(profile: Profile) -> Self {
+        let properties = profile.properties();
+        let needs_cluster = props::lookups(&properties).is_ok_and(|l| !l.is_empty());
+        Self { profile, properties, needs_cluster }
+    }
+}
+
+/// Ein gestartetes Profil, dazu wohin die Properties-Datei geschrieben wurde oder warum nicht.
+#[derive(Serialize, Deserialize)]
+pub struct Started {
+    #[serde(flatten)]
+    pub profile: ProfileView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
 fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
     let name = input.name.trim().to_string();
     if name.is_empty() {
@@ -179,7 +209,7 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
         if f.property.contains('\n') {
             return Err(Error::invalid(format!("{target_label}: Die Property muss in einer Zeile stehen.")));
         }
-        crate::props::lookups(&f.property)?;
+        props::lookups(&f.property)?;
         forwards.push(Forward {
             id: f.id.filter(|i| !i.is_empty()).unwrap_or_else(new_id),
             target,
@@ -194,7 +224,7 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
         if properties_file.chars().count() > 1024 || properties_file.chars().any(char::is_control) {
             return Err(Error::invalid("Der Pfad der Properties-Datei ist ungültig."));
         }
-        crate::props::expand_path(&properties_file)?;
+        props::expand_path(&properties_file)?;
     }
     Ok(Profile { id, name, context: input.context, namespace: input.namespace, forwards, properties_file })
 }

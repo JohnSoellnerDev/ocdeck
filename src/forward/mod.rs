@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -42,7 +42,7 @@ const PORT_BUSY_RETRY: Duration = Duration::from_secs(3);
 /// Wartet ein Forward nur darauf, dass ein Pod bereit wird, lohnt häufiges Nachsehen.
 const NO_POD_RETRY: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FwState {
     Stopped,
@@ -56,7 +56,7 @@ pub enum FwState {
     Failed,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ForwardStatus {
     #[serde(flatten)]
     pub key: Key,
@@ -99,7 +99,7 @@ impl Owner {
 
 /// Als `profile_id`: Daran erkennen Oberfläche und `ocdeck local` die Forwards außerhalb der Profile.
 impl Serialize for Owner {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(match self {
             Owner::Profile(id) => id,
             Owner::Debug => "debug",
@@ -108,8 +108,20 @@ impl Serialize for Owner {
     }
 }
 
+/// Eindeutig, weil ocdeck Profilen hexadezimale Kennungen gibt (`profiles::new_id`).
+impl<'de> Deserialize<'de> for Owner {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Ok(match id.as_str() {
+            "debug" => Owner::Debug,
+            "local" => Owner::Local,
+            _ => Owner::Profile(id),
+        })
+    }
+}
+
 /// Ein Forward: sein Besitzer und die Kennung, unter der der Besitzer ihn führt.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Key {
     #[serde(rename = "profile_id")]
     pub owner: Owner,
@@ -120,6 +132,11 @@ pub struct Key {
 impl Key {
     pub fn new(owner: Owner, forward: impl Into<String>) -> Self {
         Self { owner, forward: forward.into() }
+    }
+
+    /// Ein Forward eines Profils.
+    pub fn of(profile: &Profile, forward: &Forward) -> Self {
+        Self::new(Owner::Profile(profile.id.clone()), &forward.id)
     }
 }
 
@@ -238,7 +255,7 @@ impl ForwardManager {
 
     pub fn start(&self, profile: &Profile, forward: &Forward) {
         self.launch(Spec {
-            key: Key::new(Owner::Profile(profile.id.clone()), &forward.id),
+            key: Key::of(profile, forward),
             context: profile.context.clone(),
             namespace: profile.namespace.clone(),
             target: forward.target.clone(),

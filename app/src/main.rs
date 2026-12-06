@@ -9,8 +9,7 @@
 
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 
-use ocdeck::runtime::{self, Runtime};
-use serde_json::Value;
+use ocdeck::runtime::{self, FwState, Runtime};
 use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -25,32 +24,26 @@ struct Core {
     tokio: tokio::runtime::Handle,
 }
 
-/// Je Profil: Kennung, Name und ob es läuft. Daraus entsteht das Menü.
-type Entries = Vec<(String, String, bool)>;
-
-async fn entries(rt: &Runtime) -> Option<Entries> {
-    let (_, profiles) = runtime::request(rt, "GET", "/api/profiles").await.ok()?;
-    let (_, forwards) = runtime::request(rt, "GET", "/api/forwards").await.ok()?;
-    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-    let running = |id: &str| {
-        forwards.get("forwards").and_then(Value::as_array).into_iter().flatten().any(|f| {
-            text(f, "profile_id") == id && !matches!(text(f, "state").as_str(), "stopped" | "failed")
-        })
-    };
-    Some(
-        profiles
-            .get("profiles")?
-            .as_array()?
-            .iter()
-            .map(|p| (text(p, "id"), text(p, "name"), running(&text(p, "id"))))
-            .collect(),
-    )
+/// Ein Profil im Menü.
+#[derive(Clone, PartialEq)]
+struct Entry {
+    id: String,
+    name: String,
+    running: bool,
 }
 
-fn build_menu(app: &AppHandle, entries: &Entries) -> tauri::Result<Menu<Wry>> {
+async fn entries(rt: &Runtime) -> Option<Vec<Entry>> {
+    let profiles = rt.profiles().await.ok()?;
+    let forwards = rt.forwards().await.ok()?;
+    let running =
+        |id: &str| forwards.iter().any(|f| f.key.owner.profile() == Some(id) && !matches!(f.state, FwState::Stopped | FwState::Failed));
+    Some(profiles.into_iter().map(|p| Entry { running: running(&p.id), id: p.id, name: p.name }).collect())
+}
+
+fn build_menu(app: &AppHandle, entries: &[Entry]) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::new(app)?;
-    for (id, name, running) in entries {
-        menu.append(&CheckMenuItem::with_id(app, format!("profile:{id}"), name, true, *running, None::<&str>)?)?;
+    for e in entries {
+        menu.append(&CheckMenuItem::with_id(app, format!("profile:{}", e.id), &e.name, true, e.running, None::<&str>)?)?;
     }
     if !entries.is_empty() {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -77,9 +70,8 @@ fn on_menu(app: &AppHandle, id: &str) {
             let core = app.state::<Core>();
             let rt = core.runtime.clone();
             core.tokio.spawn(async move {
-                let running = entries(&rt).await.into_iter().flatten().any(|e| e.0 == profile && e.2);
-                let action = if running { "stop" } else { "start" };
-                let _ = runtime::request(&rt, "POST", &format!("/api/profiles/{profile}/{action}")).await;
+                let running = entries(&rt).await.into_iter().flatten().any(|e| e.id == profile && e.running);
+                let _ = if running { rt.stop_profile(&profile).await } else { rt.start_profile(&profile).await.map(drop) };
             });
         }
     }
@@ -105,26 +97,15 @@ fn extend_path() {
 fn main() {
     extend_path();
     let tokio = tokio::runtime::Runtime::new().expect("Die Laufzeit lässt sich nicht starten");
-    let dir = std::env::var_os("OCDECK_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(ocdeck::default_config_dir)
-        .expect("Kein Ordner für die Einstellungen gefunden");
 
     let started = tokio.block_on(async {
+        let options = ocdeck::Options::from_env()?;
         // Läuft schon ein ocdeck (etwa durch `ocdeck up`), zeigt das Fenster einfach dieses.
-        if let Some(rt) = runtime::read(&dir) {
-            if runtime::alive(&rt).await {
-                return Ok((rt, None));
-            }
+        if let Some(rt) = runtime::running(&options.config_dir).await {
+            return Ok((rt, None));
         }
-        let options = ocdeck::Options {
-            port: std::env::var("OCDECK_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4780),
-            oc: std::env::var("OCDECK_OC").unwrap_or_else(|_| "oc".into()),
-            config_dir: dir.clone(),
-        };
-        let instance = ocdeck::launch(options).await?;
-        let rt = runtime::read(&dir).ok_or_else(|| ocdeck::Error::io("Die Laufzeit-Datei fehlt"))?;
-        Ok::<_, ocdeck::Error>((rt, Some(instance)))
+        let instance = ocdeck::launch(&options).await?;
+        Ok::<_, ocdeck::Error>((instance.runtime.clone(), Some(instance)))
     });
     let (rt, own) = match started {
         Ok(v) => v,
@@ -159,7 +140,7 @@ fn main() {
                 .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
                 .icon_as_template(true)
                 .tooltip("ocdeck")
-                .menu(&build_menu(&handle, &Vec::new())?)
+                .menu(&build_menu(&handle, &[])?)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
                 .build(app)?;
@@ -167,7 +148,7 @@ fn main() {
             // Das Menü folgt dem Zustand: neue Profile erscheinen, laufende bekommen ihren Haken.
             let watched = rt.clone();
             app.state::<Core>().tokio.spawn(async move {
-                let mut shown: Option<Entries> = None;
+                let mut shown: Option<Vec<Entry>> = None;
                 loop {
                     if let Some(now) = entries(&watched).await {
                         if shown.as_ref() != Some(&now) {
