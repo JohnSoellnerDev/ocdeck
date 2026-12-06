@@ -32,7 +32,10 @@ use crate::{
     local::{HostRoute, Link},
     oc::now_ms,
     ports, rework,
-    takeover::{self, Pool},
+    takeover::{
+        self,
+        tunnel::{self, Pool},
+    },
     Error, ErrorKind,
 };
 use setup::{compute, write, Computed};
@@ -329,7 +332,7 @@ async fn start_redirect(app: &Arc<App>, id: &str, w: &WorkloadRef, local_ports: 
             drain: true,
         });
         let state = Arc::new(Pool::default());
-        let task = takeover::spawn_pool(tunnel, ports.iter().copied().collect(), state.clone());
+        let task = tunnel::spawn_pool(tunnel, ports.iter().copied().collect(), state.clone());
         pool = Some((state, task));
     }
     let ready_local = ports.iter().find(|(p, _)| *p == old.ready).map(|(_, l)| *l);

@@ -15,46 +15,29 @@
 //! Der alte Stand steht in der Annotation `ocdeck/local-before`, mit dem Nutzer, der umgeleitet
 //! hat. „Zurück in den Cluster“ stellt ihn wieder her, auch von einem anderen ocdeck aus.
 
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+pub mod tunnel;
+
+use std::path::Path;
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    sync::Notify,
-    task::JoinHandle,
-};
 
 use crate::{
     kube::{self, i64_at, list, port_at, str_at, text, u64_at, PortRef, WorkloadKind, WorkloadRef},
     local::JVM_VARS,
-    oc::{now_ms, Oc},
+    oc::Oc,
     rework::{self, Remembered},
     Error,
 };
 
 /// Die übersetzte Klasse des Weiterleiters (siehe `relay/OcdeckRelay.java`).
-pub const RELAY_CLASS: &[u8] = include_bytes!("../relay/OcdeckRelay.class");
+pub const RELAY_CLASS: &[u8] = include_bytes!("../../relay/OcdeckRelay.class");
 const CLASS_NAME: &str = "OcdeckRelay";
 const VOLUME: &str = "ocdeck-relay";
 const MOUNT: &str = "/ocdeck-relay";
 /// Erster Kandidat für Tunnel- und Health-Port im Pod.
 const FIRST_PORT: u16 = 47990;
-/// So viele Verbindungen hält ocdeck zum Weiterleiter offen.
-const POOL: usize = 4;
-/// Schließt sich eine Tunnel-Verbindung schneller, lauscht im Pod noch niemand.
-const QUICK_CLOSE: Duration = Duration::from_millis(1500);
-const CONNECT_LOCAL: Duration = Duration::from_secs(2);
 
 /// Der Stand vor dem Umleiten, soweit ocdeck ihn ändert; als JSON in `rework::REDIRECT`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -425,131 +408,6 @@ fn runs_relay(container: &Value) -> bool {
     list(container, "/command").any(|a| a.as_str() == Some(CLASS_NAME))
 }
 
-/// Wie es um den Tunnel steht.
-#[derive(Default)]
-pub struct Pool {
-    /// Verbindungen, die gerade auf eine Aufgabe warten.
-    idle: AtomicUsize,
-    /// Verbindungen, die stehen (länger offen als `QUICK_CLOSE` oder mit einer Nachricht).
-    alive: AtomicUsize,
-    /// Wie viele Verbindungen aus dem Cluster schon zur App gingen.
-    pub served: AtomicU64,
-    /// Zuletzt hat die lokale App eine Verbindung angenommen, für eine Anfrage oder eine Probe.
-    pub app_ms: AtomicU64,
-    wake: Notify,
-}
-
-impl Pool {
-    /// Steht mindestens eine Verbindung zum Weiterleiter?
-    pub fn connected(&self) -> bool {
-        self.alive.load(Ordering::SeqCst) > 0
-    }
-}
-
-/// Hält Verbindungen zum Weiterleiter offen. `tunnel` ist der lokale Port des Forwards zum
-/// Tunnel-Port im Pod, `ports` legt Ports der App auf andere lokale Ports.
-pub fn spawn_pool(tunnel: u16, ports: BTreeMap<u16, u16>, pool: Arc<Pool>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let ports = Arc::new(ports);
-        let mut failures: u32 = 0;
-        loop {
-            while pool.idle.load(Ordering::SeqCst) < POOL {
-                match TcpStream::connect(("127.0.0.1", tunnel)).await {
-                    Ok(stream) => {
-                        let _ = stream.set_nodelay(true);
-                        pool.idle.fetch_add(1, Ordering::SeqCst);
-                        let (pool, ports) = (pool.clone(), ports.clone());
-                        tokio::spawn(async move { serve_tunnel(stream, &ports, &pool).await });
-                    }
-                    Err(_) => break,
-                }
-            }
-            if pool.connected() {
-                failures = 0;
-                // Bis eine Verbindung ihre Aufgabe bekommt oder abbricht.
-                let _ = tokio::time::timeout(Duration::from_secs(1), pool.wake.notified()).await;
-            } else {
-                // Brechen die Verbindungen sofort wieder ab, lauscht im Pod noch niemand (der Weiterleiter
-                // startet noch): langsamer versuchen, sonst flutete ocdeck `oc port-forward` mit Versuchen.
-                failures = (failures + 1).min(5);
-                tokio::time::sleep(Duration::from_millis(400 * u64::from(failures))).await;
-            }
-        }
-    })
-}
-
-/// Eine Verbindung zum Weiterleiter, bis sie eine Verbindung zur App getragen hat oder abbricht.
-async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, pool: &Pool) {
-    let mut idle = true;
-    let mut alive = false;
-    let opened = tokio::time::Instant::now();
-    let release = |idle: &mut bool, alive: &mut bool| {
-        if std::mem::take(idle) {
-            pool.idle.fetch_sub(1, Ordering::SeqCst);
-        }
-        if std::mem::take(alive) {
-            pool.alive.fetch_sub(1, Ordering::SeqCst);
-        }
-        pool.wake.notify_one();
-    };
-    loop {
-        let read = if alive {
-            stream.read_u8().await
-        } else {
-            match tokio::time::timeout(QUICK_CLOSE.saturating_sub(opened.elapsed()), stream.read_u8()).await {
-                Ok(r) => r,
-                Err(_) => {
-                    alive = true;
-                    pool.alive.fetch_add(1, Ordering::SeqCst);
-                    continue;
-                }
-            }
-        };
-        let Ok(kind) = read else {
-            release(&mut idle, &mut alive);
-            return;
-        };
-        if !alive {
-            alive = true;
-            pool.alive.fetch_add(1, Ordering::SeqCst);
-        }
-        if kind == 0 {
-            continue;
-        }
-        let Ok(port) = stream.read_u16().await else {
-            release(&mut idle, &mut alive);
-            return;
-        };
-        let local = ports.get(&port).copied().unwrap_or(port);
-        let app = tokio::time::timeout(CONNECT_LOCAL, TcpStream::connect(("127.0.0.1", local))).await.ok().and_then(Result::ok);
-        if app.is_some() {
-            pool.app_ms.store(now_ms(), Ordering::SeqCst);
-        }
-        match (kind, app) {
-            (2, app) => {
-                if stream.write_u8(u8::from(app.is_some())).await.is_err() {
-                    release(&mut idle, &mut alive);
-                    return;
-                }
-            }
-            (1, Some(mut app)) => {
-                release(&mut idle, &mut alive);
-                pool.served.fetch_add(1, Ordering::SeqCst);
-                let _ = app.set_nodelay(true);
-                if stream.write_u8(1).await.is_ok() {
-                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut app).await;
-                }
-                return;
-            }
-            _ => {
-                release(&mut idle, &mut alive);
-                let _ = stream.write_u8(0).await;
-                return;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,112 +604,5 @@ mod tests {
         assert!(deleted.contains("orders-api-0") && deleted.contains("orders-api-1"), "{deleted}");
         let hint = returned.unwrap().expect("ein Hinweis auf die Pods");
         assert!(hint.contains("Weiterleiter") && hint.contains("Forbidden"), "{hint}");
-    }
-
-    /// Weiterleiter und Gegenstelle zusammen, mit einer echten JVM, falls es eine gibt.
-    #[tokio::test]
-    async fn a_connection_travels_through_the_relay_to_the_local_app() {
-        if std::process::Command::new("java").arg("-version").output().is_err() {
-            eprintln!("kein java, übersprungen");
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!("ocdeck-relay-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("OcdeckRelay.class"), RELAY_CLASS).unwrap();
-        let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let (tunnel, health, app_port, local_app) = (free(), free(), free(), free());
-        let mut relay = tokio::process::Command::new("java")
-            .args(["-cp", &dir.display().to_string(), CLASS_NAME])
-            .args([tunnel, health, app_port, app_port].map(|p| p.to_string()))
-            .stdout(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        // Die lokale App: ein Echo mit Vorsilbe.
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", local_app)).await.unwrap();
-        let app = tokio::spawn(async move {
-            while let Ok((mut s, _)) = listener.accept().await {
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 64];
-                    if let Ok(n) = s.read(&mut buf).await {
-                        let _ = s.write_all(&[b"lokal:", &buf[..n]].concat()).await;
-                    }
-                });
-            }
-        });
-        let ready = || async move {
-            let Ok(mut s) = TcpStream::connect(("127.0.0.1", health)).await else { return String::new() };
-            let _ = s.write_all(b"GET /ocdeck/ready HTTP/1.1\r\nHost: x\r\n\r\n").await;
-            let mut out = String::new();
-            let _ = s.read_to_string(&mut out).await;
-            out
-        };
-        let until = |deadline: u64| tokio::time::Instant::now() + Duration::from_millis(deadline);
-        // Ohne ocdeck ist der Pod nicht bereit.
-        let end = until(15000);
-        let mut first = String::new();
-        while tokio::time::Instant::now() < end {
-            first = ready().await;
-            if !first.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        assert!(first.starts_with("HTTP/1.1 503") && first.contains("ocdeck ist nicht verbunden"), "{first}");
-
-        // Trägt die einzige Verbindung von ocdeck gerade eine Anfrage, ist ocdeck trotzdem verbunden.
-        let mut busy = TcpStream::connect(("127.0.0.1", tunnel)).await.unwrap();
-        let client = TcpStream::connect(("127.0.0.1", app_port)).await.unwrap();
-        assert_eq!(busy.read_u8().await.unwrap(), 1);
-        assert_eq!(busy.read_u16().await.unwrap(), app_port);
-        busy.write_u8(1).await.unwrap();
-        let answer = ready().await;
-        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Alle Verbindungen von ocdeck sind belegt"), "{answer}");
-        drop((busy, client));
-
-        let pool = Arc::new(Pool::default());
-        let task = spawn_pool(tunnel, BTreeMap::from([(app_port, local_app)]), pool.clone());
-        let end = until(10000);
-        let mut answer = String::new();
-        while tokio::time::Instant::now() < end {
-            answer = ready().await;
-            if answer.starts_with("HTTP/1.1 200") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        assert!(pool.connected());
-
-        // Mehrere Verbindungen gleichzeitig, mehr als im Vorrat.
-        let mut calls = Vec::new();
-        for i in 0..10 {
-            calls.push(tokio::spawn(async move {
-                let mut s = TcpStream::connect(("127.0.0.1", app_port)).await.unwrap();
-                s.write_all(format!("anfrage {i}").as_bytes()).await.unwrap();
-                let mut out = String::new();
-                let _ = tokio::time::timeout(Duration::from_secs(10), s.read_to_string(&mut out)).await;
-                out
-            }));
-        }
-        for (i, call) in calls.into_iter().enumerate() {
-            assert_eq!(call.await.unwrap(), format!("lokal:anfrage {i}"));
-        }
-        assert!(pool.served.load(Ordering::SeqCst) >= 10);
-
-        // Ist die App weg, ist der Pod nicht mehr bereit.
-        app.abort();
-        let end = until(10000);
-        while tokio::time::Instant::now() < end {
-            answer = ready().await;
-            if answer.starts_with("HTTP/1.1 503") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Die App antwortet nicht"), "{answer}");
-        task.abort();
-        let _ = relay.kill().await;
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
