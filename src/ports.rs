@@ -9,7 +9,10 @@ use crate::Error;
 /// A local port nobody holds right now, for a forward only ocdeck itself talks to (to the debug
 /// agent, or to the relay during a redirect).
 pub fn free() -> Result<u16, Error> {
-    TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::io(format!("No free local port: {e}")))
+    TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .map_err(|e| Error::io(format!("No free local port: {e}")))
 }
 
 /// Checks whether the local port is free. Otherwise returns a description of who holds it.

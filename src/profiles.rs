@@ -166,16 +166,22 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
         let host = f.host.trim().to_string();
         if !host.is_empty() {
             if host.contains(':') {
-                return Err(Error::invalid(format!("Enter only the address in “{host}”. The port has its own field. IPv6 addresses don't work.")));
+                return Err(Error::invalid(format!(
+                    "Enter only the address in “{host}”. The port has its own field. IPv6 addresses don't work."
+                )));
             }
             if !valid_host(&host) {
                 return Err(Error::invalid(format!("“{host}” is not a valid address. Expected an IP like 10.20.30.40 or a host name.")));
             }
             if ForwardTarget::parse(&target).is_none() {
-                return Err(Error::invalid(format!("Say which pod the connection to {host} goes through, for example deploy/payment-api.")));
+                return Err(Error::invalid(format!(
+                    "Say which pod the connection to {host} goes through, for example deploy/payment-api."
+                )));
             }
         } else if ForwardTarget::parse(&target).is_none() {
-            return Err(Error::invalid(format!("“{target}” is not a valid target. Expected something like svc/postgres or deploy/payment-api.")));
+            return Err(Error::invalid(format!(
+                "“{target}” is not a valid target. Expected something like svc/postgres or deploy/payment-api."
+            )));
         }
         let target_label = if host.is_empty() { &target } else { &host };
         if f.remote_port == 0 || f.local_port == 0 {

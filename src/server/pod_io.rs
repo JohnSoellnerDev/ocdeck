@@ -19,9 +19,13 @@ use crate::{
     logs, Error,
 };
 
-pub(super) async fn follow_logs(State(app): State<AppState>, Query(q): Query<Scope>) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, Error> {
+pub(super) async fn follow_logs(
+    State(app): State<AppState>,
+    Query(q): Query<Scope>,
+) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, Error> {
     let lines = logs::follow(app.oc.clone(), q.pods()?, q.log_window(200));
-    let stream = ReceiverStream::new(lines).map(|message| Ok(SseEvent::default().data(serde_json::to_string(&message).unwrap_or_default())));
+    let stream =
+        ReceiverStream::new(lines).map(|message| Ok(SseEvent::default().data(serde_json::to_string(&message).unwrap_or_default())));
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 

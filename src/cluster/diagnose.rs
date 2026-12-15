@@ -92,9 +92,8 @@ fn evicted(pod: &Value) -> Option<Diagnosis> {
 
 fn unschedulable(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
     let unscheduled = condition(pod, "PodScheduled", "False")?;
-    let message = str_at(unscheduled, "/message")
-        .or_else(|| newest(events, "FailedScheduling").map(|e| e.message.as_str()))
-        .unwrap_or_default();
+    let message =
+        str_at(unscheduled, "/message").or_else(|| newest(events, "FailedScheduling").map(|e| e.message.as_str())).unwrap_or_default();
     let lower = message.to_lowercase();
     let (memory, cpu) = (lower.contains("insufficient memory"), lower.contains("insufficient cpu"));
     if memory || cpu {
@@ -180,8 +179,7 @@ fn image(c: &Container, waiting: &str, events: &[EventInfo]) -> Diagnosis {
     if has_any(&lower, &["manifest unknown", "not found", "name unknown"]) {
         Diagnosis::new(format!("The image “{image}” doesn't exist."))
     } else if has_any(&lower, &["unauthorized", "authentication required", "403 forbidden"]) {
-        Diagnosis::new(format!("No access to the image “{image}”."))
-            .hint("The pull secret is missing or doesn't apply to this registry.")
+        Diagnosis::new(format!("No access to the image “{image}”.")).hint("The pull secret is missing or doesn't apply to this registry.")
     } else if has_any(&lower, &["denied", "may require"]) {
         Diagnosis::new(format!("The image “{image}” doesn't exist, or there is no access to it."))
     } else if has_any(&lower, &["no such host", "i/o timeout", "connection refused", "dial tcp", "handshake timeout"]) {
@@ -263,7 +261,9 @@ fn crash(c: &Container, events: &[EventInfo]) -> Diagnosis {
     let d = Diagnosis::new(cause).logs(c.name, previous);
     // If no probe stopped the container, SIGKILL mostly comes from the OOM killer at the limit.
     match (code, limit(c, "memory")) {
-        (Some(137), Some(l)) => d.hint(format!("Probably out of memory. The cluster kills the container at the limit of {l}, but doesn't always report that as OOMKilled.")),
+        (Some(137), Some(l)) => d.hint(format!(
+            "Probably out of memory. The cluster kills the container at the limit of {l}, but doesn't always report that as OOMKilled."
+        )),
         _ => d,
     }
 }
@@ -276,7 +276,8 @@ fn killed_by_probe(c: &Container, events: &[EventInfo]) -> Option<Diagnosis> {
         let target = c.spec.get(field).and_then(probe_target).map(|t| format!(" ({t})")).unwrap_or_default();
         let restart = format!("OpenShift restarts “{}” because of this.", c.name);
         let slow = matches!(why.as_str(), "connection refused" | "a timeout");
-        let hint = if slow { format!("{restart} If the app needs longer to start, give it more time with a startupProbe.") } else { restart };
+        let hint =
+            if slow { format!("{restart} If the app needs longer to start, give it more time with a startupProbe.") } else { restart };
         return Some(Diagnosis::new(format!("The {label}{target} fails with {why}.")).hint(hint).logs(c.name, true));
     }
     None
@@ -301,8 +302,7 @@ fn creating(pod: &Value, events: &[EventInfo]) -> Option<Diagnosis> {
             None => Diagnosis::new(format!("The volume{volume} can't be mounted.")).detail(&e.message),
         });
     }
-    newest(events, "FailedCreatePodSandBox")
-        .map(|e| Diagnosis::new("The network for the pod can't be set up.").detail(&e.message))
+    newest(events, "FailedCreatePodSandBox").map(|e| Diagnosis::new("The network for the pod can't be set up.").detail(&e.message))
 }
 
 /// The container runs but is not ready.
@@ -419,8 +419,11 @@ mod tests {
 
     #[test]
     fn a_healthy_pod_has_no_diagnosis() {
-        let p = pod_with(json!({"image": "x"}), json!({"ready": true, "state": {"running": {}},
-            "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}));
+        let p = pod_with(
+            json!({"image": "x"}),
+            json!({"ready": true, "state": {"running": {}},
+            "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}),
+        );
         assert_eq!(super::pod(&p, &[event("Unhealthy", "Readiness probe failed: HTTP probe failed with statuscode: 503")]), None);
         let mut leaving = pod_with(json!({}), json!({"ready": false, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}));
         leaving["metadata"]["deletionTimestamp"] = json!("2026-12-02T10:00:00Z");
@@ -467,8 +470,11 @@ mod tests {
 
     #[test]
     fn a_crash_points_to_the_logs_of_the_last_run() {
-        let p = pod_with(json!({}), json!({"ready": false, "restartCount": 7, "state": {"waiting": {"reason": "CrashLoopBackOff"}},
-            "lastState": {"terminated": {"reason": "Error", "exitCode": 1}}}));
+        let p = pod_with(
+            json!({}),
+            json!({"ready": false, "restartCount": 7, "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+            "lastState": {"terminated": {"reason": "Error", "exitCode": 1}}}),
+        );
         let d = super::pod(&p, &[]).unwrap();
         assert_eq!(d.cause, "The container “app” crashes (exit code 1).");
         assert_eq!(d.logs, Some(LogsRef { container: "app".into(), previous: true }));
@@ -490,10 +496,19 @@ mod tests {
         assert_eq!(d.logs, None);
 
         // If the cluster only reports the exit code, memory stays a guess.
-        let unreported = pod_with(json!({"resources": {"limits": {"memory": "16Mi"}}}), json!({"state": {"terminated": {"reason": "Error", "exitCode": 137}}}));
+        let unreported = pod_with(
+            json!({"resources": {"limits": {"memory": "16Mi"}}}),
+            json!({"state": {"terminated": {"reason": "Error", "exitCode": 137}}}),
+        );
         let d = super::pod(&unreported, &[]).unwrap();
         assert_eq!(d.cause, "The container “app” was killed (exit code 137).");
-        assert!(d.hint.as_deref().is_some_and(|h| h.starts_with("Probably out of memory. The cluster kills the container at the limit of 16Mi")), "{:?}", d.hint);
+        assert!(
+            d.hint
+                .as_deref()
+                .is_some_and(|h| h.starts_with("Probably out of memory. The cluster kills the container at the limit of 16Mi")),
+            "{:?}",
+            d.hint
+        );
         assert_eq!(d.logs, Some(LogsRef { container: "app".into(), previous: false }));
     }
 

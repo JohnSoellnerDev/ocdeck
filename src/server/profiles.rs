@@ -65,7 +65,8 @@ pub(super) async fn stop(State(app): State<AppState>, Path(id): Path<String>) ->
 
 pub(super) async fn start_forward(State(app): State<AppState>, Path((id, forward)): Path<(String, String)>) -> ApiResult {
     let profile = app.store.get(&id)?;
-    let target = profile.forwards.iter().find(|f| f.id == forward).ok_or_else(|| Error::missing("This forward doesn't exist (any more)."))?;
+    let target =
+        profile.forwards.iter().find(|f| f.id == forward).ok_or_else(|| Error::missing("This forward doesn't exist (any more)."))?;
     app.forwards.start(&profile, target);
     app.remember_running();
     Ok(Json(json!({"forwards": app.forwards.statuses()})))

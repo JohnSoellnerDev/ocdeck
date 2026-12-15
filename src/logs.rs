@@ -40,7 +40,10 @@ pub struct LogLine {
 pub enum LogMessage {
     Line(LogLine),
     /// A pod's stream ended (pod gone or error).
-    End { pod: String, error: Option<String> },
+    End {
+        pod: String,
+        error: Option<String>,
+    },
 }
 
 /// Splits a line of `oc logs --prefix --timestamps`:
@@ -200,7 +203,10 @@ mod tests {
 
     #[test]
     fn prefixed_lines_are_split_into_their_parts() {
-        let l = parse_line("[pod/ledger-service-7db947f5b4-qqx4t/app] 2026-11-13T11:40:57.392192312Z 2026/11/13 [INFO] server is listening", "x");
+        let l = parse_line(
+            "[pod/ledger-service-7db947f5b4-qqx4t/app] 2026-11-13T11:40:57.392192312Z 2026/11/13 [INFO] server is listening",
+            "x",
+        );
         assert_eq!(l.pod, "ledger-service-7db947f5b4-qqx4t");
         assert_eq!(l.container, "app");
         assert_eq!(l.time.as_deref(), Some("2026-11-13T11:40:57.392192312Z"));

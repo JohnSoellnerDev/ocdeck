@@ -53,9 +53,8 @@ fn scan(project: &Path, hint: &str) -> Result<Project, Error> {
     }
     let mut sources = Vec::new();
     collect_sources(project, 0, &mut sources);
-    let read = |p: &PathBuf| -> Option<String> {
-        (fs::metadata(p).ok()?.len() <= MAX_SOURCE).then(|| fs::read_to_string(p).ok()).flatten()
-    };
+    let read =
+        |p: &PathBuf| -> Option<String> { (fs::metadata(p).ok()?.len() <= MAX_SOURCE).then(|| fs::read_to_string(p).ok()).flatten() };
     let mut spring = Vec::new();
     let mut plain = Vec::new();
     for path in &sources {
@@ -482,10 +481,22 @@ mod tests {
             "orders-api/pom.xml",
             "<project><!-- <artifactId>alt</artifactId> --><parent><artifactId>shop-parent</artifactId></parent><artifactId>orders-api</artifactId></project>",
         );
-        put(&root, "orders-api/src/main/java/com/example/orders/OrdersApplication.java", "package com.example.orders;\n\n@SpringBootApplication\npublic class OrdersApplication {}\n");
-        put(&root, "orders-api/src/main/java/com/example/orders/Tool.java", "package com.example.orders;\nclass Tool { public static void main(String[] a) {} }\n");
+        put(
+            &root,
+            "orders-api/src/main/java/com/example/orders/OrdersApplication.java",
+            "package com.example.orders;\n\n@SpringBootApplication\npublic class OrdersApplication {}\n",
+        );
+        put(
+            &root,
+            "orders-api/src/main/java/com/example/orders/Tool.java",
+            "package com.example.orders;\nclass Tool { public static void main(String[] a) {} }\n",
+        );
         put(&root, "billing/pom.xml", "<project><artifactId>billing</artifactId></project>");
-        put(&root, "billing/src/main/kotlin/com/example/billing/Billing.kt", "package com.example.billing\n\n@SpringBootApplication\nclass Billing\n\nfun main(args: Array<String>) {}\n");
+        put(
+            &root,
+            "billing/src/main/kotlin/com/example/billing/Billing.kt",
+            "package com.example.billing\n\n@SpringBootApplication\nclass Billing\n\nfun main(args: Array<String>) {}\n",
+        );
         put(&root, "orders-api/target/classes/Copy.java", "@SpringBootApplication");
 
         let found = scan(&root, "orders-api").unwrap();
@@ -500,7 +511,11 @@ mod tests {
     #[test]
     fn modules_xml_names_the_module() {
         let root = TempDir::new("ij");
-        put(&root, ".idea/modules.xml", r#"<modules><module fileurl="file://$PROJECT_DIR$/svc/svc-renamed.iml" filepath="$PROJECT_DIR$/svc/svc-renamed.iml" /></modules>"#);
+        put(
+            &root,
+            ".idea/modules.xml",
+            r#"<modules><module fileurl="file://$PROJECT_DIR$/svc/svc-renamed.iml" filepath="$PROJECT_DIR$/svc/svc-renamed.iml" /></modules>"#,
+        );
         put(&root, "svc/pom.xml", "<project><artifactId>svc</artifactId></project>");
         put(&root, "svc/src/main/java/a/App.java", "package a;\n@SpringBootApplication class App {}");
         assert_eq!(scan(&root, "").unwrap().module, "svc-renamed");
@@ -539,7 +554,13 @@ mod tests {
         let root = TempDir::new("ij");
         let old = root.join(".run/ocdeck-orders-api-vorbereiten.run.xml");
         put(&root, ".run/ocdeck-orders-api-vorbereiten.run.xml", "<component />");
-        let config = RunConfig { id: "orders-api", main_class: "com.example.App", module: "orders-api", env_file: "/tmp/orders-api.env", prepare: "ocdeck local 'orders-api'" };
+        let config = RunConfig {
+            id: "orders-api",
+            main_class: "com.example.App",
+            module: "orders-api",
+            env_file: "/tmp/orders-api.env",
+            prepare: "ocdeck local 'orders-api'",
+        };
         let paths = write(&root, &config).unwrap();
         assert!(!old.exists());
         assert!(paths[1].ends_with(".run/ocdeck-orders-api-prepare.run.xml") && paths[1].exists());

@@ -52,9 +52,13 @@ pub struct Active {
 pub enum Action<'a> {
     Debug,
     /// Redirect by `user`.
-    Redirect { user: &'a str },
+    Redirect {
+        user: &'a str,
+    },
     /// Expose the loggers, take that back or set a level, as `user` (`None` means unknown).
-    Loggers { user: Option<&'a str> },
+    Loggers {
+        user: Option<&'a str>,
+    },
 }
 
 /// May `action` run alongside the reworks in `active`? The rules for how debugging, redirecting and
@@ -65,18 +69,22 @@ pub fn allow(active: &Active, action: Action<'_>) -> Result<(), Error> {
             Err(Error::invalid("The service is running on a machine right now. Bring it back to the cluster first, then debug."))
         }
         Action::Debug => Ok(()),
-        Action::Redirect { .. } if active.debug => Err(Error::invalid("The debugger is running in the service right now. Stop debugging first.")),
+        Action::Redirect { .. } if active.debug => {
+            Err(Error::invalid("The debugger is running in the service right now. Stop debugging first."))
+        }
         Action::Redirect { user } => match &active.redirect {
-            Some(RedirectOwner::User(owner)) if owner != user => Err(Error::invalid(format!("The service is already running on {owner}'s machine."))),
+            Some(RedirectOwner::User(owner)) if owner != user => {
+                Err(Error::invalid(format!("The service is already running on {owner}'s machine.")))
+            }
             Some(RedirectOwner::Unknown) => Err(Error::invalid("The service is already running on another machine.")),
             Some(RedirectOwner::User(_)) | None => Ok(()),
         },
         Action::Loggers { user } => match &active.redirect {
             None => Ok(()),
             Some(RedirectOwner::User(owner)) if user == Some(owner.as_str()) => Ok(()),
-            Some(RedirectOwner::User(owner)) => {
-                Err(Error::invalid(format!("The service is running on {owner}'s machine right now. Only {owner} may change the loggers there.")))
-            }
+            Some(RedirectOwner::User(owner)) => Err(Error::invalid(format!(
+                "The service is running on {owner}'s machine right now. Only {owner} may change the loggers there."
+            ))),
             Some(RedirectOwner::Unknown) => {
                 Err(Error::invalid("The service is running on a machine right now. The loggers there can't be changed at the moment."))
             }
@@ -246,8 +254,12 @@ mod tests {
                         (None, true) => [None, debugger, debugger, None, None, None],
                         (Some(RedirectOwner::User(_)), false) => [on_machine, None, at_anna, None, only_anna, only_anna],
                         (Some(RedirectOwner::User(_)), true) => [on_machine, debugger, debugger, None, only_anna, only_anna],
-                        (Some(RedirectOwner::Unknown), false) => [on_machine, elsewhere, elsewhere, loggers_unknown, loggers_unknown, loggers_unknown],
-                        (Some(RedirectOwner::Unknown), true) => [on_machine, debugger, debugger, loggers_unknown, loggers_unknown, loggers_unknown],
+                        (Some(RedirectOwner::Unknown), false) => {
+                            [on_machine, elsewhere, elsewhere, loggers_unknown, loggers_unknown, loggers_unknown]
+                        }
+                        (Some(RedirectOwner::Unknown), true) => {
+                            [on_machine, debugger, debugger, loggers_unknown, loggers_unknown, loggers_unknown]
+                        }
                     };
                     let active = Active { debug, loggers_exposed, redirect: redirect.clone() };
                     for (action, expected) in actions.iter().zip(expected) {
@@ -284,7 +296,10 @@ mod tests {
     fn a_field_comes_back_as_it_was() {
         let probe = json!({"tcpSocket": {"port": 8080}});
         // If another probe is there right now, the old one replaces it completely instead of merging with it.
-        assert_eq!(restore(Some(&probe), Some(&json!({"httpGet": {"port": 8081}}))), json!({"tcpSocket": {"port": 8080}, "$patch": "replace"}));
+        assert_eq!(
+            restore(Some(&probe), Some(&json!({"httpGet": {"port": 8081}}))),
+            json!({"tcpSocket": {"port": 8080}, "$patch": "replace"})
+        );
         assert_eq!(restore(Some(&probe), None), probe);
         assert_eq!(restore(Some(&json!(["java", "-jar"])), Some(&json!(["sh"]))), json!(["java", "-jar"]));
         assert_eq!(restore(None, Some(&probe)), Value::Null);

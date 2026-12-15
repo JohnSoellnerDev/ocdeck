@@ -80,7 +80,9 @@ pub fn has_agent(container: &Value) -> bool {
 fn with_agent(current: &ToolOptions) -> Result<Option<String>, Error> {
     let value = match current {
         ToolOptions::FromSource => {
-            return Err(Error::invalid(format!("{VAR} comes from a ConfigMap or a Secret in this container. ocdeck doesn't change it there.")))
+            return Err(Error::invalid(format!(
+                "{VAR} comes from a ConfigMap or a Secret in this container. ocdeck doesn't change it there."
+            )))
         }
         ToolOptions::Value(v) => v.as_str(),
         ToolOptions::Unset => "",
@@ -138,7 +140,13 @@ pub fn is_active(workload: &Value) -> bool {
 /// the session (IDE port, settings) comes first, so the workload stays untouched if the session could
 /// not be set up. If turning on fails, the IDE port is back in the settings as before (see
 /// `Sessions::rollback`).
-pub async fn start(oc: &Oc, sessions: &Sessions, forwards: &ForwardManager, settings: &SettingsStore, w: &WorkloadRef) -> Result<Session, Error> {
+pub async fn start(
+    oc: &Oc,
+    sessions: &Sessions,
+    forwards: &ForwardManager,
+    settings: &SettingsStore,
+    w: &WorkloadRef,
+) -> Result<Session, Error> {
     let prepared = sessions.prepare(settings, w)?;
     if let Err(e) = enable(oc, w).await {
         sessions.rollback(settings, w, prepared);
@@ -335,7 +343,10 @@ mod tests {
         assert_eq!(patch["spec"]["replicas"], 1);
         let marked = workload(1, app.clone(), patch["metadata"]["annotations"].clone());
         let old = Before::of(&marked).unwrap();
-        assert_eq!(old, Before { container: "app".into(), replicas: Some(3), probes: BTreeMap::from([("livenessProbe".into(), liveness)]) });
+        assert_eq!(
+            old,
+            Before { container: "app".into(), replicas: Some(3), probes: BTreeMap::from([("livenessProbe".into(), liveness)]) }
+        );
 
         // Turned on once more. The annotation with the first state stays.
         let again = start_patch(&marked, &app, None);
@@ -362,13 +373,20 @@ mod tests {
         // If someone has set another probe in the meantime, the old one replaces it completely instead
         // of merging with it.
         let other = json!({"httpGet": {"path": "/health", "port": 8081}});
-        let changed = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": AGENT}], "livenessProbe": other}), start["metadata"]["annotations"].clone());
+        let changed = workload(
+            1,
+            json!({"name": "app", "env": [{"name": VAR, "value": AGENT}], "livenessProbe": other}),
+            start["metadata"]["annotations"].clone(),
+        );
         let c = &stop_patch(&changed).unwrap()["spec"]["template"]["spec"]["containers"][0];
         assert_eq!(c["livenessProbe"], json!({"tcpSocket": {"port": 8080}, "$patch": "replace"}));
 
         // Only the agent was in the variable, so the variable goes completely.
         let alone = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": AGENT}]}), start["metadata"]["annotations"].clone());
-        assert_eq!(stop_patch(&alone).unwrap()["spec"]["template"]["spec"]["containers"][0]["env"], json!([{"name": VAR, "$patch": "delete"}]));
+        assert_eq!(
+            stop_patch(&alone).unwrap()["spec"]["template"]["spec"]["containers"][0]["env"],
+            json!([{"name": VAR, "$patch": "delete"}])
+        );
         // Turned on by 0.6.0, without an annotation. Only the agent comes out.
         let legacy = workload(1, json!({"name": "app", "env": [{"name": VAR, "value": OLD_AGENT}]}), json!({}));
         let p = stop_patch(&legacy).unwrap();
@@ -392,12 +410,16 @@ mod tests {
 
     #[test]
     fn foreign_settings_are_left_alone() {
-        let from_map = tool_options(&container(json!([{"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"configMapKeyRef": {"name": "jvm", "key": "opts"}}}])));
+        let from_map = tool_options(&container(
+            json!([{"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"configMapKeyRef": {"name": "jvm", "key": "opts"}}}]),
+        ));
         assert_eq!(from_map, ToolOptions::FromSource);
         assert!(with_agent(&from_map).is_err());
         let other_agent = ToolOptions::Value("-agentlib:jdwp=transport=dt_socket,server=y,address=*:8000".into());
         assert!(with_agent(&other_agent).is_err());
-        assert!(!has_agent(&container(json!([{"name": "JAVA_TOOL_OPTIONS", "value": "-agentlib:jdwp=transport=dt_socket,address=*:5005"}]))));
+        assert!(!has_agent(&container(
+            json!([{"name": "JAVA_TOOL_OPTIONS", "value": "-agentlib:jdwp=transport=dt_socket,address=*:5005"}])
+        )));
     }
 
     /// An `oc` that returns the workload like `first` on the first read and like `then` after that,

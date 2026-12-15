@@ -63,10 +63,10 @@ pub fn lookups(text: &str) -> Result<Vec<Lookup>, Error> {
         };
         let end = after.find('}').ok_or_else(|| Error::invalid(format!("Placeholder without a closing brace: {after}")))?;
         let token = &after[..=end];
-        let (name, key) = after[prefix..end]
-            .split_once('/')
-            .filter(|(name, key)| valid_resource_name(name) && is_key(key))
-            .ok_or_else(|| Error::invalid(format!("Invalid placeholder {token}. Expected something like {{secret:postgres-credentials/password}}.")))?;
+        let (name, key) =
+            after[prefix..end].split_once('/').filter(|(name, key)| valid_resource_name(name) && is_key(key)).ok_or_else(|| {
+                Error::invalid(format!("Invalid placeholder {token}. Expected something like {{secret:postgres-credentials/password}}."))
+            })?;
         found.push(Lookup { source, name: name.to_string(), key: key.to_string(), token: token.to_string() });
         rest = &after[end + 1..];
     }

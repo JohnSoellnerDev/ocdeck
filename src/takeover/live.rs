@@ -309,7 +309,8 @@ pub async fn start(deps: &Deps, id: &str, w: &WorkloadRef, local_ports: &BTreeMa
 
 /// Watches a redirect for its phase, whether the app is there or gone, and whether the workload is still redirected.
 async fn watch(deps: Deps, id: String, ready_local: Option<u16>) {
-    let probe = |port: u16| async move { tokio::time::timeout(APP_ANSWER, TcpStream::connect(("127.0.0.1", port))).await.is_ok_and(|r| r.is_ok()) };
+    let probe =
+        |port: u16| async move { tokio::time::timeout(APP_ANSWER, TcpStream::connect(("127.0.0.1", port))).await.is_ok_and(|r| r.is_ok()) };
     watch_with(deps, id, ready_local, probe).await;
 }
 
@@ -710,7 +711,10 @@ mod tests {
         assert_eq!(rig.calls("patch"), 1);
         let alerts = rig.alerts();
         assert_eq!(alerts.len(), 1, "{alerts:?}");
-        assert!(alerts[0].contains("orders-api is running in the cluster again") && alerts[0].contains("did not answer for 1 minute."), "{alerts:?}");
+        assert!(
+            alerts[0].contains("orders-api is running in the cluster again") && alerts[0].contains("did not answer for 1 minute."),
+            "{alerts:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -722,7 +726,10 @@ mod tests {
         wait(9.5).await;
         assert_eq!(rig.calls("patch"), 1);
         let alerts = rig.alerts();
-        assert!(alerts.len() == 1 && alerts[0].contains("ocdeck keeps trying") && alerts[0].contains("etcd is gone right now"), "{alerts:?}");
+        assert!(
+            alerts.len() == 1 && alerts[0].contains("ocdeck keeps trying") && alerts[0].contains("etcd is gone right now"),
+            "{alerts:?}"
+        );
         assert!(rig.attached());
 
         // Only after `RESTORE_RETRY` again, not on every check.
@@ -835,7 +842,10 @@ mod tests {
         assert!(!rig.attached());
         assert_eq!(rig.calls("patch"), 1);
         let alerts = rig.alerts();
-        assert!(alerts.len() == 1 && alerts[0].starts_with("orders-api is running in the cluster again.") && alerts[0].contains("has no Java"), "{alerts:?}");
+        assert!(
+            alerts.len() == 1 && alerts[0].starts_with("orders-api is running in the cluster again.") && alerts[0].contains("has no Java"),
+            "{alerts:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

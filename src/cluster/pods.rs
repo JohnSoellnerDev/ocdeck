@@ -90,10 +90,8 @@ pub struct EventInfo {
 }
 
 fn pod_state(pod: &Value) -> PodState {
-    let mut reason = text(pod, "/status/reason")
-        .filter(|s| !s.is_empty())
-        .or_else(|| text(pod, "/status/phase"))
-        .unwrap_or_else(|| "Unknown".into());
+    let mut reason =
+        text(pod, "/status/reason").filter(|s| !s.is_empty()).or_else(|| text(pod, "/status/phase")).unwrap_or_else(|| "Unknown".into());
 
     let init: Vec<&Value> = list(pod, "/status/initContainerStatuses").collect();
     let mut initializing = false;

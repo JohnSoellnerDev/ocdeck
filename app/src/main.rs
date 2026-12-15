@@ -81,9 +81,10 @@ fn on_menu(app: &AppHandle, id: &str) {
 fn extend_path() {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let extra = ["/usr/local/bin", "/opt/homebrew/bin"].map(PathBuf::from).into_iter().chain(
-        home.iter().flat_map(|h| [h.join("bin"), h.join(".local/bin"), h.join(".crc/bin/oc")]),
-    );
+    let extra = ["/usr/local/bin", "/opt/homebrew/bin"]
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(home.iter().flat_map(|h| [h.join("bin"), h.join(".local/bin"), h.join(".crc/bin/oc")]));
     for dir in extra {
         if !dirs.contains(&dir) {
             dirs.push(dir);

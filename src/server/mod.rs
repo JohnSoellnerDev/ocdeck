@@ -139,7 +139,12 @@ fn denied() -> Error {
     Error::new(ErrorKind::Token, "Access only with ocdeck's start link.")
 }
 
-async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Query(q): Query<Scope>, headers: HeaderMap) -> Result<Response, Error> {
+async fn open_shell(
+    State(app): State<AppState>,
+    upgrade: WebSocketUpgrade,
+    Query(q): Query<Scope>,
+    headers: HeaderMap,
+) -> Result<Response, Error> {
     // A WebSocket isn't subject to the browser's origin check, so it is checked here by hand.
     // Only ocdeck's own UI may open it, and only with the token.
     let origin_ok = match headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
@@ -232,7 +237,8 @@ async fn static_file(uri: Uri) -> Response {
     let mime = mime_guess::from_path(name).first_or_octet_stream();
     let mut response = (StatusCode::OK, file.data.into_owned()).into_response();
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    headers
+        .insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"),

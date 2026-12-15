@@ -131,9 +131,8 @@ fn resource_value(inputs: &Inputs, from: &Value) -> Result<String, String> {
     }
     .ok_or("the container doesn't exist")?;
     let (section, kind) = resource.split_once('.').ok_or("unknown resource")?;
-    let raw = str_at(container, &format!("/resources/{section}/{kind}")).ok_or_else(|| {
-        format!("{resource} is not set in the Deployment, so the pod gets a value from the node")
-    })?;
+    let raw = str_at(container, &format!("/resources/{section}/{kind}"))
+        .ok_or_else(|| format!("{resource} is not set in the Deployment, so the pod gets a value from the node"))?;
     let value = quantity(raw).ok_or("unreadable quantity")?;
     let divisor = text(from, "/resourceFieldRef/divisor").and_then(|d| quantity(&d)).filter(|d| *d > 0.0).unwrap_or(1.0);
     Ok(((value / divisor) - 1e-9).ceil().max(0.0).to_string())
@@ -226,7 +225,8 @@ pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalF
         };
         // The volume itself or the sources of a projected volume. They name the secret under
         // different keys.
-        let sources = std::iter::once((volume, "/secret/secretName")).chain(list(volume, "/projected/sources").map(|s| (s, "/secret/name")));
+        let sources =
+            std::iter::once((volume, "/secret/secretName")).chain(list(volume, "/projected/sources").map(|s| (s, "/secret/name")));
         for (source, secret_name) in sources {
             if let Some(name) = text(source, "/configMap/name") {
                 known = true;

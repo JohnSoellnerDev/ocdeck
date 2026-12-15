@@ -129,7 +129,10 @@ enum Actuator {
     Loggers(Endpoint, Loggers),
     /// The actuator is there on `port`, but `/loggers` is not exposed. `exposed` lists the endpoints
     /// it does expose.
-    Hidden { port: u16, exposed: Vec<String> },
+    Hidden {
+        port: u16,
+        exposed: Vec<String>,
+    },
 }
 
 pub fn valid_logger(name: &str) -> bool {
@@ -412,7 +415,10 @@ fn candidates(pod: &Value) -> Vec<Candidate> {
         let name = str_at(port, "/name").unwrap_or_default().to_lowercase();
         let protocol = str_at(port, "/protocol").unwrap_or("TCP");
         // Not HTTP. Debug agent, gRPC and TLS (ocdeck has no client for TLS).
-        if protocol != "TCP" || number == crate::debug::REMOTE_PORT || ["debug", "jdwp", "grpc", "https", "tls"].iter().any(|n| name.contains(n)) {
+        if protocol != "TCP"
+            || number == crate::debug::REMOTE_PORT
+            || ["debug", "jdwp", "grpc", "https", "tls"].iter().any(|n| name.contains(n))
+        {
             continue;
         }
         let rank = if ["management", "actuator", "mgmt", "admin"].iter().any(|n| name.contains(n)) {
@@ -478,7 +484,11 @@ async fn open_tunnel(oc: &Oc, pod: &PodContainer, remote: u16) -> Result<Tunnel,
         return Ok(Tunnel { child, local, _entry: entry });
     }
     let _ = child.kill().await;
-    let silent = if ready.is_err() { Error::new(ErrorKind::Unreachable, "The forward could not be set up.") } else { Error::other("The forward ended right away.") };
+    let silent = if ready.is_err() {
+        Error::new(ErrorKind::Unreachable, "The forward could not be set up.")
+    } else {
+        Error::other("The forward ended right away.")
+    };
     Err(entry.fail(None, explain_or(&stderr.text().await, silent)))
 }
 
@@ -572,7 +582,8 @@ fn judge(probes: Vec<Probe>, candidates: &[Candidate]) -> Result<Actuator, Error
 async fn set_level_in(oc: &Oc, pod: &PodContainer, endpoint: &Endpoint, logger: &str, level: Option<&str>) -> Result<(), Error> {
     let tunnel = open_tunnel(oc, pod, endpoint.port).await?;
     let body = json!({ "configuredLevel": level }).to_string();
-    let result = http::request(tunnel.local, "POST", &format!("{}/loggers/{logger}", endpoint.base), &[], Some(&body), Some(HTTP_TIMEOUT)).await;
+    let result =
+        http::request(tunnel.local, "POST", &format!("{}/loggers/{logger}", endpoint.base), &[], Some(&body), Some(HTTP_TIMEOUT)).await;
     tunnel.close().await;
     match result? {
         (200 | 204, _) => Ok(()),
@@ -665,16 +676,20 @@ mod tests {
         let container = |env: Value| json!({"name": "app", "env": env});
         assert_eq!(exposure_var(&container(json!([]))), Ok(None));
         assert_eq!(exposure_var(&container(json!([{"name": EXPOSURE_VAR, "value": "health"}]))), Ok(Some("health".into())));
-        assert!(exposure_var(&container(json!([{"name": EXPOSURE_VAR, "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]))).is_err());
+        assert!(
+            exposure_var(&container(json!([{"name": EXPOSURE_VAR, "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]))).is_err()
+        );
 
         let pod = |value: &str| json!({"spec": {"containers": [{"name": "app", "env": [{"name": EXPOSURE_VAR, "value": value}]}]}});
         assert!(pod_exposes(&pod("health,loggers")) && pod_exposes(&pod("*")));
         assert!(!pod_exposes(&pod("health,info")) && !pod_exposes(&json!({"spec": {"containers": [{"name": "app"}]}})));
 
         // The annotation without the variable (after `oc rollout undo`, for example) doesn't count as an exposure.
-        let workload = |env: Value| json!({"metadata": {"annotations": {Before::KEY: ""}}, "spec": {"template": {"spec": {"containers": [
+        let workload = |env: Value| {
+            json!({"metadata": {"annotations": {Before::KEY: ""}}, "spec": {"template": {"spec": {"containers": [
             {"name": "proxy", "ports": [{"containerPort": 15000}]},
-            {"name": "app", "ports": [{"containerPort": 8080}], "env": env}]}}}});
+            {"name": "app", "ports": [{"containerPort": 8080}], "env": env}]}}}})
+        };
         let on = workload(json!([{"name": EXPOSURE_VAR, "value": "health,loggers"}]));
         assert!(exposed(&on) && !exposed(&workload(json!([]))));
         // The variable goes to the container with the actuator's port.
@@ -688,7 +703,8 @@ mod tests {
     fn exposing_and_concealing_are_one_patch_each() {
         let containers = |c: Value| json!({"spec": {"template": {"spec": {"containers": [c]}}}});
         let app = json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health"}]});
-        let mut expose = containers(json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health,info,loggers", "valueFrom": null}]}));
+        let mut expose =
+            containers(json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health,info,loggers", "valueFrom": null}]}));
         expose["metadata"] = json!({"annotations": {Before::KEY: "health"}});
         assert_eq!(expose_patch(&app, &["health".into(), "info".into()]).unwrap(), expose);
         let unset = expose_patch(&json!({"name": "app"}), &[]).unwrap();
@@ -698,15 +714,18 @@ mod tests {
 
         // Back. The exposing container gets the previous value, or loses the variable if there was none,
         // and the annotation goes.
-        let exposing = |before: &str| json!({"metadata": {"annotations": {Before::KEY: before}}, "spec": {"template": {"spec": {"containers": [
-            {"name": "proxy"}, {"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health,loggers"}]}]}}}});
+        let exposing = |before: &str| {
+            json!({"metadata": {"annotations": {Before::KEY: before}}, "spec": {"template": {"spec": {"containers": [
+            {"name": "proxy"}, {"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health,loggers"}]}]}}}})
+        };
         let mut back = containers(json!({"name": "app", "env": [{"name": EXPOSURE_VAR, "value": "health", "valueFrom": null}]}));
         back["metadata"] = json!({"annotations": {Before::KEY: null}});
         assert_eq!(conceal_patch(&exposing("health")), Some(back));
         let unset = conceal_patch(&exposing("")).unwrap();
         assert_eq!(unset["spec"]["template"]["spec"]["containers"][0]["env"], json!([{"name": EXPOSURE_VAR, "$patch": "delete"}]));
         // If no container exposes anymore, only the annotation goes. Without the annotation there is nothing to do.
-        let undone = json!({"metadata": {"annotations": {Before::KEY: ""}}, "spec": {"template": {"spec": {"containers": [{"name": "app"}]}}}});
+        let undone =
+            json!({"metadata": {"annotations": {Before::KEY: ""}}, "spec": {"template": {"spec": {"containers": [{"name": "app"}]}}}});
         assert_eq!(conceal_patch(&undone), Some(json!({"metadata": {"annotations": {Before::KEY: null}}})));
         assert_eq!(conceal_patch(&containers(json!({"name": "app"}))), None);
     }
@@ -714,7 +733,10 @@ mod tests {
     #[test]
     fn the_view_names_its_state_as_the_interface_expects() {
         let ready = View::Ready { exposed: false, pods: 2, levels: vec!["INFO".into()], loggers: Vec::new() };
-        assert_eq!(serde_json::to_value(ready).unwrap(), json!({"state": "ready", "exposed": false, "pods": 2, "levels": ["INFO"], "loggers": []}));
+        assert_eq!(
+            serde_json::to_value(ready).unwrap(),
+            json!({"state": "ready", "exposed": false, "pods": 2, "levels": ["INFO"], "loggers": []})
+        );
         assert_eq!(serde_json::to_value(View::Starting { exposed: true }).unwrap(), json!({"state": "starting", "exposed": true}));
         let hidden = View::Hidden { exposed: false, outside: vec!["Route shop".into()] };
         assert_eq!(serde_json::to_value(hidden).unwrap(), json!({"state": "hidden", "exposed": false, "outside": ["Route shop"]}));

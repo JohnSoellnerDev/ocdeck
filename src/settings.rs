@@ -223,7 +223,15 @@ mod tests {
         fs::write(dir.join("settings.json"), serde_json::json!({"local_ports": ports}).to_string()).unwrap();
         let store = SettingsStore::load(&dir).unwrap();
         let keys: Vec<String> = store.get().local_ports.into_keys().collect();
-        assert_eq!(keys, ["a/api:6443/b|shop|service/redis:6379", "dev|shop|pod/kafka-0:9443", "dev|shop|service/db:5432", "dev|shop|service/redis:6379"]);
+        assert_eq!(
+            keys,
+            [
+                "a/api:6443/b|shop|service/redis:6379",
+                "dev|shop|pod/kafka-0:9443",
+                "dev|shop|service/db:5432",
+                "dev|shop|service/redis:6379"
+            ]
+        );
 
         store.update(|s| s.prefs.notifications = false).unwrap();
         let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();

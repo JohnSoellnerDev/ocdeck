@@ -170,8 +170,16 @@ pub async fn namespaces(oc: &Oc, openshift: &OpenShift, context: &str) -> Result
 /// same time. If StatefulSets or DeploymentConfigs can't be read (for example without the right to),
 /// they are left out. The Deployments should still come.
 pub async fn workloads(oc: &Oc, openshift: &OpenShift, context: &str, namespace: &str) -> Result<Vec<WorkloadInfo>, Error> {
-    let get = |kind: WorkloadKind| async move { kube::get_json(oc, context, namespace, &[kind.plural()]).await.map(|v| parse_workloads(&v, kind)) };
-    let configs = async { if openshift.is(context) { get(WorkloadKind::DeploymentConfig).await.unwrap_or_default() } else { Vec::new() } };
+    let get = |kind: WorkloadKind| async move {
+        kube::get_json(oc, context, namespace, &[kind.plural()]).await.map(|v| parse_workloads(&v, kind))
+    };
+    let configs = async {
+        if openshift.is(context) {
+            get(WorkloadKind::DeploymentConfig).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    };
     let (deployments, sets, configs) = tokio::join!(get(WorkloadKind::Deployment), get(WorkloadKind::StatefulSet), configs);
     let mut out = deployments?;
     out.extend(sets.unwrap_or_default());

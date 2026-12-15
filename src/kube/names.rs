@@ -284,10 +284,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&w).unwrap(), json!({"context": "dev", "namespace": "shop", "target": "statefulset/kafka"}));
         assert_eq!(serde_json::to_value(WorkloadKind::DeploymentConfig).unwrap(), json!("dc"));
         assert_eq!(WorkloadRef::new("dev", "shop", "deploy/kafka").unwrap().target(), "deployment/kafka");
-        assert_eq!(
-            w.args(&["rollout", "restart"], &[]),
-            ["--context=dev", "rollout", "restart", "statefulset/kafka", "--namespace=shop"]
-        );
+        assert_eq!(w.args(&["rollout", "restart"], &[]), ["--context=dev", "rollout", "restart", "statefulset/kafka", "--namespace=shop"]);
     }
 
     #[test]

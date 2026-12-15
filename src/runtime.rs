@@ -15,12 +15,12 @@ use serde::{
     Deserialize, Serialize,
 };
 
+use crate::{disk, http, Error};
 pub use crate::{
     forward::{ForwardStatus, FwState, Key, Owner},
     localrun::{LinkState, Run},
     profiles::{Profile, Started},
 };
-use crate::{disk, http, Error};
 
 /// A running ocdeck, as `runtime.json` describes it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -147,7 +147,9 @@ impl Runtime {
             serde_json::from_str(&body).map_err(|e| match self.same_version() {
                 Err(other) => other,
                 // Even a build of the same version can have a different API.
-                Ok(()) => Error::other(format!("Unexpected answer from ocdeck ({e}). Is another version still running? If so, run `ocdeck quit`.")),
+                Ok(()) => Error::other(format!(
+                    "Unexpected answer from ocdeck ({e}). Is another version still running? If so, run `ocdeck quit`."
+                )),
             })
         } else {
             Err(serde_json::from_str::<Failed>(&body).map_or_else(|_| unexpected(), |f| f.error))
@@ -223,7 +225,11 @@ mod tests {
         let rt = |version: Option<&str>| Runtime { port: 1, token: "t".into(), pid: 1, version: version.map(str::to_string) };
         assert!(rt(Some(VERSION)).same_version().is_ok());
         let older = rt(None).same_version().unwrap_err().to_string();
-        assert!(older.starts_with("There is an older version of ocdeck running in the background, and this program is") && older.contains("`ocdeck quit`"), "{older}");
+        assert!(
+            older.starts_with("There is an older version of ocdeck running in the background, and this program is")
+                && older.contains("`ocdeck quit`"),
+            "{older}"
+        );
         let other = rt(Some("0.1.0")).same_version().unwrap_err().to_string();
         assert!(other.starts_with("There is ocdeck 0.1.0 running in the background,"), "{other}");
     }

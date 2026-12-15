@@ -56,7 +56,9 @@ pub fn forward_alerts(app: Arc<App>) {
             let (app, watched) = (app.clone(), key.clone());
             let wait = tokio::spawn(async move {
                 tokio::time::sleep(delay).await;
-                let Some(now) = app.forwards.status(&watched).filter(|s| !matches!(s.state, FwState::Active | FwState::Stopped)) else { return };
+                let Some(now) = app.forwards.status(&watched).filter(|s| !matches!(s.state, FwState::Active | FwState::Stopped)) else {
+                    return;
+                };
                 let Ok(profile) = app.store.get(&profile_id) else { return };
                 let target = profile.forwards.iter().find(|f| f.id == watched.forward).map(|f| f.label()).unwrap_or_default();
                 let reason = now.detail.map(|d| format!(" ({d})")).unwrap_or_default();
@@ -100,7 +102,10 @@ pub fn crash_watch(app: Arc<App>) {
                         continue;
                     }
                     reported.insert(id, Instant::now());
-                    app.alert(format!("{}: {service} keeps crashing ({}, {} restarts)", fav.namespace, pod.state.status, pod.state.restarts));
+                    app.alert(format!(
+                        "{}: {service} keeps crashing ({}, {} restarts)",
+                        fav.namespace, pod.state.status, pod.state.restarts
+                    ));
                 }
             }
         }

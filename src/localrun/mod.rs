@@ -246,7 +246,8 @@ impl RedirectStore for Runs {
     }
 
     fn mark_returning(&self, id: &str) -> Returning {
-        let marked = self.0.open.lock().unwrap().get_mut(id).and_then(|e| e.live.as_mut()).map_or(Returning::Immediate, Live::mark_returning);
+        let marked =
+            self.0.open.lock().unwrap().get_mut(id).and_then(|e| e.live.as_mut()).map_or(Returning::Immediate, Live::mark_returning);
         if marked == Returning::Started {
             self.changed();
         }

@@ -44,12 +44,8 @@ impl App {
     /// Remembers which forwards are switched on, so the next start can resume them.
     pub fn remember_running(&self) {
         // Forwards for debugging and for local runs belong to no profile. The user starts them each time.
-        let on: Vec<(String, String)> = self
-            .forwards
-            .switched_on()
-            .into_iter()
-            .filter_map(|key| Some((key.owner.profile()?.to_string(), key.forward)))
-            .collect();
+        let on: Vec<(String, String)> =
+            self.forwards.switched_on().into_iter().filter_map(|key| Some((key.owner.profile()?.to_string(), key.forward))).collect();
         let _ = self.settings.update(|s| s.running = on);
     }
 
