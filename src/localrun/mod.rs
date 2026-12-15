@@ -1,14 +1,14 @@
-//! Lokale Starts zur Laufzeit: Env-Datei schreiben, Forwards zu den Diensten öffnen, auf Wunsch den
-//! Verkehr aus dem Cluster umleiten und wieder zurückholen.
+//! Local runs at runtime. This writes the env file, opens forwards to the services, redirects the
+//! traffic from the cluster on request and brings it back.
 //!
-//! Ein lokaler Start ist in den Einstellungen gemerkt (`settings::LocalSetup`, eingerichtet in
-//! `setup`), mit einer Kennung wie `orders-api`. `ocdeck local orders-api` (der Schritt vor dem
-//! Start in IntelliJ) ruft `prepare` auf. Die Forwards gehören keinem Profil (`Owner::Local`) und
-//! werden nicht für den nächsten Start gemerkt.
+//! A local run is stored in the settings (`settings::LocalSetup`, set up in `setup`), with an id
+//! like `orders-api`. `ocdeck local orders-api` (the step before the start in IntelliJ) calls
+//! `prepare`. The forwards belong to no profile (`Owner::Local`) and are not remembered for the
+//! next start.
 //!
-//! Antwortet die lokale App beim Umleiten zehn Minuten lang nicht, holt ocdeck den Dienst von
-//! selbst zurück in den Cluster; beim Beenden von ocdeck ebenso. Sonst bliebe der Dienst für alle
-//! im Namespace unerreichbar.
+//! If the local app doesn't answer for ten minutes during a redirect, ocdeck brings the service
+//! back to the cluster on its own. It does the same when ocdeck quits. Otherwise the service would
+//! stay unreachable for everyone in the namespace.
 
 mod setup;
 
@@ -42,13 +42,13 @@ use setup::{compute, link_key, write};
 pub use crate::takeover::live::Redirect;
 pub use setup::{preview, remove, save, valid_id, Choice, Preview, Saved};
 
-/// Beim Beenden darf ein Vorbereiten, das gerade läuft, so lange noch fertig werden.
+/// When ocdeck quits, a prepare that is running may take this long to finish.
 const SHUTDOWN_PREPARE: Duration = Duration::from_secs(30);
-/// Beim Beenden darf das Zurückholen eines Dienstes so lange dauern; danach beendet sich ocdeck
-/// trotzdem, auch wenn der Dienst dann umgeleitet bleibt.
+/// When ocdeck quits, bringing a service back may take this long. After that ocdeck quits anyway,
+/// even if the service then stays redirected.
 const SHUTDOWN_BACK: Duration = Duration::from_secs(15);
 
-/// Ein Dienst, den die App über einen Forward erreicht.
+/// A service that the app reaches through a forward.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LinkState {
     #[serde(flatten)]
@@ -62,7 +62,7 @@ impl LinkState {
     }
 }
 
-/// Ein vorbereiteter lokaler Start.
+/// A prepared local run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
@@ -70,12 +70,12 @@ pub struct Run {
     pub workload: WorkloadRef,
     pub env_file: String,
     pub links: Vec<LinkState>,
-    /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel.
+    /// Names from the cluster that the app keeps (Kafka), with their target.
     pub hosts: Vec<HostRoute>,
     pub redirect: Option<Redirect>,
 }
 
-/// Ein lokaler Start in `Runs`. Seine Umleitung steht nur in `live`; `snapshot` liest sie von dort.
+/// A local run in `Runs`. Its redirect is only in `live`, and `snapshot` reads it from there.
 struct Entry {
     id: String,
     workload: WorkloadRef,
@@ -98,18 +98,18 @@ impl Entry {
     }
 }
 
-/// Die lokalen Starts dieses Laufs von ocdeck. Jede Änderung meldet `Runs` selbst der Oberfläche
-/// (`Event::Local`), nachdem es die Sperre wieder freigegeben hat.
+/// The local runs of this ocdeck process. `Runs` reports every change to the UI itself
+/// (`Event::Local`), after it has released the lock.
 #[derive(Clone)]
 pub struct Runs(Arc<RunsInner>);
 
 struct RunsInner {
     open: Mutex<HashMap<String, Entry>>,
-    /// Immer nur ein Vorbereiten auf einmal; IntelliJ und die Oberfläche könnten gleichzeitig.
+    /// Only one prepare at a time. IntelliJ and the UI could start one at the same time.
     busy: tokio::sync::Mutex<()>,
-    /// ocdeck wird beendet: keine neuen Umleitungen mehr.
+    /// ocdeck is quitting, so no new redirects.
     closing: std::sync::atomic::AtomicBool,
-    /// Die Adressen, an denen ocdeck für die Namen von Kafka annimmt.
+    /// The addresses where ocdeck accepts connections for the Kafka names.
     routers: hosts::Routers,
     events: broadcast::Sender<Event>,
 }
@@ -139,7 +139,7 @@ impl Runs {
         let _ = self.0.events.send(Event::Local);
     }
 
-    /// Legt den lokalen Start `id` an oder trägt neue Forwards und Namen ein; eine Umleitung bleibt.
+    /// Creates the local run `id` or enters new forwards and names. A redirect stays.
     pub fn upsert(&self, id: &str, workload: &WorkloadRef, env_file: String, links: Vec<LinkState>, hosts: Vec<HostRoute>) -> Run {
         let run = {
             let mut open = self.0.open.lock().unwrap();
@@ -159,7 +159,7 @@ impl Runs {
         run
     }
 
-    /// Vergisst den lokalen Start `id`; eine Umleitung endet mit ihm (siehe `Live`).
+    /// Forgets the local run `id`. A redirect ends with it (see `Live`).
     pub fn remove(&self, id: &str) {
         let removed = self.0.open.lock().unwrap().remove(id);
         if removed.is_some() {
@@ -168,7 +168,7 @@ impl Runs {
         }
     }
 
-    /// Merkt sich einen eingerichteten lokalen Start in den Einstellungen.
+    /// Stores a local run that was set up in the settings.
     pub fn save_setup(&self, settings: &SettingsStore, id: String, setup: LocalSetup) -> Result<(), Error> {
         settings.update(|s| {
             s.local.insert(id, setup);
@@ -177,7 +177,7 @@ impl Runs {
         Ok(())
     }
 
-    /// Vergisst einen eingerichteten lokalen Start; gibt zurück, was eingerichtet war.
+    /// Forgets a local run that was set up. Returns what was set up.
     pub fn remove_setup(&self, settings: &SettingsStore, id: &str) -> Result<Option<LocalSetup>, Error> {
         let mut removed = None;
         settings.update(|s| removed = s.local.remove(id))?;
@@ -187,8 +187,8 @@ impl Runs {
         Ok(removed)
     }
 
-    /// Öffnet und schließt die Adressen für die Namen von Kafka, wie es die lokalen Starts brauchen.
-    /// Gibt zurück, welche sich nicht öffnen ließen.
+    /// Opens and closes the addresses for the Kafka names as the local runs need them.
+    /// Returns the ones that could not be opened.
     fn sync_routers(&self) -> Vec<String> {
         let distinct = hosts::distinct_loopback();
         let mut wanted: HashMap<SocketAddrV4, Vec<Target>> = HashMap::new();
@@ -220,7 +220,7 @@ impl RedirectStore for Runs {
         pool: Option<(Arc<Pool>, JoinHandle<()>)>,
         spawn_watch: Box<dyn FnOnce() -> JoinHandle<()> + Send>,
     ) -> bool {
-        // Eine alte Umleitung endet hier (siehe `Drop for Live`), erst nach der Sperre.
+        // An old redirect ends here (see `Drop for Live`), only after the lock.
         let old = {
             let mut open = self.0.open.lock().unwrap();
             let Some(entry) = open.get_mut(id) else { return false };
@@ -263,8 +263,8 @@ impl RedirectStore for Runs {
     }
 }
 
-/// Was eine Umleitung von ocdeck braucht. Nur Teile von `App`, nie `App` selbst: Die Beobachtung
-/// hielte es sonst über `Runs` am Leben.
+/// What a redirect needs from ocdeck. Only parts of `App`, never `App` itself, because the watch
+/// would otherwise keep it alive through `Runs`.
 fn redirect_deps(app: &App) -> live::Deps {
     let (events, settings) = (app.events.clone(), app.settings.clone());
     let writable = app.settings.clone();
@@ -277,13 +277,13 @@ fn redirect_deps(app: &App) -> live::Deps {
     }
 }
 
-/// Vorbereiten vor dem Start: Werte frisch holen, Forwards öffnen, auf Wunsch umleiten.
+/// Prepare before the start. This fetches fresh values, opens forwards and redirects on request.
 pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
     let _busy = app.local.0.busy.lock().await;
     if app.local.0.closing.load(Ordering::SeqCst) {
-        return Err(Error::invalid("ocdeck wird gerade beendet."));
+        return Err(Error::invalid("ocdeck is quitting right now."));
     }
-    let setup = app.settings.get().local.get(id).cloned().ok_or_else(|| Error::missing(format!("Einen lokalen Start „{id}“ gibt es nicht.")))?;
+    let setup = app.settings.get().local.get(id).cloned().ok_or_else(|| Error::missing(format!("There is no local run “{id}”.")))?;
     let w = &setup.workload;
     let computed = compute(app, id, w, &setup.ports).await?;
     write(&computed, w)?;
@@ -312,14 +312,14 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
     let problems = app.local.sync_routers();
     stop_unused_links(app).await;
     if !problems.is_empty() {
-        return Err(Error::io(format!("Kafka aus dem Cluster ist so nicht erreichbar: {}", problems.join(" "))));
+        return Err(Error::io(format!("Kafka from the cluster can't be reached like this: {}", problems.join(" "))));
     }
     let run = match (setup.intercept, run.redirect.is_some()) {
         (true, false) => {
             live::start(&redirect_deps(app), id, w, &setup.ports, &computed.paths.dir).await?;
             app.local.get(id).unwrap_or(run)
         }
-        // Umleiten ist inzwischen abgewählt.
+        // The redirect was turned off in the meantime.
         (false, true) => {
             back(app, id).await?;
             app.local.get(id).unwrap_or(run)
@@ -329,18 +329,18 @@ pub async fn prepare(app: &Arc<App>, id: &str) -> Result<Run, Error> {
     Ok(run)
 }
 
-/// Holt einen umgeleiteten Dienst zurück in den Cluster, egal wer ihn umgeleitet hat.
+/// Brings a redirected service back to the cluster, no matter who redirected it.
 pub async fn restore(app: &Arc<App>, w: &WorkloadRef) -> Result<(), Error> {
     live::restore(&redirect_deps(app), w).await
 }
 
-/// „Zurück in den Cluster“: die eigene Umleitung beenden, die Forwards zu den Diensten bleiben
-/// (siehe `takeover::live::back`).
+/// “Back to the cluster” ends your own redirect. The forwards to the services stay
+/// (see `takeover::live::back`).
 pub async fn back(app: &Arc<App>, id: &str) -> Result<(), Error> {
     live::back(&redirect_deps(app), id).await
 }
 
-/// Beendet einen lokalen Start ganz: Umleitung zurück, Forwards zu.
+/// Ends a local run fully. The redirect comes back and the forwards close.
 pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), Error> {
     let redirected = app.local.get(id).is_some_and(|r| r.redirect.is_some());
     if redirected {
@@ -352,7 +352,7 @@ pub async fn stop(app: &Arc<App>, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Schließt Forwards zu Diensten, die kein lokaler Start mehr braucht.
+/// Closes forwards to services that no local run needs anymore.
 async fn stop_unused_links(app: &Arc<App>) {
     let needed: Vec<String> = app.local.list().iter().flat_map(|r| r.links.iter().map(|l| l.forward_id.clone())).collect();
     let tunnels: Vec<String> = app.local.list().iter().filter_map(|r| r.redirect.as_ref().map(|x| x.forward_id.clone())).collect();
@@ -363,8 +363,8 @@ async fn stop_unused_links(app: &Arc<App>) {
     }
 }
 
-/// Beim Beenden von ocdeck: alle Umleitungen zurückholen, sonst wären die Dienste unerreichbar.
-/// Ein Vorbereiten, das gerade läuft, darf noch fertig werden; ein neues gibt es nicht mehr.
+/// When ocdeck quits, this brings back all redirects. Otherwise the services would be unreachable.
+/// A prepare that is running may still finish, but no new one starts.
 pub async fn shutdown(app: &Arc<App>) {
     app.local.0.closing.store(true, Ordering::SeqCst);
     let _busy = tokio::time::timeout(SHUTDOWN_PREPARE, app.local.0.busy.lock()).await;
@@ -384,7 +384,7 @@ mod tests {
         WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap()
     }
 
-    /// Wie oft `Event::Local` kam, seit zuletzt nachgesehen wurde.
+    /// How often `Event::Local` came since the last look.
     fn local_events(rx: &mut Receiver<Event>) -> usize {
         let mut n = 0;
         loop {
@@ -428,40 +428,40 @@ mod tests {
         assert_eq!((run.id.as_str(), run.redirect.is_none()), ("orders", true));
         assert_eq!(local_events(&mut rx), 1, "upsert");
 
-        assert!(!runs.attach("unbekannt", redirect(false), None, Box::new(|| unreachable!("kein lokaler Start, keine Beobachtung"))));
-        assert_eq!(local_events(&mut rx), 0, "attach ohne lokalen Start");
+        assert!(!runs.attach("unknown", redirect(false), None, Box::new(|| unreachable!("no local run, no watch"))));
+        assert_eq!(local_events(&mut rx), 0, "attach without a local run");
         assert!(runs.attach("orders", redirect(false), None, watching()));
         assert_eq!(local_events(&mut rx), 1, "attach");
         let shown = runs.get("orders").unwrap().redirect.unwrap();
         assert_eq!((shown.user.as_str(), shown.since_ms, shown.phase), ("anna", 42, Phase::Starting));
         assert_eq!(runs.find_redirected(&orders()).as_deref(), Some("orders"));
 
-        // Ohne sichtbare Änderung (Phase, Verbindungen, App gesehen) keine Meldung.
+        // No report without a visible change (phase, connections, app seen).
         assert!(runs.observe("orders", false).is_some());
-        assert_eq!(local_events(&mut rx), 0, "observe ohne Änderung");
+        assert_eq!(local_events(&mut rx), 0, "observe without a change");
         let (_, seen) = runs.observe("orders", true).unwrap();
         assert!(seen.app_seen_ms.is_some() && seen.app_seen.is_some());
-        assert_eq!(local_events(&mut rx), 1, "observe: App gesehen");
+        assert_eq!(local_events(&mut rx), 1, "observe: app seen");
         runs.observe("orders", true).unwrap();
-        assert_eq!(local_events(&mut rx), 0, "observe: wieder gesehen, sonst gleich");
-        assert!(runs.observe("unbekannt", true).is_none());
+        assert_eq!(local_events(&mut rx), 0, "observe: seen again, otherwise the same");
+        assert!(runs.observe("unknown", true).is_none());
 
         assert_eq!(runs.mark_returning("orders"), Returning::Started);
         assert_eq!(local_events(&mut rx), 1, "mark_returning");
         assert!(runs.get("orders").unwrap().redirect.unwrap().returning_ms.is_some());
         assert_eq!(runs.mark_returning("orders"), Returning::Already);
-        assert_eq!(local_events(&mut rx), 0, "mark_returning ein zweites Mal");
+        assert_eq!(local_events(&mut rx), 0, "mark_returning a second time");
 
         assert_eq!(runs.end("orders", false).map(|r| r.user), Some("anna".to_string()));
         assert_eq!(local_events(&mut rx), 1, "end");
         assert!(runs.get("orders").unwrap().redirect.is_none());
         assert!(runs.end("orders", false).is_none());
-        assert_eq!(local_events(&mut rx), 0, "end ohne Umleitung");
+        assert_eq!(local_events(&mut rx), 0, "end without a redirect");
 
         runs.remove("orders");
         assert_eq!(local_events(&mut rx), 1, "remove");
         runs.remove("orders");
-        assert_eq!(local_events(&mut rx), 0, "remove ohne lokalen Start");
+        assert_eq!(local_events(&mut rx), 0, "remove without a local run");
         assert!(runs.list().is_empty());
     }
 
@@ -470,14 +470,14 @@ mod tests {
         let runs = Runs::new(broadcast::channel(16).0);
         runs.upsert("a", &orders(), String::new(), Vec::new(), Vec::new());
         assert!(runs.attach("a", redirect(true), None, watching()));
-        assert_eq!(runs.mark_returning("a"), Returning::Immediate, "nur gestoppt: kein Tunnel offen zu halten");
+        assert_eq!(runs.mark_returning("a"), Returning::Immediate, "only stopped, so there is no tunnel to keep open");
 
         runs.upsert("b", &orders(), String::new(), Vec::new(), Vec::new());
         assert!(runs.attach("b", redirect(false), None, Box::new(|| tokio::spawn(async {}))));
         for _ in 0..100 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(runs.mark_returning("b"), Returning::Immediate, "die Beobachtung läuft nicht mehr");
+        assert_eq!(runs.mark_returning("b"), Returning::Immediate, "the watch is no longer running");
     }
 
     #[tokio::test]
@@ -493,7 +493,7 @@ mod tests {
         });
         assert!(runs.attach("orders", redirect(false), None, watch));
         runs.remove("orders");
-        // Die Beobachtung ist abgebrochen; ihr Ende schließt den Kanal.
+        // The watch was aborted. Its end closes the channel.
         assert!(tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().is_err());
     }
 
@@ -518,7 +518,7 @@ mod tests {
         assert_eq!(runs.remove_setup(&settings, "orders").unwrap(), Some(setup));
         assert_eq!(local_events(&mut rx), 1, "remove_setup");
         assert_eq!(runs.remove_setup(&settings, "orders").unwrap(), None);
-        assert_eq!(local_events(&mut rx), 0, "remove_setup ohne Eintrag");
+        assert_eq!(local_events(&mut rx), 0, "remove_setup without an entry");
         assert!(settings.get().local.is_empty());
     }
 }

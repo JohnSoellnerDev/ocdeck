@@ -1,14 +1,14 @@
 type Options = {
-  /** Ohne `fail` darf die Anfrage nicht scheitern. */
+  /** Without `fail` the request must not fail. */
   fail?: (e: unknown) => void;
-  /** So lange warten, bevor gefragt wird, etwa damit nicht jeder Tastendruck eine Anfrage wird. */
+  /** How long to wait before asking, for example so that not every keystroke becomes a request. */
   delay?: number;
 };
 
 /**
- * Holt etwas, wovon nur die neueste Antwort zählt. Die Rückgabe sagt den Abruf ab: Eine Antwort, die
- * danach noch kommt, fällt weg, und ein verzögerter Abruf beginnt gar nicht erst. Aus einem `$effect`
- * zurückgegeben, geschieht das, sobald sich etwas ändert, das der Effekt liest.
+ * Fetches something where only the newest response counts. The returned function cancels the fetch.
+ * A response that still arrives after that is dropped, and a delayed fetch never starts. Returned from
+ * an `$effect`, this happens as soon as something the effect reads changes.
  */
 export function latest<T>(request: () => Promise<T>, apply: (value: T) => void, { fail, delay = 0 }: Options = {}): () => void {
   let current = true;
@@ -27,13 +27,13 @@ export function latest<T>(request: () => Promise<T>, apply: (value: T) => void, 
   };
 }
 
-/** Wie `latest`, für Abrufe außerhalb eines Effekts: Jeder neue sagt den vorigen ab. */
+/** Like `latest`, for fetches outside an effect. Each new one cancels the previous one. */
 export class Newest {
   #cancel = () => {};
 
   /**
-   * Erfüllt sich, sobald die Antwort angewandt ist, der Fehler gemeldet oder der Abruf abgesagt. Darum
-   * ist `fail` hier Pflicht: Ein Fehler ohne Empfänger ließe das Versprechen offen.
+   * Resolves as soon as the response is applied, the error is reported or the fetch is cancelled. That
+   * is why `fail` is required here. An error with no one to receive it would leave the promise open.
    */
   run<T>(request: () => Promise<T>, apply: (value: T) => void, { fail, delay }: Options & { fail: (e: unknown) => void }): Promise<void> {
     this.#cancel();

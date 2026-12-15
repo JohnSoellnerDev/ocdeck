@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Eine Datei in der Dateiansicht: lesen, bearbeiten, speichern. Für jede gewählte Datei entsteht eine
-  // neue Instanz; was zur vorigen gehörte, ist damit weg.
+  // A file in the file view. Read, edit, save. Each selected file gets a new instance,
+  // so whatever belonged to the previous one is gone.
   import { onMount, type Snippet } from 'svelte';
   import { ApiError, files, type FileTarget } from './api';
   import ConfirmButton from './ConfirmButton.svelte';
@@ -18,7 +18,7 @@
     crumbs: Snippet<[string]>;
     ondownload: () => void;
     onremove: () => void;
-    /** Nach dem Speichern, damit der Ordner Größe und Zeit neu zeigt. */
+    /** After saving, so the folder shows the new size and time. */
     onsaved: (path: string) => void;
   };
 
@@ -47,7 +47,7 @@
     draft = file?.text ?? '';
   }
 
-  /** Liest die Datei neu, etwa nachdem sie im Container geändert wurde. */
+  /** Reads the file again, for example after it was changed in the container. */
   export function reload(): Promise<void> {
     file = null;
     problem = null;
@@ -74,7 +74,7 @@
     if (!saved || !editable || saving) return false;
     saving = true;
     const text = draft;
-    // Gilt dieser Datei, auch wenn die Auswahl bis zur Antwort schon weiter ist.
+    // Applies to this file, even if the selection has moved on by the time the response arrives.
     const at = path;
     try {
       const written = await files.write(target, at, text, { expect: force ? null : saved.modified });
@@ -82,7 +82,7 @@
       saved.size = written.size;
       saved.modified = written.modified;
       conflict = false;
-      notify('Gespeichert');
+      notify('Saved');
       onsaved(at);
       return true;
     } catch (e) {
@@ -100,7 +100,7 @@
   });
 </script>
 
-<section class="fmain" aria-label="Datei {path}">
+<section class="fmain" aria-label="File {path}">
   <div class="fhead">
     {@render crumbs(path)}
     {#if file}
@@ -108,22 +108,22 @@
     {/if}
     <span class="sp"></span>
     {#if dirty}
-      <button class="lnk" onclick={discard}>Verwerfen</button>
-      <button class="btn sm pri" disabled={saving} onclick={() => save()}>{saving ? 'Speichert …' : 'Speichern'}</button>
+      <button class="lnk" onclick={discard}>Discard</button>
+      <button class="btn sm pri" disabled={saving} onclick={() => save()}>{saving ? 'Saving …' : 'Save'}</button>
     {/if}
-    <button class="icon" aria-label="Herunterladen" title="Herunterladen" onclick={ondownload}>
+    <button class="icon" aria-label="Download" title="Download" onclick={ondownload}>
       <Icon name="down" size={15} />
     </button>
     {#if !locked}
-      <ConfirmButton icon="trash" label="Datei löschen" confirm="Wirklich löschen?" danger onconfirm={onremove} />
+      <ConfirmButton icon="trash" label="Delete file" confirm="Confirm delete" danger onconfirm={onremove} />
     {/if}
   </div>
 
   {#if conflict}
     <div class="banner warn">
-      Die Datei wurde inzwischen im Container geändert.
-      <button class="btn sm" onclick={reload}>Neu laden</button>
-      <button class="lnk" onclick={() => save(true)}>Trotzdem überschreiben</button>
+      The file was changed in the container in the meantime.
+      <button class="btn sm" onclick={reload}>Reload</button>
+      <button class="lnk" onclick={() => save(true)}>Overwrite anyway</button>
     </div>
   {/if}
   {#if problem}<div class="banner err">{problem}</div>{/if}
@@ -133,7 +133,7 @@
       {#if !editable}
         <div class="locknote">
           <Icon name="lock" size={12} />
-          {locked ? 'Schreibgeschützter Cluster: nur lesen.' : 'Nur lesbar: Der Benutzer im Container darf diese Datei nicht ändern.'}
+          {locked ? 'Read-only cluster. You can only read.' : 'Read-only. The user in the container may not change this file.'}
         </div>
       {/if}
       <textarea
@@ -143,17 +143,17 @@
         spellcheck="false"
         autocomplete="off"
         wrap="off"
-        aria-label="Inhalt von {baseName(path)}"
+        aria-label="Content of {baseName(path)}"
       ></textarea>
     {:else}
       <div class="empty fempty">
         <Icon name="file" size={28} />
-        <p>{file.too_large ? `Die Datei ist zu groß für die Ansicht (${byteSize(file.size)}).` : 'Die Datei enthält keinen Text.'}</p>
-        <button class="btn" onclick={ondownload}><Icon name="down" size={13} />Herunterladen</button>
+        <p>{file.too_large ? `The file is too large to show (${byteSize(file.size)}).` : 'The file contains no text.'}</p>
+        <button class="btn" onclick={ondownload}><Icon name="down" size={13} />Download</button>
       </div>
     {/if}
   {:else if loading}
-    <div class="empty fempty">lädt …</div>
+    <div class="empty fempty">loading …</div>
   {/if}
 </section>
 

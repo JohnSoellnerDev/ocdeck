@@ -1,4 +1,4 @@
-//! Lokale Starts (siehe `localrun`).
+//! Local runs (see `localrun`).
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -16,12 +16,12 @@ use crate::{
     Error,
 };
 
-/// Ein lokaler Start, wie ihn die Oberfläche angibt. Die Angaben zum Start stehen einzeln da und
-/// nicht als eingebettetes `localrun::Choice`: Unter `flatten` ließen sich die Ports nicht lesen,
-/// weil serde Zahlen als Schlüssel dort nicht umwandelt.
+/// A local run as the UI gives it. The run's details are separate fields and not an embedded
+/// `localrun::Choice`, because under `flatten` the ports could not be read (serde doesn't
+/// convert numbers as keys there).
 #[derive(Deserialize)]
 pub(super) struct LocalInput {
-    /// Der Workload in `context`, `namespace` und `target`, geprüft wie in jeder anderen Anfrage.
+    /// The workload in `context`, `namespace` and `target`, checked as in any other request.
     #[serde(flatten)]
     scope: Scope,
     #[serde(default)]
@@ -40,7 +40,7 @@ fn local_id(id: &str) -> Result<&str, Error> {
     if localrun::valid_id(id) {
         Ok(id)
     } else {
-        Err(Error::invalid("Ungültige Kennung."))
+        Err(Error::invalid("Invalid ID."))
     }
 }
 
@@ -60,11 +60,11 @@ pub(super) struct ProjectQuery {
     name: String,
 }
 
-/// Hauptklasse und Modul in einem Projektordner.
+/// Main class and module in a project folder.
 pub(super) async fn project(Query(q): Query<ProjectQuery>) -> ApiResult<Project> {
     let path = PathBuf::from(q.path.trim());
     if !path.is_absolute() {
-        return Err(Error::invalid("Bitte den vollständigen Pfad des Projekts angeben."));
+        return Err(Error::invalid("Give the full path of the project."));
     }
     Ok(Json(intellij::detect(path, q.name).await?))
 }

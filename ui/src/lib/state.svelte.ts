@@ -1,4 +1,4 @@
-// Gemeinsamer Zustand der Oberfläche und die Aktionen darauf.
+// Shared state of the UI and the actions on it.
 
 import { api, ApiError, inApp, initToken, subscribe } from './api';
 import type { Draft } from './draft';
@@ -24,10 +24,10 @@ import type {
 
 export type ExplorerTab = 'pods' | 'services' | 'routes' | 'config' | 'logs' | 'compare';
 
-/** Ein Pod, in dem ein Terminal oder die Dateiansicht offen ist. */
+/** A pod in which a terminal or the file view is open. */
 export type PodSession = { context: string; namespace: string; pod: string; containers: string[] };
 
-/** Was über der Seite offen ist; es ist immer höchstens eines. */
+/** What is open on top of the page. There is never more than one. */
 export type Dialog =
   | { kind: 'palette' }
   | { kind: 'import' }
@@ -37,7 +37,7 @@ export type Dialog =
 export type UiState = {
   tokenMissing: boolean;
   loaded: boolean;
-  /** Version des laufenden ocdeck, für die Zeile unten in der Seitenleiste. */
+  /** Version of the running ocdeck, for the line at the bottom of the sidebar. */
   version: string;
   fatal: string | null;
   connected: boolean;
@@ -52,27 +52,27 @@ export type UiState = {
   commands: CommandRecord[];
   view: 'workspace' | 'explorer';
   draft: Draft | null;
-  /** Im Cluster-Browser gewählter Namespace, immer einer aus `context`. */
+  /** Namespace selected in the cluster browser, always one from `context`. */
   namespace: string | null;
   dialog: Dialog | null;
   settings: Settings;
   tab: ExplorerTab;
-  /** Im Cluster-Browser geöffneter Pod. */
+  /** Pod opened in the cluster browser. */
   pod: string | null;
-  /** Auswahl im Logs-Reiter: alle Pods, ein Workload oder ein einzelner Pod. */
+  /** Selection in the Logs tab. All pods, one workload or a single pod. */
   logScope: string;
-  /** Pod, von dem der vorherige Lauf gezeigt wird, statt mitzulesen. */
+  /** Pod whose previous run is shown instead of following live. */
   logPrevious: string | null;
-  /** Offene Forwards zu Debug-Agenten. */
+  /** Open forwards to debug agents. */
   debug: DebugSession[];
-  /** Vorbereitete lokale Starts in diesem ocdeck. */
+  /** Prepared local runs in this ocdeck. */
   local: LocalRun[];
-  /** Gemerkte lokale Starts nach Kennung. */
+  /** Remembered local runs by ID. */
   localSetups: Record<string, LocalSetup>;
 };
 
 const CONTEXT_KEY = 'ocdeck-context';
-/** So viele Befehle behält auch der Kern (`LOG_CAPACITY` in src/oc.rs). */
+/** The core keeps this many commands too (`LOG_CAPACITY` in src/oc.rs). */
 const MAX_COMMANDS = 200;
 
 export const ui = $state<UiState>({
@@ -104,12 +104,12 @@ export const ui = $state<UiState>({
   localSetups: {},
 });
 
-/** Schließt diesen Dialog, falls er noch offen ist; eine späte Antwort soll keinen anderen schließen. */
+/** Closes this dialog if it is still open. A late response must not close another one. */
 export function closeDialog(d: Dialog) {
   if (ui.dialog === d) ui.dialog = null;
 }
 
-/** Darf ocdeck in diesem Cluster nichts verändern? */
+/** Is ocdeck not allowed to change anything in this cluster? */
 export const isProtected = (context: string) => ui.settings.protected_contexts.includes(context);
 
 export async function saveSettings(patch: Partial<Settings>) {
@@ -125,7 +125,7 @@ export function toggleFavorite(context: string, namespace: string) {
   return saveSettings({ favorites });
 }
 
-/** Für Links nach draußen: Im Browser öffnen sie sich selbst, aus der Fenster-Hülle heraus öffnet sie ocdeck. */
+/** For links to the outside. In the browser they open by themselves. From the desktop window, ocdeck opens them. */
 export function openExternal(e: MouseEvent, url: string) {
   if (!inApp) return;
   e.preventDefault();
@@ -134,31 +134,31 @@ export function openExternal(e: MouseEvent, url: string) {
 
 const fwKey = (profileId: string, forwardId: string) => `${profileId}:${forwardId}`;
 
-/** Statt eines Profils nennen die Forwards von Debug-Sitzungen und lokalen Starts diese Besitzer (`Owner` in src/forward/mod.rs). */
+/** Instead of a profile, the forwards of debug sessions and local runs name these owners (`Owner` in src/forward/mod.rs). */
 const DEBUG_OWNER = 'debug';
 const LOCAL_OWNER = 'local';
 
-/** Gehört ein Eintrag des Kerns, etwa ein Debug-Forward, zu diesem Workload? */
+/** Does an entry from the core, like a debug forward, belong to this workload? */
 const sameWorkload = (w: WorkloadRef) => (x: WorkloadRef) =>
   x.context === w.context && x.namespace === w.namespace && x.target === w.target;
 
-/** Der offene Debug-Forward eines Workloads. */
+/** The open debug forward of a workload. */
 export const debugSession = (w: WorkloadRef): DebugSession | null => ui.debug.find(sameWorkload(w)) ?? null;
 
-/** Zustand des Forwards einer Debug-Sitzung. */
+/** State of a debug session's forward. */
 export const debugForward = (s: DebugSession) => forwardState(DEBUG_OWNER, s.forward_id);
 
-/** Zustand des Forwards zu einem Dienst, den ein lokaler Start braucht. */
+/** State of the forward to a service that a local run needs. */
 export const localForward = (link: LocalRun['links'][number]) => forwardState(LOCAL_OWNER, link.forward_id);
 
 export async function loadDebugSessions() {
   ui.debug = (await api.debugSessions()).sessions;
 }
 
-/** Der vorbereitete lokale Start eines Workloads in diesem ocdeck. */
+/** The prepared local run of a workload in this ocdeck. */
 export const localRun = (w: WorkloadRef): LocalRun | null => ui.local.find(sameWorkload(w)) ?? null;
 
-/** Kennung des gemerkten lokalen Starts eines Workloads. */
+/** ID of the remembered local run of a workload. */
 export function localSetupId(w: WorkloadRef): string | null {
   const matches = sameWorkload(w);
   return Object.entries(ui.localSetups).find(([, s]) => matches(s))?.[0] ?? null;
@@ -174,25 +174,25 @@ export function forwardState(profileId: string, forwardId: string): ForwardStatu
   return ui.forwards[fwKey(profileId, forwardId)] ?? null;
 }
 
-/** Gesamtzustand eines Profils für die Ampel in der Seitenleiste: der auffälligste seiner Forwards. */
+/** Overall state of a profile for the status dot in the sidebar. The most noticeable of its forwards. */
 export function profileTone(profile: Profile): Tone {
   const tones = profile.forwards.map((f) => STATE_TONE[forwardState(profile.id, f.id)?.state ?? 'stopped']);
   return (['err', 'warn', 'ok'] as const).find((t) => tones.includes(t)) ?? 'off';
 }
 
-/** Wie viele Forwards des Profils gerade stehen. */
+/** How many of the profile's forwards are up right now. */
 export function activeCount(profile: Profile): number {
   return profile.forwards.filter((f) => forwardState(profile.id, f.id)?.state === 'active').length;
 }
 
 const isOn = (state: FwState) => state !== 'stopped' && state !== 'failed';
 
-/** Ist dieser eine Forward eingeschaltet (auch wenn er gerade noch verbindet)? */
+/** Is this one forward switched on (even if it is still connecting)? */
 export function forwardOn(profileId: string, forwardId: string): boolean {
   return isOn(forwardState(profileId, forwardId)?.state ?? 'stopped');
 }
 
-/** Läuft für das Profil noch mindestens ein Forward (oder versucht es)? */
+/** Is at least one forward of the profile still running (or trying to)? */
 export function profileRunning(profile: Profile): boolean {
   return profile.forwards.some((f) => forwardOn(profile.id, f.id));
 }
@@ -239,7 +239,7 @@ async function loadSettings() {
   ui.settings = await api.settings();
 }
 
-/** Lädt alles, was der Kern sonst über Ereignisse meldet. */
+/** Loads everything the core otherwise reports through events. */
 function loadSynced() {
   return Promise.all([loadProfiles(), loadForwards(), loadCommands(), loadSettings(), loadDebugSessions(), loadLocalRuns()]);
 }
@@ -248,8 +248,8 @@ async function resync() {
   try {
     await loadSynced();
   } catch {
-    // Was nicht ankam, bleibt auf dem alten Stand: Ist der Ereignisstrom weg, sagt das der Hinweis oben,
-    // und nach dem Neuverbinden wird wieder abgeglichen; sonst holt der nächste Abgleich nach, was fehlt.
+    // What didn't arrive stays at its old state. If the event stream is gone, the notice at the top says so,
+    // and after reconnecting everything is synced again. Otherwise the next sync catches up on what is missing.
   }
 }
 
@@ -257,17 +257,17 @@ function recordCommand(c: CommandRecord) {
   const i = ui.commands.findIndex((x) => x.id === c.id);
   if (i >= 0) ui.commands[i] = c;
   else ui.commands.unshift(c);
-  // Der Kern fasst fertige Einträge desselben Befehls zusammen; hier genauso.
+  // The core merges finished entries of the same command. Same here.
   if (c.duration_ms !== null) {
     ui.commands = ui.commands.filter((x) => x.id === c.id || x.command !== c.command || x.duration_ms === null);
   }
-  // Ein wiederholter Befehl behält seinen Eintrag und rückt nach vorn; deshalb nach Startzeit ordnen.
+  // A repeated command keeps its entry and moves to the front. That's why it sorts by start time.
   ui.commands.sort((a, b) => b.started_ms - a.started_ms || b.id - a.id);
   if (ui.commands.length > MAX_COMMANDS) ui.commands.pop();
 }
 
 function onEvent(e: ServerEvent) {
-  // Scheitert ein Nachladen, bleibt der alte Stand bis zum nächsten Abgleich (siehe `resync`).
+  // If a reload fails, the old state stays until the next sync (see `resync`).
   switch (e.type) {
     case 'forward':
       ui.forwards[fwKey(e.data.profile_id, e.data.forward_id)] = e.data;
@@ -298,13 +298,13 @@ function onEvent(e: ServerEvent) {
 
 function onConnection(connected: boolean) {
   ui.connected = connected;
-  // Was ohne Verbindung geschah, auch zwischen Laden und erstem Verbinden, kam nicht als Ereignis an.
+  // What happened without a connection, including between load and first connect, didn't arrive as an event.
   if (connected) void resync();
 }
 
 export function selectContext(name: string) {
   ui.context = name;
-  // Namespace und Pod gehören zum vorigen Cluster.
+  // Namespace and pod belong to the previous cluster.
   ui.namespace = null;
   ui.pod = null;
   writeText(CONTEXT_KEY, name);
@@ -331,7 +331,7 @@ export async function checkLogin() {
 
 export const signingIn = new Busy();
 
-/** Meldet über `oc login --web` neu an; oc öffnet dafür selbst den Browser. */
+/** Logs in again through `oc login --web`. oc opens the browser itself for that. */
 export async function signIn() {
   if (await signingIn.run(() => api.login(ui.context))) await checkLogin();
 }
@@ -342,27 +342,27 @@ export function selectProfile(id: string) {
   ui.draft = null;
 }
 
-/** Startet ein Profil und meldet, was mit der Properties-Datei geschah. */
+/** Starts a profile and reports what happened to the properties file. */
 async function startProfile(id: string) {
   const started = await api.startProfile(id);
   if (started.warning) notify(started.warning, 'err');
-  else if (started.written) notify('Properties geschrieben');
+  else if (started.written) notify('Properties written');
 }
 
 export const toggleProfile = (profile: Profile) =>
   profileRunning(profile) ? api.stopProfile(profile.id) : startProfile(profile.id);
 
-/** Der Properties-Block zum Kopieren; Platzhalter für Secrets und ConfigMaps füllt der Cluster. */
+/** The properties block to copy. The cluster fills in placeholders for Secrets and ConfigMaps. */
 export async function copyProperties(profile: Profile) {
   if (!profile.needs_cluster) return copyText(profile.properties);
   await attempt(async () => copyText((await api.properties(profile.id)).text));
 }
 
 export async function writeProperties(profile: Profile) {
-  if (await attempt(() => api.writeProperties(profile.id))) notify('Properties geschrieben');
+  if (await attempt(() => api.writeProperties(profile.id))) notify('Properties written');
 }
 
-/** Öffnet den Logs-Reiter für einen Pod, einen Workload oder alle Pods. */
+/** Opens the Logs tab for a pod, a workload or all pods. */
 export function showLogs(scope: string, previous: string | null = null) {
   ui.logScope = scope;
   ui.logPrevious = previous;
@@ -375,7 +375,7 @@ export const toggleForward = (profile: Profile, forward: Forward) =>
     ? api.stopForward(profile.id, forward.id)
     : api.startForward(profile.id, forward.id);
 
-/** Öffnet den Cluster-Browser auf einem Namespace des aktuellen Clusters. */
+/** Opens the cluster browser on a namespace of the current cluster. */
 export function openNamespace(name: string) {
   ui.pod = null;
   ui.namespace = name;
@@ -383,7 +383,7 @@ export function openNamespace(name: string) {
   ui.view = 'explorer';
 }
 
-/** Gibt es für diesen Service-Port schon einen Forward? */
+/** Is there already a forward for this Service port? */
 export function findForward(context: string, namespace: string, service: string, port: number) {
   for (const profile of ui.profiles) {
     if (profile.context !== context || profile.namespace !== namespace) continue;
@@ -399,17 +399,17 @@ export async function deleteProfile(id: string) {
   if (ui.selected === id) ui.selected = ui.profiles[0]?.id ?? null;
 }
 
-/** Kopiert ein Profil als eine Zeile, die sich in einen Chat einfügen lässt. */
+/** Copies a profile as one line that can be pasted into a chat. */
 export function shareProfile(profile: Profile) {
-  return copyText(toLine(shareable(profile, ui.contexts)), 'Profil zum Teilen kopiert');
+  return copyText(toLine(shareable(profile, ui.contexts)), 'Profile copied for sharing');
 }
 
-/** Speichert ein Profil als Datei, etwa zum Anhängen an eine Mail. */
+/** Saves a profile as a file, for example to attach to an email. */
 export function saveProfileFile(profile: Profile) {
   const shared = shareable(profile, ui.contexts);
   const url = URL.createObjectURL(new Blob([toFile(shared)], { type: 'application/json' }));
   const link = Object.assign(document.createElement('a'), { href: url, download: fileName(shared) });
   link.click();
-  // Der Download beginnt erst nach dem Klick; bis dahin braucht der Browser die Adresse noch.
+  // The download only starts after the click. Until then the browser still needs the address.
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

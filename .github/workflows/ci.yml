@@ -4,7 +4,7 @@ on:
   push:
     branches: ['**']
   pull_request:
-  # Das Release ruft diese Prüfungen vor dem Bauen auf (release.yml).
+  # The release runs these checks before it builds (release.yml).
   workflow_call:
 
 permissions:
@@ -25,11 +25,11 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # Nur der Kern: Die Fenster-Hülle (app/) braucht auf Linux zusätzliche Systembibliotheken.
+      # Only the core. The desktop app (app/) needs extra system libraries on Linux.
       - run: cargo test --locked -p ocdeck
 
   ui:
-    name: Oberfläche
+    name: UI
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -48,19 +48,19 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
-      # Die Dateinamen in ui/dist tragen einen Hash ihres Inhalts: Weicht der Build vom eingecheckten ab,
-      # gibt es geänderte, gelöschte oder neue Dateien.
-      - name: ui/dist passt zum Quellcode
+      # The file names in ui/dist carry a hash of their content. If the build differs from the committed one,
+      # there are changed, deleted or new files.
+      - name: ui/dist matches the source
         run: |
           if [ -n "$(git status --porcelain -- dist)" ]; then
             git status --short -- dist
             git diff --stat -- dist
-            echo "::error::ui/dist passt nicht zum Quellcode unter ui/. Bitte in ui/ 'npm ci && npm run build' ausführen und ui/dist committen."
+            echo "::error::ui/dist does not match the source under ui/. Run 'npm ci && npm run build' in ui/ and commit ui/dist."
             exit 1
           fi
 
   relay:
-    name: Weiterleiter
+    name: Relay
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -71,8 +71,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      # Die übersetzte Klasse liegt im Repository, damit ocdeck ohne JDK baut. Sie muss zum Quelltext passen.
-      - name: relay/OcdeckRelay.class passt zum Quelltext
+      # The compiled class is in the repository so ocdeck builds without a JDK. It must match the source.
+      - name: relay/OcdeckRelay.class matches the source
         run: |
           mkdir -p "$RUNNER_TEMP/relay"
           javac --release 8 -Xlint:-options -d "$RUNNER_TEMP/relay" relay/OcdeckRelay.java
@@ -80,11 +80,11 @@ jobs:
             javap -c -p relay/OcdeckRelay.class > "$RUNNER_TEMP/alt.txt"
             javap -c -p "$RUNNER_TEMP/relay/OcdeckRelay.class" > "$RUNNER_TEMP/neu.txt"
             diff "$RUNNER_TEMP/alt.txt" "$RUNNER_TEMP/neu.txt" | head -60 || true
-            echo "::error::relay/OcdeckRelay.class passt nicht zu relay/OcdeckRelay.java. Bitte 'javac --release 8 -d relay relay/OcdeckRelay.java' ausführen und die Klasse committen."
+            echo "::error::relay/OcdeckRelay.class does not match relay/OcdeckRelay.java. Run 'javac --release 8 -d relay relay/OcdeckRelay.java' and commit the class."
             exit 1
           fi
-      # Ebenso der Agent, der Kafka aus dem Cluster erreichbar macht (Java 8 und, ab 18, die offizielle Schnittstelle).
-      - name: agent/*.class passt zum Quelltext
+      # The same goes for the agent that makes Kafka in the cluster reachable (Java 8, and the official interface from Java 18 on).
+      - name: agent/*.class matches the source
         run: |
           mkdir -p "$RUNNER_TEMP/agent"
           javac --release 8 -Xlint:-options -d "$RUNNER_TEMP/agent" agent/OcdeckHosts.java
@@ -92,7 +92,7 @@ jobs:
           for f in "$RUNNER_TEMP"/agent/*.class; do
             name=$(basename "$f")
             if ! cmp -s "$f" "agent/$name"; then
-              echo "::error::agent/$name passt nicht zum Quelltext. Bitte 'javac --release 8 -d agent agent/OcdeckHosts.java' und 'javac --release 18 -cp agent -d agent agent/OcdeckResolver.java' ausführen und die Klassen committen."
+              echo "::error::agent/$name does not match the source. Run 'javac --release 8 -d agent agent/OcdeckHosts.java' and 'javac --release 18 -cp agent -d agent agent/OcdeckResolver.java' and commit the classes."
               exit 1
             fi
           done

@@ -2,59 +2,59 @@ import { describe, expect, it } from 'vitest';
 import { ancestors, baseName, join, parent, validName } from './filepath';
 
 describe('join', () => {
-  it('hängt an die Wurzel ohne doppelten Schrägstrich an', () => {
+  it('appends to the root without a double slash', () => {
     expect(join('/', 'etc')).toBe('/etc');
   });
 
-  it('hängt an einen Ordner mit Schrägstrich an', () => {
+  it('appends to a folder with a slash', () => {
     expect(join('/app/data', 'x.json')).toBe('/app/data/x.json');
   });
 });
 
 describe('parent', () => {
-  it('nennt den Ordner darüber', () => {
+  it('names the folder above', () => {
     expect(parent('/app/data/x.json')).toBe('/app/data');
     expect(parent('/app')).toBe('/');
   });
 
-  it('bleibt an der Wurzel', () => {
+  it('stays at the root', () => {
     expect(parent('/')).toBe('/');
   });
 });
 
 describe('baseName', () => {
-  it('nennt den letzten Teil', () => {
+  it('names the last part', () => {
     expect(baseName('/app/data/x.json')).toBe('x.json');
     expect(baseName('/app')).toBe('app');
   });
 
-  it('nennt die Wurzel selbst', () => {
+  it('names the root itself', () => {
     expect(baseName('/')).toBe('/');
   });
 });
 
 describe('ancestors', () => {
-  it('nennt den Weg von der Wurzel bis zum Pfad selbst', () => {
+  it('names the way from the root to the path itself', () => {
     expect(ancestors('/app/data')).toEqual(['/', '/app', '/app/data']);
   });
 
-  it('nennt für die Wurzel nur sie', () => {
+  it('names only the root for the root', () => {
     expect(ancestors('/')).toEqual(['/']);
   });
 
-  it('nennt für einen Ordner unter der Wurzel beide', () => {
+  it('names both for a folder below the root', () => {
     expect(ancestors('/etc')).toEqual(['/', '/etc']);
   });
 });
 
 describe('validName', () => {
-  it('nimmt gewöhnliche Namen, auch mit Punkt am Anfang', () => {
+  it('accepts ordinary names, also with a leading dot', () => {
     expect(validName('notes.md')).toBe(true);
     expect(validName('.env')).toBe(true);
     expect(validName('...')).toBe(true);
   });
 
-  it('lehnt leere Namen, Punkte und Pfade ab', () => {
+  it('rejects empty names, dots and paths', () => {
     expect(validName('')).toBe(false);
     expect(validName('.')).toBe(false);
     expect(validName('..')).toBe(false);

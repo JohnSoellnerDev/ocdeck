@@ -1,6 +1,6 @@
-//! Die Gegenstelle des Weiterleiters (`relay/OcdeckRelay.java`) auf dem Rechner: ocdeck hält einige
-//! Verbindungen zu seinem Tunnel-Port offen und reicht jede Verbindung, die er darüber anfragt, an
-//! die App auf dem Rechner. Das Protokoll beschreibt die Javadoc von `OcdeckRelay`.
+//! The relay's (`relay/OcdeckRelay.java`) other end on the machine. ocdeck keeps a few connections to
+//! the relay's tunnel port open and hands every connection the relay asks for through them to the
+//! app on the machine. The Javadoc of `OcdeckRelay` describes the protocol.
 
 use std::{
     collections::BTreeMap,
@@ -18,58 +18,58 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-/// So viele Verbindungen hält ocdeck zum Weiterleiter offen.
+/// ocdeck keeps this many connections to the relay open.
 const POOL: usize = 4;
-/// Schließt sich eine Tunnel-Verbindung schneller, lauscht im Pod noch niemand.
+/// If a tunnel connection closes faster than this, nobody in the pod is listening yet.
 const QUICK_CLOSE: Duration = Duration::from_millis(1500);
-/// So lange darf die App auf dem Rechner brauchen, eine Verbindung anzunehmen. Bleibt unter
-/// `PROBE_WAIT_MS` in `OcdeckRelay`: So lange wartet der Weiterleiter auf die Antwort zu einer
-/// Probe, danach schließt er den Tunnel.
+/// How long the app on the machine may take to accept a connection. Stays under `PROBE_WAIT_MS` in
+/// `OcdeckRelay`, which is how long the relay waits for the answer to a probe before it closes the
+/// tunnel.
 const CONNECT_LOCAL: Duration = Duration::from_secs(2);
 
-/// Was der Weiterleiter auf einer wartenden Verbindung schickt, wie in `OcdeckRelay`.
+/// What the relay sends on a waiting connection, as in `OcdeckRelay`.
 const PING: u8 = 0;
 const CONNECT: u8 = 1;
 const PROBE: u8 = 2;
-/// Die Antwort von ocdeck, wie in `OcdeckRelay`: Die App auf dem Rechner nimmt an oder nicht.
+/// ocdeck's answer, as in `OcdeckRelay`. The app on the machine accepts or it doesn't.
 const YES: u8 = 1;
 const NO: u8 = 0;
 
-/// Wie es um den Tunnel steht.
+/// The state of the tunnel.
 #[derive(Default)]
 pub struct Pool {
-    /// Verbindungen, die gerade auf eine Aufgabe warten.
+    /// Connections that are waiting for a task right now.
     idle: AtomicUsize,
-    /// Verbindungen, die stehen (länger offen als `QUICK_CLOSE` oder mit einer Nachricht), wartend
-    /// oder in Gebrauch; wie `LIVE` in `OcdeckRelay`.
+    /// Connections that are established (open longer than `QUICK_CLOSE` or with a message), waiting
+    /// or in use. Like `LIVE` in `OcdeckRelay`.
     alive: AtomicUsize,
-    /// Wie viele Verbindungen aus dem Cluster schon zur App gingen.
+    /// How many connections from the cluster went to the app so far.
     pub served: AtomicU64,
-    /// Zuletzt hat die lokale App eine Verbindung angenommen, für eine Anfrage oder eine Probe: für
-    /// die Fristen und mit der Uhrzeit für die Oberfläche (`now_ms`).
+    /// When the local app last accepted a connection, for a request or a probe. It is used for the
+    /// deadlines, and with the clock time for the UI (`now_ms`).
     app_seen: std::sync::Mutex<Option<(tokio::time::Instant, u64)>>,
     wake: Notify,
 }
 
 impl Pool {
-    /// Steht mindestens eine Verbindung zum Weiterleiter, wartend oder in Gebrauch?
+    /// Is at least one connection to the relay established, waiting or in use?
     pub fn connected(&self) -> bool {
         self.alive.load(Ordering::SeqCst) > 0
     }
 
-    /// Die lokale App hat gerade eine Verbindung angenommen.
+    /// The local app accepted a connection a moment ago.
     pub(crate) fn mark_app_seen(&self) {
         *self.app_seen.lock().unwrap() = Some((tokio::time::Instant::now(), crate::oc::now_ms()));
     }
 
-    /// Wann die lokale App zuletzt eine Verbindung angenommen hat, für die Fristen und als Uhrzeit.
+    /// When the local app last accepted a connection, for the deadlines and as clock time.
     pub(crate) fn app_seen(&self) -> Option<(tokio::time::Instant, u64)> {
         *self.app_seen.lock().unwrap()
     }
 }
 
-/// Wie eine Verbindung zum Weiterleiter im `Pool` zählt, solange sie offen ist: in `idle`, bis sie
-/// eine Aufgabe bekommt, in `alive`, sobald sie steht.
+/// How a connection to the relay counts in the `Pool` while it is open. It is in `idle` until it gets
+/// a task, and in `alive` as soon as it is established.
 struct Counted {
     pool: Arc<Pool>,
     idle: bool,
@@ -88,7 +88,7 @@ impl Counted {
         }
     }
 
-    /// Die Verbindung wartet nicht mehr auf eine Aufgabe; der Vorrat öffnet eine neue.
+    /// The connection no longer waits for a task. The pool opens a new one.
     fn leave_idle(&mut self) {
         if std::mem::replace(&mut self.idle, false) {
             self.pool.idle.fetch_sub(1, Ordering::SeqCst);
@@ -106,9 +106,9 @@ impl Drop for Counted {
     }
 }
 
-/// Hält Verbindungen zum Weiterleiter offen. `tunnel` ist der lokale Port des Forwards zum
-/// Tunnel-Port im Pod, `ports` legt Ports der App auf andere lokale Ports. Wer die Aufgabe
-/// abbricht, beendet auch ihre Verbindungen.
+/// Keeps connections to the relay open. `tunnel` is the local port of the forward to the tunnel port
+/// in the pod. `ports` maps ports of the app to other local ports. Aborting the task also ends its
+/// connections.
 pub fn spawn_pool(tunnel: u16, ports: BTreeMap<u16, u16>, pool: Arc<Pool>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let ports = Arc::new(ports);
@@ -125,15 +125,15 @@ pub fn spawn_pool(tunnel: u16, ports: BTreeMap<u16, u16>, pool: Arc<Pool>) -> Jo
                     Err(_) => break,
                 }
             }
-            // Fertige Verbindungen abräumen, damit die Liste nicht wächst.
+            // Clear away finished connections so the list doesn't grow.
             while connections.try_join_next().is_some() {}
             if pool.connected() {
                 failures = 0;
-                // Bis eine Verbindung ihre Aufgabe bekommt oder abbricht.
+                // Until a connection gets its task or breaks off.
                 let _ = tokio::time::timeout(Duration::from_secs(1), pool.wake.notified()).await;
             } else {
-                // Brechen die Verbindungen sofort wieder ab, lauscht im Pod noch niemand (der Weiterleiter
-                // startet noch): langsamer versuchen, sonst flutete ocdeck `oc port-forward` mit Versuchen.
+                // If the connections break off right away, nobody in the pod is listening yet (the relay
+                // is still starting). Try more slowly, or ocdeck would flood `oc port-forward` with attempts.
                 failures = (failures + 1).min(5);
                 tokio::time::sleep(Duration::from_millis(400 * u64::from(failures))).await;
             }
@@ -141,7 +141,7 @@ pub fn spawn_pool(tunnel: u16, ports: BTreeMap<u16, u16>, pool: Arc<Pool>) -> Jo
     })
 }
 
-/// Eine Verbindung zum Weiterleiter, bis sie eine Verbindung zur App getragen hat oder abbricht.
+/// One connection to the relay, until it has carried a connection to the app or breaks off.
 async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, mut counted: Counted) {
     let opened = tokio::time::Instant::now();
     loop {
@@ -198,11 +198,11 @@ mod tests {
         takeover::{CLASS_NAME, RELAY_CLASS},
     };
 
-    /// Weiterleiter und Gegenstelle zusammen, mit einer echten JVM, falls es eine gibt.
+    /// Relay and its other end together, with a real JVM if there is one.
     #[tokio::test]
     async fn a_connection_travels_through_the_relay_to_the_local_app() {
         if std::process::Command::new("java").arg("-version").output().is_err() {
-            eprintln!("kein java, übersprungen");
+            eprintln!("no java, skipped");
             return;
         }
         let dir = TempDir::new("relay");
@@ -216,14 +216,14 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        // Die lokale App: ein Echo mit Vorsilbe.
+        // The local app is an echo with a prefix.
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", local_app)).await.unwrap();
         let app = tokio::spawn(async move {
             while let Ok((mut s, _)) = listener.accept().await {
                 tokio::spawn(async move {
                     let mut buf = [0u8; 64];
                     if let Ok(n) = s.read(&mut buf).await {
-                        let _ = s.write_all(&[b"lokal:", &buf[..n]].concat()).await;
+                        let _ = s.write_all(&[b"local:", &buf[..n]].concat()).await;
                     }
                 });
             }
@@ -236,7 +236,7 @@ mod tests {
             out
         };
         let until = |deadline: u64| tokio::time::Instant::now() + Duration::from_millis(deadline);
-        // Ohne ocdeck ist der Pod nicht bereit.
+        // Without ocdeck the pod is not ready.
         let end = until(15000);
         let mut first = String::new();
         while tokio::time::Instant::now() < end {
@@ -246,16 +246,16 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        assert!(first.starts_with("HTTP/1.1 503") && first.contains("ocdeck ist nicht verbunden"), "{first}");
+        assert!(first.starts_with("HTTP/1.1 503") && first.contains("ocdeck is not connected"), "{first}");
 
-        // Trägt die einzige Verbindung von ocdeck gerade eine Anfrage, ist ocdeck trotzdem verbunden.
+        // While ocdeck's only connection carries a request, ocdeck still counts as connected.
         let mut busy = TcpStream::connect(("127.0.0.1", tunnel)).await.unwrap();
         let client = TcpStream::connect(("127.0.0.1", app_port)).await.unwrap();
         assert_eq!(busy.read_u8().await.unwrap(), CONNECT);
         assert_eq!(busy.read_u16().await.unwrap(), app_port);
         busy.write_u8(YES).await.unwrap();
         let answer = ready().await;
-        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Alle Verbindungen von ocdeck sind belegt"), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("All connections from ocdeck are busy"), "{answer}");
         drop((busy, client));
 
         let pool = Arc::new(Pool::default());
@@ -272,23 +272,23 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert!(pool.connected());
 
-        // Mehrere Verbindungen gleichzeitig, mehr als im Vorrat.
+        // Several connections at once, more than the pool holds.
         let mut calls = Vec::new();
         for i in 0..10 {
             calls.push(tokio::spawn(async move {
                 let mut s = TcpStream::connect(("127.0.0.1", app_port)).await.unwrap();
-                s.write_all(format!("anfrage {i}").as_bytes()).await.unwrap();
+                s.write_all(format!("request {i}").as_bytes()).await.unwrap();
                 let mut out = String::new();
                 let _ = tokio::time::timeout(Duration::from_secs(10), s.read_to_string(&mut out)).await;
                 out
             }));
         }
         for (i, call) in calls.into_iter().enumerate() {
-            assert_eq!(call.await.unwrap(), format!("lokal:anfrage {i}"));
+            assert_eq!(call.await.unwrap(), format!("local:request {i}"));
         }
         assert!(pool.served.load(Ordering::SeqCst) >= 10);
 
-        // Ist die App weg, ist der Pod nicht mehr bereit.
+        // Once the app is gone, the pod is no longer ready.
         app.abort();
         let end = until(10000);
         while tokio::time::Instant::now() < end {
@@ -298,12 +298,12 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Die App antwortet nicht"), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("The app doesn't answer"), "{answer}");
         task.abort();
         let _ = relay.kill().await;
     }
 
-    /// Ein Weiterleiter, der die erste Verbindung von ocdeck gleich für eine Anfrage braucht.
+    /// A relay that needs ocdeck's first connection for a request right away.
     #[tokio::test]
     async fn a_connection_in_use_counts_as_connected_and_ends_with_the_pool() {
         let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -316,7 +316,7 @@ mod tests {
         busy.write_u16(app_port).await.unwrap();
         let (_app_side, _) = app.accept().await.unwrap();
         assert_eq!(busy.read_u8().await.unwrap(), YES);
-        // Die übrigen Verbindungen stehen erst nach `QUICK_CLOSE`; die eine in Gebrauch schon jetzt.
+        // The other connections only count as established after `QUICK_CLOSE`. The one in use does already.
         assert!(pool.connected());
         assert_eq!(pool.served.load(Ordering::SeqCst), 1);
 

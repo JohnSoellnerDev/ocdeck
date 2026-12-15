@@ -1,10 +1,10 @@
-// Profile zum Weitergeben an andere.
+// Profiles to pass on to others.
 //
-// Geteilt wird nicht der Kontextname: Bei OpenShift steht darin der eigene Benutzer
-// (`payments-dev/api-cluster:6443/jdoe`), und beim Empfänger heißt der Kontext anders.
-// Stattdessen geht die Adresse des Clusters mit; beim Empfänger passt der Kontext, der zu
-// derselben Adresse gehört. Die Properties-Datei bleibt ebenfalls weg: Sie ist ein Pfad auf dem
-// eigenen Rechner, und ein fremdes Profil soll beim Empfänger keine Datei beschreiben können.
+// The context name is not shared. On OpenShift it contains your own user
+// (`payments-dev/api-cluster:6443/jdoe`), and the recipient's context has a different name.
+// The cluster address goes along instead. On the recipient's side, the context that belongs to
+// the same address matches. The properties file stays out as well. It is a path on your own
+// machine, and a profile from someone else must not be able to write a file on the recipient's machine.
 
 import type { ContextInfo, Profile } from './types';
 
@@ -18,30 +18,34 @@ export type SharedForward = {
 
 export type SharedProfile = {
   name: string;
-  /** Adresse des API-Servers, z. B. `https://api.cluster.example:6443`. */
+  /** Address of the API server, for example `https://api.cluster.example:6443`. */
   server: string;
-  /** Name des Clusters in der kubeconfig; nur ein Hinweis, falls die Adresse fehlt. */
+  /** Name of the cluster in the kubeconfig. Only a hint in case the address is missing. */
   cluster: string;
   namespace: string;
   forwards: SharedForward[];
 };
 
-const FORMAT = 'ocdeck-profil';
+const FORMAT = 'ocdeck-profile';
+/** The format value of files and lines shared before ocdeck switched to English. Import still accepts it. */
+const OLD_FORMAT = 'ocdeck-profil';
 const VERSION = 1;
-/** Anfang der einzeiligen Form, die sich in einen Chat einfügen lässt. */
-const LINE_PREFIX = 'ocdeck-profil:';
+/** Start of the one-line form that can be pasted into a chat. */
+const LINE_PREFIX = 'ocdeck-profile:';
+/** Matches the new prefix `ocdeck-profile:` and the old one `ocdeck-profil:`, so lines shared before keep working. */
+const LINE = /ocdeck-profile?:([A-Za-z0-9_-]+)/;
 
 const NOT_SHARED =
-  'Das ist kein geteiltes ocdeck-Profil. Erwartet wird eine Zeile, die mit „ocdeck-profil:“ beginnt, oder eine Profildatei.';
+  'This is not a shared ocdeck profile. Expected a line that starts with “ocdeck-profile:”, or a profile file.';
 
 const normServer = (s: string) => s.trim().toLowerCase().replace(/\/+$/, '');
 
-/** Die teilbare Form eines eigenen Profils. */
+/** The shareable form of one of your own profiles. */
 export function shareable(profile: Profile, contexts: ContextInfo[]): SharedProfile {
   const ctx = contexts.find((c) => c.name === profile.context);
   if (!ctx) {
     throw new Error(
-      `Der Cluster „${profile.context}“ fehlt in deiner kubeconfig. Ohne seine Adresse lässt sich das Profil nicht teilen.`,
+      `The cluster “${profile.context}” is missing from your kubeconfig. Without its address the profile can't be shared.`,
     );
   }
   return {
@@ -65,17 +69,17 @@ const envelope = (p: SharedProfile) => ({
   ...p,
 });
 
-/** Lesbare Form für eine Datei. */
+/** Readable form for a file. */
 export const toFile = (p: SharedProfile) => JSON.stringify(envelope(p), null, 2) + '\n';
 
-/** Eine Zeile ohne Leerzeichen und Anführungszeichen, damit Chat-Programme nichts daran verändern. */
+/** One line without spaces or quotes, so chat programs don't change anything in it. */
 export function toLine(p: SharedProfile): string {
   let binary = '';
   for (const byte of new TextEncoder().encode(JSON.stringify(envelope(p)))) binary += String.fromCharCode(byte);
   return LINE_PREFIX + btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-/** Dateiname für den Download, aus dem Profilnamen abgeleitet. */
+/** File name for the download, derived from the profile name. */
 export function fileName(p: SharedProfile): string {
   const slug = p.name
     .normalize('NFKD')
@@ -83,7 +87,7 @@ export function fileName(p: SharedProfile): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  return `${slug || 'profil'}.ocdeck.json`;
+  return `${slug || 'profile'}.ocdeck.json`;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -91,11 +95,11 @@ const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
 const port = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) ? v : undefined);
 
 /**
- * Liest ein geteiltes Profil: die Zeile (auch mitten in einer Chat-Nachricht) oder den Inhalt einer Profildatei.
- * Geprüft wird hier nur die Form; ob Ziele, Ports und Properties gültig sind, prüft ocdeck beim Speichern.
+ * Reads a shared profile, either the line (also in the middle of a chat message) or the content of a profile file.
+ * Only the shape is checked here. Whether targets, ports and properties are valid, ocdeck checks on save.
  */
 export function parseShared(input: string): SharedProfile {
-  const line = input.match(/ocdeck-profil:([A-Za-z0-9_-]+)/);
+  const line = input.match(LINE);
   let data: unknown;
   try {
     if (line) {
@@ -109,26 +113,26 @@ export function parseShared(input: string): SharedProfile {
     }
   } catch {
     throw new Error(
-      line ? 'Die Zeile ist unvollständig. Bitte den ganzen Text kopieren, er endet ohne Leerzeichen.' : NOT_SHARED,
+      line ? 'The line is incomplete. Copy the whole line. It contains no spaces.' : NOT_SHARED,
     );
   }
-  if (!isObject(data) || data.format !== FORMAT) throw new Error(NOT_SHARED);
+  if (!isObject(data) || (data.format !== FORMAT && data.format !== OLD_FORMAT)) throw new Error(NOT_SHARED);
   if (typeof data.version !== 'number' || data.version > VERSION) {
-    throw new Error('Dieses Profil stammt aus einer neueren ocdeck-Version. Bitte ocdeck aktualisieren.');
+    throw new Error('This profile comes from a newer version of ocdeck. Update ocdeck first.');
   }
   const name = text(data.name);
   const server = text(data.server) ?? '';
   const cluster = text(data.cluster) ?? '';
   const namespace = text(data.namespace);
   if (name === undefined || namespace === undefined || !Array.isArray(data.forwards) || (!server && !cluster)) {
-    throw new Error('Dem geteilten Profil fehlen Angaben. Bitte noch einmal teilen lassen.');
+    throw new Error('The shared profile is missing details. Ask for it to be shared again.');
   }
   const forwards = data.forwards.map((f): SharedForward => {
     const target = isObject(f) ? text(f.target) : undefined;
     const remote = isObject(f) ? port(f.remote_port) : undefined;
     const local = isObject(f) ? port(f.local_port) : undefined;
     if (!isObject(f) || target === undefined || remote === undefined || local === undefined) {
-      throw new Error('Ein Forward im geteilten Profil ist unvollständig.');
+      throw new Error('A forward in the shared profile is incomplete.');
     }
     return {
       target,
@@ -148,8 +152,8 @@ export function parseShared(input: string): SharedProfile {
 }
 
 /**
- * Der eigene Kontext für ein geteiltes Profil: einer mit derselben Cluster-Adresse.
- * Gibt es mehrere, gewinnt der mit demselben Namespace, dann der gerade gewählte, dann der aktuelle der kubeconfig.
+ * Your own context for a shared profile, one with the same cluster address.
+ * If there are several, the one with the same namespace wins, then the one currently selected, then the kubeconfig's current one.
  */
 export function matchContext(
   shared: Pick<SharedProfile, 'server' | 'cluster' | 'namespace'>,

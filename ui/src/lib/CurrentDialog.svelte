@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Der offene Dialog. Für jeden entsteht eine eigene Instanz (`{#key}` in App), die ihn beim Erzeugen
-  // festhält, statt ihn aus `ui.dialog` abzuleiten: Was ein Dialog nach einer Antwort noch liest oder
-  // schließt, gilt so ihm selbst, auch wenn er bis dahin zu ist. Ein abgeleiteter Wert eines schon
-  // entfernten Blocks dagegen ist in Svelte nicht verlässlich (Warnung `derived_inert`).
+  // The open dialog. Each one gets its own instance (`{#key}` in App) that holds on to it when created,
+  // instead of deriving it from `ui.dialog`. What a dialog still reads or closes after a response then
+  // applies to itself, even if it has been closed by then. A derived value of a block that is already
+  // removed is not reliable in Svelte (warning `derived_inert`).
   import { untrack } from 'svelte';
   import Files from './Files.svelte';
   import ImportProfile from './ImportProfile.svelte';

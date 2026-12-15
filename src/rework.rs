@@ -1,8 +1,8 @@
-//! Workloads umbauen und zurückholen. Debuggen (`debug`), Umleiten (`takeover`) und das Freigeben
-//! der Logger (`actuator`) ändern einen Workload mit je einem einzigen Strategic-Merge-Patch. Den
-//! Stand von vorher merkt sich ocdeck im selben Patch als Annotation am Workload. Daraus entsteht
-//! der Patch zum Zurückholen, auch nach einem Neustart von ocdeck, von einem anderen ocdeck aus und
-//! wenn jemand den Workload inzwischen geändert hat.
+//! Reworking workloads and bringing them back. Debugging (`debug`), redirecting (`takeover`) and
+//! exposing the loggers (`actuator`) each change a workload with a single strategic merge patch.
+//! ocdeck remembers the state from before in the same patch, as an annotation on the workload. The
+//! patch that brings the workload back is built from it, also after ocdeck restarted, from another
+//! ocdeck, and when someone has changed the workload in the meantime.
 
 use std::collections::BTreeMap;
 
@@ -15,21 +15,21 @@ use crate::{
     Error,
 };
 
-/// Die Annotation des Umleitens (`takeover`). Sie steht hier, weil `debug` umgeleitete Workloads
-/// ablehnt und dafür nicht `takeover` brauchen darf, das seinerseits auf `debug` prüft. `debug`
-/// reicht, dass sie dasteht: Auch wo sie unlesbar ist, debuggt ocdeck nicht.
+/// The redirect annotation (`takeover`). It is here because `debug` refuses redirected workloads and
+/// must not need `takeover` for that, which in turn checks for `debug`. For `debug` it is enough that
+/// the annotation is there. Even where it can't be read, ocdeck doesn't debug.
 pub const REDIRECT: &str = "ocdeck/local-before";
 
-/// Wer einen Workload umgeleitet hat, wie es in `REDIRECT` steht.
+/// Who redirected a workload, as written in `REDIRECT`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RedirectOwner {
     User(String),
-    /// Die Annotation steht da, nennt aber keinen lesbaren Nutzer.
+    /// The annotation is there but names no readable user.
     Unknown,
 }
 
-/// Wer den Workload umgeleitet hat; `None`, wenn er nicht umgeleitet ist. Gelesen wird nur der
-/// Nutzer, damit dafür nicht `takeover` nötig ist.
+/// Who redirected the workload, or `None` if it is not redirected. Only the user is read, so this
+/// doesn't need `takeover`.
 pub fn redirect_owner(workload: &Value) -> Option<RedirectOwner> {
     let text = kube::annotation(workload, REDIRECT)?;
     let user = serde_json::from_str::<Value>(text).ok().and_then(|v| v.pointer("/user").and_then(Value::as_str).map(str::to_string));
@@ -39,7 +39,7 @@ pub fn redirect_owner(workload: &Value) -> Option<RedirectOwner> {
     })
 }
 
-/// Welche Umbauten am Workload gerade gelten.
+/// Which reworks of the workload are in effect right now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Active {
     pub debug: bool,
@@ -47,38 +47,38 @@ pub struct Active {
     pub redirect: Option<RedirectOwner>,
 }
 
-/// Ein Umbau, den jemand am Workload vornehmen will.
+/// A rework someone wants to make to the workload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action<'a> {
     Debug,
-    /// Umleiten durch `user`.
+    /// Redirect by `user`.
     Redirect { user: &'a str },
-    /// Die Logger freigeben, zurücknehmen oder einen Level setzen, als `user` (`None`: unbekannt).
+    /// Expose the loggers, take that back or set a level, as `user` (`None` means unknown).
     Loggers { user: Option<&'a str> },
 }
 
-/// Darf `action` neben den Umbauten aus `active` laufen? Die Regeln, wie Debuggen, Umleiten und die
-/// Logger nebeneinander bestehen, stehen nur hier.
+/// May `action` run alongside the reworks in `active`? The rules for how debugging, redirecting and
+/// the loggers go together are only here.
 pub fn allow(active: &Active, action: Action<'_>) -> Result<(), Error> {
     match action {
         Action::Debug if active.redirect.is_some() => {
-            Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Erst zurück in den Cluster holen, dann debuggen."))
+            Err(Error::invalid("The service is running on a machine right now. Bring it back to the cluster first, then debug."))
         }
         Action::Debug => Ok(()),
-        Action::Redirect { .. } if active.debug => Err(Error::invalid("Im Dienst läuft gerade der Debugger. Erst das Debuggen beenden.")),
+        Action::Redirect { .. } if active.debug => Err(Error::invalid("The debugger is running in the service right now. Stop debugging first.")),
         Action::Redirect { user } => match &active.redirect {
-            Some(RedirectOwner::User(owner)) if owner != user => Err(Error::invalid(format!("Der Dienst läuft schon lokal bei {owner}."))),
-            Some(RedirectOwner::Unknown) => Err(Error::invalid("Der Dienst läuft schon lokal auf einem anderen Rechner.")),
+            Some(RedirectOwner::User(owner)) if owner != user => Err(Error::invalid(format!("The service is already running on {owner}'s machine."))),
+            Some(RedirectOwner::Unknown) => Err(Error::invalid("The service is already running on another machine.")),
             Some(RedirectOwner::User(_)) | None => Ok(()),
         },
         Action::Loggers { user } => match &active.redirect {
             None => Ok(()),
             Some(RedirectOwner::User(owner)) if user == Some(owner.as_str()) => Ok(()),
             Some(RedirectOwner::User(owner)) => {
-                Err(Error::invalid(format!("Der Dienst läuft gerade lokal bei {owner}. Nur {owner} darf dort die Logger ändern.")))
+                Err(Error::invalid(format!("The service is running on {owner}'s machine right now. Only {owner} may change the loggers there.")))
             }
             Some(RedirectOwner::Unknown) => {
-                Err(Error::invalid("Der Dienst läuft gerade auf einem Rechner. Die Logger lassen sich dort gerade nicht ändern."))
+                Err(Error::invalid("The service is running on a machine right now. The loggers there can't be changed at the moment."))
             }
         },
     }
@@ -86,65 +86,66 @@ pub fn allow(active: &Active, action: Action<'_>) -> Result<(), Error> {
 
 const CONTAINERS: &str = "/spec/template/spec/containers";
 
-/// Der Stand von vor einem Umbau, soweit der Umbau ihn ändert, und wie er in seiner Annotation steht.
+/// The state from before a rework, as far as the rework changes it, and how it is written in its annotation.
 pub trait Remembered: Sized {
-    /// Der Name der Annotation. Er bleibt, wie er ist: Workloads im Cluster tragen sie schon, und
-    /// jede Version von ocdeck muss sie erkennen.
+    /// The name of the annotation. It stays as it is. Workloads in the cluster carry it already, and
+    /// every version of ocdeck must recognize it.
     const KEY: &'static str;
     fn decode(text: &str) -> Option<Self>;
     fn encode(&self) -> String;
 
-    /// Der Stand, den sich der Workload gemerkt hat; `None`, solange der Umbau nicht gilt.
+    /// The state the workload remembered, or `None` while the rework is not in effect.
     fn of(workload: &Value) -> Option<Self> {
         Self::decode(kube::annotation(workload, Self::KEY)?)
     }
 
-    /// Schreibt den Stand in den Patch, der umbaut.
+    /// Writes the state into the patch that does the rework.
     fn remember(&self, patch: &mut Value) {
         patch["metadata"]["annotations"][Self::KEY] = Value::String(self.encode());
     }
 
-    /// Nimmt die Annotation mit dem Patch heraus, der zurückholt.
+    /// Takes the annotation out with the patch that brings the workload back.
     fn forget(patch: &mut Value) {
         patch["metadata"]["annotations"][Self::KEY] = Value::Null;
     }
 }
 
-/// `Remembered::encode` für einen Stand, der als JSON in seiner Annotation steht.
+/// `Remembered::encode` for a state that is stored as JSON in its annotation.
 pub fn to_json(state: &impl Serialize) -> String {
-    serde_json::to_string(state).expect("Text und JSON-Werte lassen sich immer als JSON schreiben")
+    serde_json::to_string(state).expect("text and JSON values can always be written as JSON")
 }
 
-/// Der umgebaute Container im Pod-Template: der mit dem gemerkten Namen, sonst der erste, an dem
-/// der Umbau noch zu sehen ist (`shows`). So bleibt er zu finden, wenn er inzwischen anders heißt
-/// oder sein Name nicht in der Annotation steht.
+/// The reworked container in the pod template. It is the one with the remembered name, otherwise the
+/// first one where the rework still shows (`shows`). So it can still be found when it has been
+/// renamed in the meantime or its name is not in the annotation.
 pub fn container<'a>(workload: &'a Value, name: Option<&str>, shows: fn(&Value) -> bool) -> Option<&'a Value> {
     name.and_then(|n| kube::named(workload, CONTAINERS, n)).or_else(|| list(workload, CONTAINERS).find(|c| shows(c)))
 }
 
-/// Die Felder `keys` des Containers, wie sie vor dem Umbau stehen; was fehlt, fehlt auch hier.
+/// The fields `keys` of the container as they are before the rework. What is missing there is missing here too.
 pub fn save_fields(container: &Value, keys: &[&str]) -> BTreeMap<String, Value> {
     keys.iter().filter_map(|key| Some((key.to_string(), container.get(*key)?.clone()))).collect()
 }
 
-/// Setzt die Felder `keys` im Container `c` des Patches, der zurückholt, auf den Stand von vorher
-/// (`saved`, siehe `restore`); `current` ist der Container, wie er gerade dasteht.
+/// Sets the fields `keys` in the container `c` of the patch that brings the workload back to the
+/// state from before (`saved`, see `restore`). `current` is the container as it is right now.
 pub fn restore_fields(c: &mut Value, keys: &[&str], saved: &BTreeMap<String, Value>, current: &Value) {
     for key in keys {
         c[*key] = restore(saved.get(*key), current.get(*key));
     }
 }
 
-/// Ein Feld des Containers für den Patch, der zurückholt: wie es vorher war (`saved`), an Stelle
-/// dessen, was gerade dasteht (`current`); fehlte es vorher, wird es gelöscht.
+/// A field of the container for the patch that brings the workload back. It becomes what it was
+/// before (`saved`), in place of what is there right now (`current`). If it was missing before, it is
+/// deleted.
 fn restore(saved: Option<&Value>, current: Option<&Value>) -> Value {
     saved.map_or(Value::Null, |v| replacing(v, current))
 }
 
-/// Ein Wert für einen Strategic-Merge-Patch, der `current` ganz ersetzt, statt sich mit ihm zu
-/// mischen: Bliebe etwa ein `tcpSocket` einer anderen Probe stehen, hätte sie zwei Handler.
-/// `$patch: replace` an einem Feld, das fehlt, ließe der Cluster stillschweigend aus; dort steht
-/// der Wert deshalb ohne.
+/// A value for a strategic merge patch that replaces `current` completely instead of merging with
+/// it. If a `tcpSocket` of another probe stayed, for example, the probe would have two handlers. The
+/// cluster silently drops `$patch: replace` on a field that is missing, so there the value comes
+/// without it.
 pub fn replacing(value: &Value, current: Option<&Value>) -> Value {
     match value {
         Value::Object(map) if current.is_some_and(Value::is_object) => {
@@ -156,8 +157,8 @@ pub fn replacing(value: &Value, current: Option<&Value>) -> Value {
     }
 }
 
-/// Der Eintrag für `env` im Patch, der die Variable `name` auf `value` setzt, auch an Stelle eines
-/// `valueFrom`, oder sie ohne `value` entfernt.
+/// The `env` entry in the patch that sets the variable `name` to `value`, also in place of a
+/// `valueFrom`, or removes it without `value`.
 pub fn set_env(name: &str, value: Option<&str>) -> Value {
     match value {
         Some(v) => json!({"name": name, "value": v, "valueFrom": null}),
@@ -165,14 +166,14 @@ pub fn set_env(name: &str, value: Option<&str>) -> Value {
     }
 }
 
-/// Strategic, damit der Patch nur nennt, was er ändert: `containers` und `env` mischt der Cluster
-/// nach Namen, statt die Listen zu ersetzen.
+/// Strategic, so the patch only names what it changes. The cluster merges `containers` and `env` by
+/// name instead of replacing the lists.
 pub async fn apply(oc: &Oc, w: &WorkloadRef, patch: &Value) -> Result<(), Error> {
     oc.run(&w.args(&["patch"], &["--type=strategic", "-p", &patch.to_string()])).await.map(|_| ())
 }
 
-/// Holt einen Umbau zurück. `stop` baut den Patch dafür aus dem Workload, wie er gerade ist;
-/// `None` heißt, es gibt nichts zurückzuholen.
+/// Brings a rework back. `stop` builds the patch for it from the workload as it is right now. `None`
+/// means there is nothing to bring back.
 pub async fn undo(oc: &Oc, w: &WorkloadRef, stop: fn(&Value) -> Option<Value>) -> Result<(), Error> {
     match stop(&w.get(oc).await?) {
         Some(patch) => apply(oc, w, &patch).await,
@@ -184,7 +185,7 @@ pub async fn undo(oc: &Oc, w: &WorkloadRef, stop: fn(&Value) -> Option<Value>) -
 mod tests {
     use super::*;
 
-    /// Ein Stand als bloßer Text, wie bei der Freigabe der Logger.
+    /// A state as plain text, like for exposing the loggers.
     #[derive(Debug, PartialEq)]
     struct Note(String);
 
@@ -214,7 +215,7 @@ mod tests {
         assert_eq!(redirect_owner(&redirected(r#"{"user":"","since":1}"#)), Some(RedirectOwner::Unknown));
         assert_eq!(redirect_owner(&redirected(r#"{"since":1}"#)), Some(RedirectOwner::Unknown));
         assert_eq!(redirect_owner(&redirected(r#"{"user":7}"#)), Some(RedirectOwner::Unknown));
-        assert_eq!(redirect_owner(&redirected("{kaputt")), Some(RedirectOwner::Unknown));
+        assert_eq!(redirect_owner(&redirected("{broken")), Some(RedirectOwner::Unknown));
         assert_eq!(redirect_owner(&redirected("")), Some(RedirectOwner::Unknown));
     }
 
@@ -229,13 +230,13 @@ mod tests {
             Action::Loggers { user: Some("ben") },
             Action::Loggers { user: None },
         ];
-        // Erwartet je Aktion in der Reihenfolge von `actions`: `None` erlaubt, sonst ein Teil der Meldung.
-        let debugger = Some("Debugger");
-        let on_machine = Some("läuft gerade auf einem Rechner. Erst zurück");
-        let at_anna = Some("läuft schon lokal bei anna.");
-        let elsewhere = Some("läuft schon lokal auf einem anderen Rechner.");
-        let only_anna = Some("Nur anna darf dort die Logger ändern.");
-        let loggers_unknown = Some("Die Logger lassen sich dort gerade nicht ändern.");
+        // Expected per action, in the order of `actions`. `None` means allowed, otherwise a part of the message.
+        let debugger = Some("debugger");
+        let on_machine = Some("is running on a machine right now. Bring it back");
+        let at_anna = Some("already running on anna's machine.");
+        let elsewhere = Some("already running on another machine.");
+        let only_anna = Some("Only anna may change the loggers there.");
+        let loggers_unknown = Some("The loggers there can't be changed at the moment.");
         let mut checked = 0;
         for debug in [false, true] {
             for loggers_exposed in [false, true] {
@@ -282,7 +283,7 @@ mod tests {
     #[test]
     fn a_field_comes_back_as_it_was() {
         let probe = json!({"tcpSocket": {"port": 8080}});
-        // Steht gerade eine andere Probe da, ersetzt die alte sie ganz, statt sich mit ihr zu mischen.
+        // If another probe is there right now, the old one replaces it completely instead of merging with it.
         assert_eq!(restore(Some(&probe), Some(&json!({"httpGet": {"port": 8081}}))), json!({"tcpSocket": {"port": 8080}, "$patch": "replace"}));
         assert_eq!(restore(Some(&probe), None), probe);
         assert_eq!(restore(Some(&json!(["java", "-jar"])), Some(&json!(["sh"]))), json!(["java", "-jar"]));
@@ -301,7 +302,7 @@ mod tests {
 
     #[test]
     fn the_reworked_container_is_found_by_name_or_by_what_shows_the_rework() {
-        let workload = json!({"spec": {"template": {"spec": {"containers": [{"name": "proxy"}, {"name": "api", "args": ["umgebaut"]}]}}}});
+        let workload = json!({"spec": {"template": {"spec": {"containers": [{"name": "proxy"}, {"name": "api", "args": ["reworked"]}]}}}});
         let (proxy, api) = (&workload["spec"]["template"]["spec"]["containers"][0], &workload["spec"]["template"]["spec"]["containers"][1]);
         let shows = |c: &Value| c.get("args").is_some();
         assert_eq!(container(&workload, Some("proxy"), shows), Some(proxy));

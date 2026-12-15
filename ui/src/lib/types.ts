@@ -1,6 +1,6 @@
-// Spiegelt die JSON-Formen, die Kern (src/) und Oberfläche über die lokale Schnittstelle austauschen.
+// Mirrors the JSON shapes that the core (src/) and the UI exchange over the local API.
 
-/** Die Art eines Fehlers, den der Kern meldet (`ErrorKind` in src/error.rs). */
+/** The kind of error the core reports (`ErrorKind` in src/error.rs). */
 export type ErrorKind =
   | 'not_installed'
   | 'unauthorized'
@@ -47,7 +47,7 @@ export type ContainerDetail = {
   init: boolean;
   ready: boolean;
   restarts: number;
-  /** Zum Anzeigen, z. B. „läuft“ oder „wartet: CrashLoopBackOff“; `severity` sagt, ob das in Ordnung ist. */
+  /** For display, for example “running” or “waiting: CrashLoopBackOff”. `severity` says whether that is fine. */
   state: string;
   severity: Severity;
   last: Termination | null;
@@ -57,65 +57,65 @@ export type PodDetail = PodInfo & { node: string | null; containers: ContainerDe
 
 export type EventInfo = { warning: boolean; reason: string; message: string; count: number; time: string | null };
 
-/** Wahrscheinliche Ursache, warum ein Pod nicht läuft. */
+/** Likely cause of why a pod is not running. */
 export type Diagnosis = {
   cause: string;
   hint: string | null;
-  /** Meldung des Clusters, wenn die Ursache sie nicht schon wiedergibt. */
+  /** Message from the cluster, if the cause doesn't already say it. */
   detail: string | null;
-  /** Container, dessen letzte Log-Zeilen den Grund zeigen dürften. */
+  /** Container whose last log lines likely show the reason. */
   logs: { container: string; previous: boolean } | null;
 };
 
-/** Ein Workload, wie der Kern ihn in Anfragen und Antworten nennt; `target` etwa `deployment/orders-api`. */
+/** A workload as the core names it in requests and responses. `target` is, for example, `deployment/orders-api`. */
 export type WorkloadRef = { context: string; namespace: string; target: string };
 
 export type WorkloadInfo = {
   kind: 'deploy' | 'sts' | 'dc';
   name: string;
-  /** So nennt ihn ein `WorkloadRef`. */
+  /** What a `WorkloadRef` calls it. */
   target: string;
   replicas: number;
   ready: number;
   images: string[];
-  /** Steht der Debug-Agent von ocdeck im Pod-Template? Die laufenden Pods können noch die alten sein. */
+  /** Is ocdeck's debug agent in the pod template? The running pods may still be the old ones. */
   debug: boolean;
-  /** Hat ocdeck `/actuator/loggers` freigegeben? */
+  /** Has ocdeck exposed `/actuator/loggers`? */
   loggers_exposed: boolean;
-  /** Läuft der Dienst gerade auf dem Rechner eines Entwicklers? */
+  /** Is the service running on a developer's machine right now? */
   local: LocalMark | null;
-  /** Warum keine neuen Pods entstehen. */
+  /** Why no new pods are created. */
   problem: Diagnosis | null;
 };
 
-/** Wer einen Dienst auf seinen Rechner umgeleitet hat. `since` in Millisekunden. */
+/** Who redirected a service to their machine. `since` is in milliseconds. */
 export type LocalMark = { user: string; since: number; stopped_only: boolean };
 
 /**
- * Ein Dienst im Cluster, den die lokale App über einen Forward erreicht.
- * `pod`: ein einzelner Pod (Broker von Kafka); `service` ist dann sein Headless-Service.
+ * A service in the cluster that the local app reaches through a forward.
+ * `pod` is a single pod (a Kafka broker). `service` is then its headless Service.
  */
 export type LocalLink = { namespace: string; service: string; port: number; local_port: number; pod?: string };
 
-/** Ein Name aus dem Cluster, den die App behält (Kafka); ocdeck leitet ihn an `link` weiter. */
+/** A name from the cluster that the app keeps (Kafka). ocdeck forwards it to `link`. */
 export type LocalHost = { host: string; port: number; link: LocalLink };
 
 /**
- * Woher eine Variable kommt: `env` des Workloads, eine ConfigMap, ein Secret, Angaben zum Pod
- * (`fieldRef`, `resourceFieldRef`), oder ocdeck legt sie an; `why` sagt dann wofür.
+ * Where a variable comes from. The workload's `env`, a ConfigMap, a Secret, pod details
+ * (`fieldRef`, `resourceFieldRef`), or ocdeck creates it. `why` then says what for.
  */
 export type LocalOrigin = { kind: 'workload' | 'pod' } | { kind: 'config_map' | 'secret'; name: string } | { kind: 'ocdeck'; why: string };
 
-/** `pod_value`: der Wert im Pod, wenn ocdeck ihn für den Rechner angepasst hat. */
+/** `pod_value` is the value in the pod, if ocdeck adjusted it for your machine. */
 export type LocalVar = { name: string; value: string; origin: LocalOrigin; secret: boolean; changed: boolean; pod_value?: string };
 
-/** Was ocdeck aus dem Pod nicht übernimmt. */
+/** What ocdeck doesn't take over from the pod. */
 export type LocalSkipped = { name: string; reason: string };
 
-/** Ein Hinweis; `about` ist eine Variable, eine Datei im Pod oder eine Quelle wie `ConfigMap app-env`. */
+/** A note. `about` is a variable, a file in the pod or a source like `ConfigMap app-env`. */
 export type LocalNote = { about: string; text: string };
 
-/** Ein gemerkter lokaler Start. `ports`: Ports der App im Pod, die lokal anders liegen. */
+/** A remembered local run. `ports` are the app's ports in the pod that are different locally. */
 export type LocalSetup = WorkloadRef & {
   project: string;
   main_class: string;
@@ -124,31 +124,31 @@ export type LocalSetup = WorkloadRef & {
   ports: Record<string, number>;
 };
 
-/** Ein Ordner auf dem Rechner; `short` zum Anzeigen, mit `~` für den Benutzerordner. */
+/** A folder on your machine. `short` is for display, with `~` for the home folder. */
 export type Folder = { path: string; short: string };
 
-/** Was ein lokaler Start übernähme. */
+/** What a local run would take over. */
 export type LocalPreview = {
   id: string;
   setup: LocalSetup | null;
   vars: LocalVar[];
   files: { pod_path: string; secret: boolean }[];
-  /** `vars`: die Variablen, deren Adressen über den Forward gehen. */
+  /** `vars` are the variables whose addresses go through the forward. */
   links: (LocalLink & { vars: string[] })[];
   hosts: LocalHost[];
   skipped: LocalSkipped[];
   notes: LocalNote[];
-  /** Ports der App; `local` ist der Port auf dem Rechner. */
+  /** The app's ports. `local` is the port on your machine. */
   ports: { port: number; name: string | null; local: number }[];
   redirected: LocalMark | null;
   debug: boolean;
   protected: boolean;
-  /** Zuletzt in IntelliJ geöffnete Projekte. */
+  /** Projects recently opened in IntelliJ. */
   projects: string[];
   env_file: string;
-  /** Der Ordner des lokalen Starts. */
+  /** The folder of the local run. */
   dir: Folder;
-  /** Darin die Kopien der Dateien aus dem Pod. */
+  /** Inside it, the copies of the files from the pod. */
   files_dir: Folder;
 };
 
@@ -156,7 +156,7 @@ export type LocalProject = { main_class: string; module: string };
 
 export type LocalSetupResult = { id: string; setup: LocalSetup; written: string[]; env_file: string; run_config: string };
 
-/** Ein vorbereiteter lokaler Start in diesem ocdeck. */
+/** A prepared local run in this ocdeck. */
 export type LocalRun = WorkloadRef & {
   id: string;
   env_file: string;
@@ -164,38 +164,38 @@ export type LocalRun = WorkloadRef & {
   hosts: LocalHost[];
   redirect: {
     phase: 'starting' | 'waiting' | 'active';
-    /** [Port im Pod, Port auf dem Rechner] */
+    /** [port in the pod, port on your machine] */
     ports: [number, number][];
     stopped_only: boolean;
     forward_id: string;
-    /** Wer umgeleitet hat. */
+    /** Who redirected. */
     user: string;
     since_ms: number;
     app_seen_ms: number | null;
     served: number;
     gone_after_secs: number;
-    /** Wechselt gerade zurück in den Cluster; bis die Pods bereit sind, kommt weiter alles an. */
+    /** Switching back to the cluster right now. Until the pods are ready, everything keeps arriving. */
     returning_ms: number | null;
   } | null;
 };
 
-/** Eine Debug-Sitzung: Forward zum Agenten, die IDE wartet auf `port`. */
+/** A debug session. A forward to the agent, and the IDE waits on `port`. */
 export type DebugSession = WorkloadRef & {
   port: number;
   forward_id: string;
-  /** `foreign`: Auf dem Port lauscht ein Programm, das kein Debugger ist. */
+  /** `foreign` means a program that is not a debugger is listening on the port. */
   ide: 'waiting' | 'connected' | 'foreign';
 };
 
 export type LoggerInfo = { name: string; configured: string | null; effective: string | null; group: boolean };
 
-/** `exposed`: Die Freigabe von `/loggers` durch ocdeck gilt. */
+/** `exposed` means ocdeck's exposure of `/loggers` is in effect. */
 export type LoggersReply =
   | { state: 'ready'; exposed: boolean; pods: number; levels: string[]; loggers: LoggerInfo[] }
-  /** `outside`: Routes und Ingresses, über die eine Freigabe von außerhalb erreichbar wäre. */
+  /** `outside` lists Routes and Ingresses through which an exposure would be reachable from outside. */
   | { state: 'hidden'; exposed: boolean; outside: string[] }
   | { state: 'starting'; exposed: true }
-  /** Nur nach einer Freigabe, damit sie sich trotzdem beenden lässt. */
+  /** Only after an exposure, so it can still be stopped. */
   | { state: 'error'; exposed: true; message: string };
 
 export type ConfigMapInfo = { name: string; data: Record<string, string> };
@@ -218,7 +218,7 @@ export type Forward = {
   remote_port: number;
   local_port: number;
   property: string;
-  /** Adresse außerhalb; dann nennt `target` den Pod, über den es läuft, und `remote_port` den Port an der Adresse. */
+  /** Address outside. Then `target` names the pod it runs through, and `remote_port` the port at the address. */
   host?: string;
 };
 
@@ -228,15 +228,15 @@ export type Profile = {
   context: string;
   namespace: string;
   forwards: Forward[];
-  /** Block für die application.properties; Platzhalter für Secrets und ConfigMaps stehen noch darin. */
+  /** Block for application.properties. Placeholders for Secrets and ConfigMaps are still in it. */
   properties: string;
-  /** Datei, in die der Block beim Start geschrieben wird (leer = keine). */
+  /** File the block is written to on start (empty means none). */
   properties_file: string;
-  /** Enthält der Block Platzhalter, die erst der Cluster füllt? */
+  /** Does the block contain placeholders that only the cluster fills in? */
   needs_cluster: boolean;
 };
 
-/** Antwort auf das Starten eines Profils. */
+/** Response to starting a profile. */
 export type Started = Profile & { written?: string; warning?: string };
 
 export type ForwardInput = Omit<Forward, 'id'> & { id?: string | null };
@@ -255,7 +255,7 @@ export type ForwardStatus = {
   forward_id: string;
   state: FwState;
   detail: string | null;
-  /** Der Pod, auf den gerade weitergeleitet wird. */
+  /** The pod currently being forwarded to. */
   pod: string | null;
   since_ms: number;
   restarts: number;
@@ -274,13 +274,13 @@ export type CommandRecord = {
 export type FileKind = 'dir' | 'file' | 'other' | 'broken';
 export type FileEntry = {
   name: string;
-  /** Bei einem Verweis die Art seines Ziels; `broken`, wenn es das Ziel nicht gibt. */
+  /** For a link, the kind of its target. `broken` if the target doesn't exist. */
   kind: FileKind;
   link: boolean;
   size: number | null;
-  /** Sekunden seit 1970. */
+  /** Seconds since 1970. */
   modified: number | null;
-  /** Rechte wie bei `ls -l`, etwa `rw-r--r--`. */
+  /** Permissions like in `ls -l`, for example `rw-r--r--`. */
   mode: string | null;
   user: string | null;
   group: string | null;

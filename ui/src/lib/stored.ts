@@ -1,5 +1,5 @@
-// Was sich die Oberfläche über ein Neuladen hinaus merkt. Ist localStorage gesperrt oder voll, gilt eine
-// Wahl eben nur bis zum Neuladen.
+// What the UI remembers across a reload. If localStorage is blocked or full, a choice
+// only lasts until the next reload.
 
 export function readText(key: string): string | null {
   try {
@@ -13,11 +13,11 @@ export function writeText(key: string, value: string) {
   try {
     localStorage.setItem(key, value);
   } catch {
-    // Siehe oben.
+    // See above.
   }
 }
 
-/** Ein gemerkter JSON-Wert; fehlt er oder lässt er sich nicht lesen, gilt `fallback`. */
+/** A remembered JSON value. If it is missing or can't be read, `fallback` applies. */
 export function readJson<T>(key: string, fallback: T): T {
   try {
     return JSON.parse(readText(key) ?? 'null') ?? fallback;

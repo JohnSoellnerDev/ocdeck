@@ -1,4 +1,4 @@
-//! Einstellungen und der gemerkte Zustand zwischen zwei Starts.
+//! Settings and the state remembered between two starts.
 
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -19,24 +19,24 @@ pub struct Favorite {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// In der Datei auf oberster Ebene, neben dem gemerkten Zustand.
+    /// At the top level of the file, next to the remembered state.
     #[serde(flatten)]
     pub prefs: Prefs,
-    /// Eingeschaltete Forwards als (Profil, Forward).
+    /// Forwards that are on, as (profile, forward).
     pub running: Vec<(String, String)>,
-    /// Port der IDE je Workload (Kontext|Namespace|Ziel), damit eine Debug-Konfiguration in der
-    /// IDE immer zum selben Dienst gehört.
+    /// IDE port per workload (context|namespace|target), so a debug configuration in the IDE always
+    /// belongs to the same service.
     pub debug_ports: BTreeMap<String, u16>,
-    /// Lokale Starts nach Kennung (z. B. `orders-api`), wie `ocdeck local` sie aufruft.
+    /// Local runs by key (for example `orders-api`), as `ocdeck local` calls them.
     pub local: BTreeMap<String, LocalSetup>,
-    /// Lokaler Port je Forward eines lokalen Starts (siehe `localrun::setup::link_key`), damit
-    /// Adressen gleich bleiben.
+    /// Local port per forward of a local run (see `localrun::setup::link_key`), so addresses stay
+    /// the same.
     #[serde(deserialize_with = "read_local_ports")]
     pub local_ports: BTreeMap<String, u16>,
 }
 
-/// In älteren Dateien steht ein Service ohne `service/` vor dem Namen (`dev|shop|redis:6379`); mit
-/// dem nächsten Schreiben stehen auch sie in der Form von `link_key`.
+/// Older files have a Service without `service/` before the name (`dev|shop|redis:6379`). With the
+/// next write they are in the form of `link_key` too.
 fn read_local_ports<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, u16>, D::Error> {
     let ports = BTreeMap::<String, u16>::deserialize(d)?;
     let with_kind = |key: String| match key.rsplit_once('|') {
@@ -46,17 +46,17 @@ fn read_local_ports<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, 
     Ok(ports.into_iter().map(|(key, port)| (with_kind(key), port)).collect())
 }
 
-/// Was die Oberfläche zeigt und der Nutzer dort einstellt.
+/// What the UI shows and the user sets there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
-    /// Cluster, in denen ocdeck nichts verändern darf: Jeder ändernde Aufruf scheitert dort (siehe
-    /// `SettingsStore::ensure_writable`), lesen bleibt erlaubt.
+    /// Clusters in which ocdeck may change nothing. Every changing call fails there (see
+    /// `SettingsStore::ensure_writable`). Reading stays allowed.
     pub protected_contexts: Vec<String>,
-    /// Gemerkte Namespaces; in ihnen wird auch auf abstürzende Pods geachtet.
+    /// Remembered namespaces. ocdeck also watches them for crashing pods.
     pub favorites: Vec<Favorite>,
     pub notifications: bool,
-    /// Beim Start die Forwards wieder einschalten, die zuletzt liefen.
+    /// On start, turn back on the forwards that ran last.
     pub restore: bool,
 }
 
@@ -66,7 +66,7 @@ impl Default for Prefs {
     }
 }
 
-/// Eine Änderung an `Prefs` aus der Oberfläche; was fehlt, bleibt, wie es ist.
+/// A change to `Prefs` from the UI. What is missing stays as it is.
 #[derive(Deserialize)]
 pub struct PrefsPatch {
     protected_contexts: Option<Vec<String>>,
@@ -75,23 +75,23 @@ pub struct PrefsPatch {
     restore: Option<bool>,
 }
 
-/// Ein Dienst, der auf diesem Rechner mit der Konfiguration aus dem Cluster startet.
+/// A service that starts on this machine with the config from the cluster.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalSetup {
-    /// In der Datei als `context`, `namespace` und `target`.
+    /// In the file as `context`, `namespace` and `target`.
     #[serde(flatten)]
     pub workload: WorkloadRef,
-    /// Ordner des IntelliJ-Projekts; leer, wenn nur die Env-Datei gebraucht wird.
+    /// Folder of the IntelliJ project. Empty if only the env file is needed.
     #[serde(default)]
     pub project: String,
     #[serde(default)]
     pub main_class: String,
     #[serde(default)]
     pub module: String,
-    /// Verkehr aus dem Cluster zur App auf dem Rechner umleiten.
+    /// Redirect traffic from the cluster to the app on the machine.
     #[serde(default)]
     pub intercept: bool,
-    /// Ports der App im Pod, die auf dem Rechner anders liegen.
+    /// Ports of the app in the pod that are different on the machine.
     #[serde(default)]
     pub ports: BTreeMap<u16, u16>,
 }
@@ -114,12 +114,12 @@ impl SettingsStore {
 
     pub fn ensure_writable(&self, context: &str) -> Result<(), Error> {
         if self.is_protected(context) {
-            return Err(Error::new(ErrorKind::Protected, "Dieser Cluster ist schreibgeschützt."));
+            return Err(Error::new(ErrorKind::Protected, "This cluster is read-only."));
         }
         Ok(())
     }
 
-    /// Ändert die Einstellungen und schreibt sie sofort auf die Platte.
+    /// Changes the settings and writes them to disk right away.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<(), Error> {
         self.0.change(|s| {
             change(s);
@@ -127,11 +127,11 @@ impl SettingsStore {
         })
     }
 
-    /// Übernimmt eine Änderung aus der Oberfläche, wenn alle Namen darin gültig sind.
+    /// Applies a change from the UI if all names in it are valid.
     pub fn apply(&self, patch: PrefsPatch) -> Result<Prefs, Error> {
         let favorites_ok = patch.favorites.iter().flatten().all(|f| valid_context(&f.context) && valid_namespace(&f.namespace));
         if !favorites_ok || !patch.protected_contexts.iter().flatten().all(|c| valid_context(c)) {
-            return Err(Error::invalid("Ungültige Einstellungen."));
+            return Err(Error::invalid("Invalid settings."));
         }
         self.0.change(|s| {
             let p = &mut s.prefs;
@@ -177,7 +177,7 @@ mod tests {
         let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
         assert_eq!((written["protected_contexts"][0].as_str(), written["notifications"].as_bool()), (Some("prod"), Some(false)));
 
-        // Eine Datei aus einer älteren Version, der Felder fehlen.
+        // A file from an older version that lacks fields.
         fs::write(dir.join("settings.json"), r#"{"favorites":[{"context":"dev","namespace":"a"}]}"#).unwrap();
         let old = SettingsStore::load(&dir).unwrap().get();
         assert!(old.prefs.notifications && old.prefs.restore && old.prefs.favorites.len() == 1);
@@ -190,7 +190,7 @@ mod tests {
         let patch = |json: serde_json::Value| serde_json::from_value::<PrefsPatch>(json).unwrap();
         let prefs = store.apply(patch(serde_json::json!({"protected_contexts": ["prod"], "notifications": false}))).unwrap();
         assert_eq!((prefs.protected_contexts, prefs.notifications, prefs.restore), (vec!["prod".to_string()], false, true));
-        assert!(store.apply(patch(serde_json::json!({"favorites": [{"context": "dev", "namespace": "Kein Name"}]}))).is_err());
+        assert!(store.apply(patch(serde_json::json!({"favorites": [{"context": "dev", "namespace": "Not a name"}]}))).is_err());
         assert!(store.apply(patch(serde_json::json!({"protected_contexts": ["--all"]}))).is_err());
         assert_eq!(store.get().prefs.protected_contexts, ["prod"]);
     }
@@ -199,7 +199,7 @@ mod tests {
     fn local_starts_keep_their_file_format() {
         let dir = TempDir::new("settings-local");
         let full = serde_json::json!({"context": "dev", "namespace": "shop", "target": "deployment/orders-api",
-            "project": "/home/du/orders", "main_class": "shop.Orders", "module": "orders", "intercept": true, "ports": {"8080": 18080}});
+            "project": "/home/you/orders", "main_class": "shop.Orders", "module": "orders", "intercept": true, "ports": {"8080": 18080}});
         let file = serde_json::json!({"local": {"orders-api": full, "billing": {"context": "dev", "namespace": "shop", "target": "deploy/billing"}}});
         fs::write(dir.join("settings.json"), file.to_string()).unwrap();
 

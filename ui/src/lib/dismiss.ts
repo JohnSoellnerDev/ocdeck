@@ -1,11 +1,11 @@
 import type { Attachment } from 'svelte/attachments';
 
 /**
- * Für etwas Offenes an einem Element, etwa ein Menü, eine Rückfrage oder eine Erklärung: Ein Klick
- * oder der Fokus außerhalb schließt es, ebenso Escape. Angehängt wird es nur, solange etwas offen
- * ist: `{@attach open && dismiss(close)}`. `also` nennt weitere Elemente, die als innen zählen.
+ * For something open on an element, like a menu, a confirmation or an explanation. A click or focus
+ * outside closes it, and so does Escape. Attach it only while something is open:
+ * `{@attach open && dismiss(close)}`. `also` names more elements that count as inside.
  *
- * Auf den Fokus allein ist kein Verlass: Safari gibt Knöpfen beim Klick keinen, dann kommt auch kein `blur`.
+ * Focus alone can't be relied on. Safari gives buttons no focus on click, so no `blur` comes either.
  */
 export function dismiss(close: () => void, also: () => (Element | undefined)[] = () => []): Attachment<HTMLElement> {
   return (node) => {
@@ -15,7 +15,7 @@ export function dismiss(close: () => void, also: () => (Element | undefined)[] =
     };
     const escape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      // Escape schließt erst das Offene, nicht gleich den Dialog dahinter.
+      // Escape closes the open thing first, not the dialog behind it right away.
       e.stopPropagation();
       close();
     };

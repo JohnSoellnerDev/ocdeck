@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Der Strom der Log-Zeilen zu einer Auswahl. Für jede andere Auswahl entsteht er neu (`{#key}` in Logs).
-  // Die Zeilen werden direkt ins Dokument gehängt; bei tausenden Zeilen wäre jede andere Art zu träge.
+  // The stream of log lines for a selection. It is created anew for every other selection (`{#key}` in Logs).
+  // The lines are appended to the document directly. With thousands of lines, any other way would be too slow.
   import { untrack, type Snippet } from 'svelte';
   import { api, followLogs } from './api';
   import { errorText } from './feedback.svelte';
@@ -11,18 +11,18 @@
   type Props = {
     context: string;
     namespace: string;
-    /** Pod, dessen vorheriger Lauf gezeigt wird, statt mitzulesen. */
+    /** Pod whose previous run is shown instead of following live. */
     previous: string | null;
-    /** Pods, deren Logs mitgelesen werden. */
+    /** Pods whose logs are followed. */
     pods: string[];
     filter: string;
-    /** Steht zwischen Hinweis und Zeilen. */
+    /** Sits between the notice and the lines. */
     children?: Snippet;
   };
 
   let { context, namespace, previous, pods, filter, children }: Props = $props();
 
-  /** So viele Zeilen hält die Anzeige; ältere fallen vorn heraus, sonst würde sie träge. */
+  /** The view keeps this many lines. Older ones drop out at the top, otherwise it would get slow. */
   const MAX_LINES = 4000;
   const MAX_SEEN = 20000;
 
@@ -30,18 +30,18 @@
   let follow = $state(true);
   let note = $state<string | null>(null);
 
-  // Bewusst kein $state: Der Puffer wird sehr oft geändert und nie direkt angezeigt.
+  // Not $state on purpose. The buffer changes all the time and is never shown directly.
   let buffer: LogLine[] = [];
   const seen = new Set<string>();
-  /** Pods, deren Logs schon einmal geladen wurden. */
+  /** Pods whose logs have been loaded before. */
   const followed = new Set<string>();
   let redrawTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // Nur wenn sich die Menge der Pods ändert, wird neu verbunden.
+  // It only reconnects when the set of pods changes.
   const podKey = $derived(pods.join(','));
   const several = $derived(pods.length > 1);
 
-  /** Bleibt die Anzeige am Ende, während neue Zeilen kommen? */
+  /** Does the view stay at the bottom while new lines arrive? */
   export function following() {
     return follow;
   }
@@ -57,13 +57,13 @@
   }
 
   const hue = (pod: string) => [...pod].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
-  // Zeilen von einem anderen Tag bekommen das Datum dazu; sonst sähe die Reihenfolge über Mitternacht hinweg falsch aus.
+  // Lines from another day also get the date. Otherwise the order would look wrong across midnight.
   function clock(time: string | null): string {
     if (!time) return '';
     const at = new Date(time);
     const today = at.toDateString() === new Date().toDateString();
-    const day = today ? '' : at.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ';
-    return day + at.toLocaleTimeString('de-DE');
+    const day = today ? '' : at.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' }) + ' ';
+    return day + at.toLocaleTimeString('en-GB');
   }
   const level = (text: string) => (/\b(ERROR|FATAL|SEVERE)\b/.test(text) ? ' err' : /\bWARN(ING)?\b/.test(text) ? ' warn' : '');
   const visible = (l: LogLine) => {
@@ -98,17 +98,17 @@
   }
 
   function add(l: LogLine) {
-    // Beim Wiederanknüpfen kommen die letzten Sekunden noch einmal; doppelte Zeilen fallen hier heraus.
-    // Wird die Menge zu groß, fängt sie leer neu an. Das kostet höchstens einmal ein paar doppelte
-    // Zeilen: die der letzten Sekunden beim nächsten Wiederanknüpfen.
+    // On reconnect the last few seconds arrive again. Duplicate lines drop out here.
+    // If the set gets too large, it starts over empty. That costs at most one batch of duplicate
+    // lines, the ones from the last few seconds on the next reconnect.
     const id = `${l.pod}|${l.time}|${l.text}`;
     if (seen.has(id)) return;
     if (seen.size > MAX_SEEN) seen.clear();
     seen.add(id);
     const last = buffer[buffer.length - 1];
     if (last?.time && l.time && l.time < last.time) {
-      // Ältere Zeile, typisch beim ersten Laden mehrerer Pods: an die richtige Stelle einsortieren
-      // und die Anzeige gleich danach in einem Rutsch neu aufbauen.
+      // An older line, typical when several pods load for the first time. Sort it into the right place
+      // and rebuild the view right after in one go.
       let at = buffer.length;
       while (at > 0 && (buffer[at - 1].time ?? '') > l.time) at -= 1;
       buffer.splice(at, 0, l);
@@ -136,7 +136,7 @@
         () => api.previousLogs(context, namespace, pod),
         (r) => {
           r.lines.forEach(add);
-          if (r.lines.length === 0) note = 'Der vorherige Lauf hat nichts ausgegeben.';
+          if (r.lines.length === 0) note = 'The previous run printed nothing.';
         },
         { fail: (e) => (note = errorText(e)) },
       );
@@ -144,8 +144,8 @@
     const key = podKey;
     if (!key) return;
     const names = key.split(',');
-    // Beim Wiederanknüpfen genügen die letzten Sekunden. Ein neuer Pod, etwa nach einem Neustart,
-    // kommt dagegen von Anfang an; doppelte Zeilen der übrigen fallen in `add` heraus.
+    // On reconnect the last few seconds are enough. A new pod, for example after a restart,
+    // comes from the start instead. Duplicate lines of the others drop out in `add`.
     const since = names.every((p) => followed.has(p)) ? 15 : null;
     names.forEach((p) => followed.add(p));
     return followLogs(context, namespace, names, since, (m: LogMessage) => {
@@ -180,7 +180,7 @@
     white-space: pre;
     overflow: auto;
   }
-  /* Die Zeilen entstehen per `createElement` und tragen darum nicht die Klasse dieser Komponente. */
+  /* The lines are made with `createElement`, so they don't carry this component's class. */
   .logview :global(.lt) {
     margin-right: 10px;
     color: var(--fg3);

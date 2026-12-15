@@ -1,11 +1,11 @@
-//! Terminal in einem Pod: `oc exec -it` an einem Pseudo-Terminal, verbunden über einen WebSocket.
+//! Terminal in a pod. `oc exec -it` on a pseudo terminal, connected through a WebSocket.
 //!
-//! Vom Browser kommen JSON-Nachrichten (`{"t":"i","d":"..."}` für Eingaben,
-//! `{"t":"r","c":80,"r":24}` für die Fenstergröße), zurück gehen die rohen Ausgabe-Bytes.
+//! The browser sends JSON messages (`{"t":"i","d":"..."}` for input, `{"t":"r","c":80,"r":24}`
+//! for the window size). The raw output bytes go back.
 //!
-//! Das Pseudo-Terminal kommt auf Unix von `pty-process` und läuft direkt mit tokio. Auf Windows
-//! ist es ConPTY über `portable-pty`; dort blockieren Lesen, Schreiben und Warten, deshalb laufen
-//! sie in eigenen Threads. Nach außen sehen beide gleich aus.
+//! On Unix the pseudo terminal comes from `pty-process` and runs directly with tokio. On Windows
+//! it is ConPTY through `portable-pty`. There reading, writing and waiting block, so they run in
+//! threads of their own. From the outside both look the same.
 
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ use unix_pty as pty;
 #[cfg(windows)]
 use threaded_pty as pty;
 
-/// Startet bash, wenn der Container eine hat, sonst sh.
+/// Starts bash if the container has it, otherwise sh.
 const LOGIN: &str = "TERM=xterm-256color; export TERM; if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi";
 
 #[derive(Deserialize)]
@@ -38,7 +38,7 @@ pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, target: PodContainer) {
     let (mut reader, mut writer, mut child) = match pty::open(oc.bin(), &args) {
         Ok(v) => v,
         Err(e) => {
-            let message = format!("Das Terminal ließ sich nicht öffnen: {e}");
+            let message = format!("The terminal would not open: {e}");
             entry.finish(None, Some(message.clone()));
             let _ = socket.send(Message::Text(message.into())).await;
             return;
@@ -62,7 +62,7 @@ pub async fn session(mut socket: WebSocket, oc: Arc<Oc>, target: PodContainer) {
                             break;
                         }
                     }
-                    // Die Größe kommt vom Browser; mehr Zeilen oder Spalten hat kein echtes Fenster.
+                    // The size comes from the browser. No real window has more rows or columns.
                     Ok(Input::Resize { c, r }) => writer.resize(r.clamp(2, 500), c.clamp(2, 1000)),
                     Err(_) => {}
                 },
@@ -92,7 +92,7 @@ mod unix_pty {
 
     pub struct Child(tokio::process::Child);
 
-    /// Startet das Programm an einem neuen Pseudo-Terminal mit 80×24 Zeichen.
+    /// Starts the program on a new pseudo terminal with 80×24 characters.
     pub fn open(bin: &str, args: &[String]) -> Result<(Reader, Writer, Child), String> {
         let start = || -> pty_process::Result<_> {
             let (pty, pts) = pty_process::open()?;
@@ -106,10 +106,10 @@ mod unix_pty {
     }
 
     impl Reader {
-        /// Die nächste Ausgabe; `None`, sobald das Terminal zu ist.
+        /// The next output. `None` once the terminal is closed.
         pub async fn next(&mut self) -> Option<Vec<u8>> {
             match self.pty.read(&mut self.buffer[..]).await {
-                // Linux meldet das Ende des Terminals als Fehler, macOS als 0 Bytes.
+                // Linux reports the end of the terminal as an error, macOS as 0 bytes.
                 Ok(0) | Err(_) => None,
                 Ok(n) => Some(self.buffer[..n].to_vec()),
             }
@@ -137,12 +137,12 @@ mod unix_pty {
     }
 }
 
-/// Windows: ConPTY über `portable-pty`. Lesen, Schreiben und Warten blockieren, also bekommt jedes
-/// einen eigenen Thread, der über Kanäle mit tokio spricht. Es sind bewusst einfache Threads und
-/// nicht `spawn_blocking`: tokio wartet beim Beenden auf seine blockierenden Aufgaben, und ein
-/// hängendes Lesen soll das Programmende nicht aufhalten.
+/// Windows uses ConPTY through `portable-pty`. Reading, writing and waiting block, so each gets a
+/// thread of its own that talks to tokio through channels. These are plain threads on purpose, not
+/// `spawn_blocking`. tokio waits for its blocking tasks when it shuts down, and a hanging read
+/// should not hold up the end of the program.
 ///
-/// Auf Unix wird dieser Weg nur für die Tests gebaut, mit dem Unix-Terminal von `portable-pty`.
+/// On Unix this path is only built for the tests, with the Unix terminal of `portable-pty`.
 #[cfg(any(windows, test))]
 mod threaded_pty {
     use std::{
@@ -157,14 +157,14 @@ mod threaded_pty {
 
     pub struct Writer {
         input: mpsc::UnboundedSender<Vec<u8>>,
-        /// Die Pseudo-Konsole, für die Größe; `Option`, damit `Drop` sie in einem eigenen Thread
-        /// schließen kann.
+        /// The pseudo console, for the size. `Option` so `Drop` can close it in a thread of its
+        /// own.
         master: Option<Box<dyn MasterPty + Send>>,
     }
 
     pub struct Child {
         killer: Box<dyn ChildKiller + Send + Sync>,
-        /// Meldet sich, sobald das Programm beendet ist; danach `None`.
+        /// Fires as soon as the program ended. `None` after that.
         exited: Option<oneshot::Receiver<()>>,
     }
 
@@ -172,18 +172,18 @@ mod threaded_pty {
         PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
     }
 
-    /// Fehler von portable-pty samt ihren Ursachen.
+    /// Errors from portable-pty with their causes.
     fn text(e: impl std::fmt::Display) -> String {
         format!("{e:#}")
     }
 
-    /// Startet das Programm an einem neuen Pseudo-Terminal mit 80×24 Zeichen.
+    /// Starts the program on a new pseudo terminal with 80×24 characters.
     pub fn open(bin: &str, args: &[String]) -> Result<(Reader, Writer, Child), String> {
         let pair = native_pty_system().openpty(size(24, 80)).map_err(text)?;
         let mut cmd = CommandBuilder::new(bin);
         cmd.args(args);
         let mut child = pair.slave.spawn_command(cmd).map_err(text)?;
-        // Das Programm hat seine Seite jetzt; die eigene Kopie hielte die Konsole sonst offen.
+        // The program has its side now. Our own copy would otherwise keep the console open.
         drop(pair.slave);
         let killer = child.clone_killer();
         let source = pair.master.try_clone_reader().map_err(text)?;
@@ -208,8 +208,8 @@ mod threaded_pty {
             match source.read(&mut buffer) {
                 Ok(0) | Err(_) => return,
                 Ok(n) => {
-                    // Hört niemand mehr zu, wird trotzdem bis zum Ende gelesen: ConPTY schließt erst,
-                    // wenn seine Ausgabe abgeholt ist.
+                    // If nobody listens any more, keep reading to the end anyway. ConPTY only closes
+                    // once its output was picked up.
                     if output.as_ref().is_some_and(|o| o.blocking_send(buffer[..n].to_vec()).is_err()) {
                         output = None;
                     }
@@ -227,7 +227,7 @@ mod threaded_pty {
     }
 
     impl Reader {
-        /// Die nächste Ausgabe; `None`, sobald das Terminal zu ist.
+        /// The next output. `None` once the terminal is closed.
         pub async fn next(&mut self) -> Option<Vec<u8>> {
             self.0.recv().await
         }
@@ -235,7 +235,7 @@ mod threaded_pty {
 
     impl Writer {
         pub async fn write(&mut self, data: &[u8]) -> io::Result<()> {
-            self.input.send(data.to_vec()).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Terminal ist geschlossen"))
+            self.input.send(data.to_vec()).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "terminal is closed"))
         }
 
         pub fn resize(&self, rows: u16, cols: u16) {
@@ -247,8 +247,8 @@ mod threaded_pty {
 
     impl Drop for Writer {
         fn drop(&mut self) {
-            // Schließt die Pseudo-Konsole. Das kann warten, bis ihre letzte Ausgabe gelesen ist,
-            // deshalb nicht hier im Thread von tokio.
+            // Closes the pseudo console. That can wait until its last output was read, so not
+            // here in tokio's thread.
             if let Some(master) = self.master.take() {
                 thread::spawn(move || drop(master));
             }
@@ -281,7 +281,7 @@ mod threaded_pty {
     }
 
     impl Drop for Child {
-        /// Wie `kill_on_drop` auf Unix: Endet die Sitzung unerwartet, endet auch `oc`.
+        /// Like `kill_on_drop` on Unix. If the session ends unexpectedly, `oc` ends too.
         fn drop(&mut self) {
             self.kill_if_running();
         }
@@ -301,8 +301,8 @@ mod tests {
         assert!(serde_json::from_str::<Input>(r#"{"t":"x"}"#).is_err());
     }
 
-    /// Liest, bis `wanted` in der Ausgabe steht. Fragt das Terminal nach der Cursorposition (ConPTY
-    /// tut das beim Start), antwortet der Test darauf wie xterm.js im Browser.
+    /// Reads until `wanted` is in the output. If the terminal asks for the cursor position (ConPTY
+    /// does that on start), the test answers like xterm.js in the browser.
     async fn read_until(reader: &mut threaded_pty::Reader, writer: &mut threaded_pty::Writer, wanted: &str) {
         let mut seen = String::new();
         let found = tokio::time::timeout(Duration::from_secs(20), async {
@@ -319,10 +319,10 @@ mod tests {
             false
         })
         .await;
-        assert_eq!(found, Ok(true), "„{wanted}“ kam nicht, nur: {seen:?}");
+        assert_eq!(found, Ok(true), "“{wanted}” did not come, only {seen:?}");
     }
 
-    /// Eine Shell für den Test und eine Eingabe, deren Ausgabe sich vom Echo der Eingabe unterscheidet.
+    /// A shell for the test and an input whose output differs from the echo of the input.
     struct Probe {
         program: &'static str,
         args: &'static [&'static str],
@@ -330,15 +330,15 @@ mod tests {
         output: &'static str,
     }
 
-    // Unix: das Unix-Terminal von portable-pty mit `sh`. Windows: derselbe Ablauf mit ConPTY und `cmd`.
+    // Unix uses the Unix terminal of portable-pty with `sh`. Windows runs the same steps with ConPTY and `cmd`.
     #[cfg(unix)]
     const PROBE: Probe = Probe { program: "sh", args: &[], input: b"echo ocdeck-$((6*7))\r", output: "ocdeck-42" };
     #[cfg(windows)]
     const PROBE: Probe = Probe { program: "cmd.exe", args: &["/D"], input: b"echo ocdeck-%OS%\r", output: "ocdeck-Windows_NT" };
 
-    /// Ein Programm, das läuft, bis es beendet wird. Auf Unix beendet portable-pty nur mit SIGHUP,
-    /// und eine Shell an der Eingabe verpasst das, wenn es sie auf dem Weg dorthin trifft. Deshalb
-    /// läuft dort ein Programm, das Signale nicht selbst behandelt.
+    /// A program that runs until it is stopped. On Unix, portable-pty only stops with SIGHUP, and a
+    /// shell at the prompt misses it if it arrives on the way there. So a program runs there that
+    /// doesn't handle signals itself.
     #[cfg(unix)]
     const RUNNING: Probe = Probe { program: "sh", args: &["-c", "echo ocdeck-$((6*7)); exec sleep 60"], input: b"", output: "ocdeck-42" };
     #[cfg(windows)]
@@ -346,7 +346,7 @@ mod tests {
 
     fn start(probe: &Probe) -> (threaded_pty::Reader, threaded_pty::Writer, threaded_pty::Child) {
         let args: Vec<String> = probe.args.iter().map(|a| a.to_string()).collect();
-        threaded_pty::open(probe.program, &args).expect("Terminal öffnet sich")
+        threaded_pty::open(probe.program, &args).expect("terminal opens")
     }
 
     #[tokio::test]
@@ -356,11 +356,11 @@ mod tests {
         writer.write(PROBE.input).await.unwrap();
         read_until(&mut reader, &mut writer, PROBE.output).await;
         writer.write(b"exit\r").await.unwrap();
-        tokio::time::timeout(Duration::from_secs(20), child.wait()).await.expect("die Shell endet nach exit");
-        // Spätestens mit dem Schließen des Terminals endet die Ausgabe (ConPTY hält sie bis dahin offen).
+        tokio::time::timeout(Duration::from_secs(20), child.wait()).await.expect("the shell ends after exit");
+        // The output ends at the latest when the terminal closes (ConPTY keeps it open until then).
         drop(writer);
         let ended = tokio::time::timeout(Duration::from_secs(20), async { while reader.next().await.is_some() {} }).await;
-        assert!(ended.is_ok(), "die Ausgabe endet, wenn das Terminal geschlossen ist");
+        assert!(ended.is_ok(), "the output ends when the terminal is closed");
     }
 
     #[tokio::test]
@@ -369,6 +369,6 @@ mod tests {
         writer.write(RUNNING.input).await.unwrap();
         read_until(&mut reader, &mut writer, RUNNING.output).await;
         child.kill().await;
-        tokio::time::timeout(Duration::from_secs(20), child.wait()).await.expect("das Programm endet nach kill");
+        tokio::time::timeout(Duration::from_secs(20), child.wait()).await.expect("the program ends after kill");
     }
 }

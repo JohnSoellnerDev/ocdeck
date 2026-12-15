@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Nimmt ein geteiltes Profil an: die Zeile aus dem Chat oder die Profildatei.
-  // Danach öffnet sich der Editor; gespeichert wird erst, wenn der Empfänger das Profil gesehen hat.
+  // Takes a shared profile, either the line from the chat or the profile file.
+  // The editor opens after that. Nothing is saved until the recipient has seen the profile.
   import { onMount } from 'svelte';
   import { importShared } from './draft';
   import { dropzone } from './dropzone';
@@ -28,9 +28,9 @@
 
   async function fromFile(file: File | undefined) {
     if (!file) return;
-    // Ein Profil ist wenige Kilobyte groß; alles darüber ist sicher etwas anderes.
+    // A profile is a few kilobytes. Anything larger is surely something else.
     if (file.size > 256 * 1024) {
-      problem = `„${file.name}“ ist zu groß für ein Profil.`;
+      problem = `“${file.name}” is too large for a profile.`;
       return;
     }
     take(await file.text());
@@ -42,7 +42,7 @@
     class="win importwin"
     class:drag={dragging}
     role="dialog"
-    aria-label="Profil importieren"
+    aria-label="Import profile"
     tabindex="-1"
     {@attach dropzone({ over: (on) => (dragging = on), drop: (data) => void fromFile(data.files[0]) })}
   >
@@ -52,10 +52,10 @@
         take(text);
       }}
     >
-      <h2>Profil importieren</h2>
+      <h2>Import profile</h2>
       <p class="mut">
-        Füge den Text ein, den du bekommen hast, oder wähle die Profildatei. Danach siehst du das Profil im Editor und
-        speicherst es selbst.
+        Paste the text you received, or pick the profile file. You then see the profile in the editor and
+        save it yourself.
       </p>
       <textarea
         class="in mono"
@@ -63,13 +63,13 @@
         bind:this={area}
         bind:value={text}
         oninput={() => (problem = null)}
-        placeholder="ocdeck-profil:…"
-        aria-label="Geteiltes Profil"
+        placeholder="ocdeck-profile:…"
+        aria-label="Shared profile"
         spellcheck="false"
       ></textarea>
       {#if problem}<div class="banner err">{problem}</div>{/if}
       <div class="row">
-        <button type="button" class="btn" onclick={() => picker?.click()}>Datei wählen …</button>
+        <button type="button" class="btn" onclick={() => picker?.click()}>Choose file …</button>
         <input
           type="file"
           accept=".json,.txt,application/json,text/plain"
@@ -78,8 +78,8 @@
           onchange={(e) => void fromFile(e.currentTarget.files?.[0])}
         />
         <span class="sp"></span>
-        <button type="button" class="btn" onclick={onclose}>Abbrechen</button>
-        <button class="btn pri" disabled={!text.trim()}>Weiter</button>
+        <button type="button" class="btn" onclick={onclose}>Cancel</button>
+        <button class="btn pri" disabled={!text.trim()}>Continue</button>
       </div>
     </form>
   </div>

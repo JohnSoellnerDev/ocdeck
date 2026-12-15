@@ -1,4 +1,4 @@
-//! Debuggen im Pod (siehe `crate::debug`).
+//! Debugging in the pod (see `crate::debug`).
 
 use axum::{extract::State, Json};
 use serde_json::json;
@@ -15,12 +15,12 @@ pub(super) async fn start(State(app): State<AppState>, Json(q): Json<Scope>) -> 
     Ok(Json(debug::start(&app.oc, &app.debug, &app.forwards, &app.settings, &w).await?))
 }
 
-/// Öffnet nur den Forward, etwa wenn der Agent schon vor dem Start von ocdeck eingeschaltet war.
+/// Only opens the forward, for example when the agent was already on before ocdeck started.
 pub(super) async fn connect(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult<Session> {
     Ok(Json(app.debug.connect(&app.forwards, &app.settings, &q.workload()?)?))
 }
 
-/// Schließt nur den Forward; der Agent bleibt im Workload. Geht auch im Schreibschutz.
+/// Only closes the forward. The agent stays in the workload. Works in read-only mode too.
 pub(super) async fn disconnect(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     app.debug.disconnect(&app.forwards, &q.workload()?).await;
     ok()

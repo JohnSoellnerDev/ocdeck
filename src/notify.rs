@@ -1,16 +1,16 @@
-//! Benachrichtigungen des Betriebssystems.
+//! Notifications of the operating system.
 //!
-//! macOS: über `osascript`. Linux: über `notify-send`, falls vorhanden. Windows: als Toast über
-//! PowerShell; sie erscheinen unter dem Namen „Windows PowerShell“. Ist PowerShell gesperrt,
-//! kommt still keine Meldung.
-//! `OCDECK_NOTIFY_CMD` ersetzt das durch ein eigenes Programm (Titel und Text als Argumente).
+//! macOS uses `osascript`. Linux uses `notify-send` if it is there. Windows shows a toast through
+//! PowerShell, which appears under the name “Windows PowerShell”. If PowerShell is blocked, no
+//! notification comes, without an error.
+//! `OCDECK_NOTIFY_CMD` replaces all that with a program of your own (title and text as arguments).
 
 use std::process::Stdio;
 
 use tokio::process::Command;
 
-/// Zeigt einen Toast. Titel und Text kommen über Umgebungsvariablen herein und werden nur als Text
-/// eingesetzt: So kann kein Text das Skript verändern.
+/// Shows a toast. Title and text come in through environment variables and are only inserted as
+/// text, so no text can change the script.
 #[cfg(windows)]
 const TOAST: &str = r#"$ErrorActionPreference = 'Stop'
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
@@ -43,7 +43,7 @@ pub fn send(title: &str, body: &str) {
 
 #[cfg(target_os = "macos")]
 fn system_command(title: &str, body: &str) -> Command {
-    // Titel und Text kommen als Argumente an, nicht als Teil des Skripts: so kann kein Text das Skript verändern.
+    // Title and text arrive as arguments, not as part of the script, so no text can change the script.
     let mut c = Command::new("osascript");
     c.args([
         "-e",
@@ -74,8 +74,8 @@ fn system_command(title: &str, body: &str) -> Command {
     c
 }
 
-/// Ein Skript für `powershell -EncodedCommand`: UTF-16LE, dann Base64. So kommt es unverändert an,
-/// gleich welche Anführungszeichen darin stehen.
+/// A script for `powershell -EncodedCommand`, as UTF-16LE and then Base64. That way it arrives
+/// unchanged, whatever quotes are in it.
 #[cfg(any(windows, test))]
 fn encoded(script: &str) -> String {
     use base64::Engine;
@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn scripts_for_powershell_are_utf16_and_base64() {
-        // So rechnet auch PowerShell:[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('dir "ä"'))
+        // PowerShell computes the same with [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('dir "ä"'))
         assert_eq!(encoded("dir \"ä\""), "ZABpAHIAIAAiAOQAIgA=");
     }
 }

@@ -1,4 +1,4 @@
-# Übungs-Workloads für den lokalen Test-Cluster. Klein gehalten, damit der Server nicht leidet.
+# Demo workloads for the local practice cluster. Kept small so the server does not suffer.
 apiVersion: v1
 kind: Namespace
 metadata: {name: payments-dev}
@@ -7,7 +7,7 @@ apiVersion: v1
 kind: Namespace
 metadata: {name: payments-test}
 ---
-# Für Forwards auf Adressen außerhalb des Namespace: Pods mit unterschiedlichem Werkzeug.
+# For forwards to addresses outside the namespace. Pods with different tools.
 apiVersion: v1
 kind: Namespace
 metadata: {name: payments-ext}
@@ -98,7 +98,7 @@ spec:
       containers:
         - name: worker
           image: busybox:1.36
-          command: ["sh", "-c", "echo 'SMTP_HOST ist nicht gesetzt, Start abgebrochen'; exit 1"]
+          command: ["sh", "-c", "echo 'SMTP_HOST is not set, start aborted'; exit 1"]
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
 ---
 apiVersion: apps/v1
@@ -125,7 +125,7 @@ spec:
   selector: {app: payment-api}
   ports: [{name: http, port: 8080, targetPort: 8080}]
 ---
-# Konfiguration zum Ansehen und Vergleichen: dev und test unterscheiden sich absichtlich.
+# Config to look at and compare. dev and test differ on purpose.
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: payment-api-config, namespace: payments-dev}
@@ -147,9 +147,9 @@ metadata: {name: postgres-credentials, namespace: payments-dev}
 type: Opaque
 stringData:
   username: payments_app
-  password: uebungs-passwort
+  password: practice-password
 ---
-# toolbox hat socat (und spielt zugleich die "externe" Gegenstelle: ein Echo auf Port 7000).
+# toolbox has socat. It also plays the “external” peer, an echo on port 7000.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: toolbox, namespace: payments-ext}
@@ -174,7 +174,7 @@ spec:
   selector: {app: toolbox}
   ports: [{name: echo, port: 7000, targetPort: 7000}]
 ---
-# runner hat bash, aber kein socat.
+# runner has bash, but no socat.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: runner, namespace: payments-ext}
@@ -191,7 +191,7 @@ spec:
           command: ["sleep", "infinity"]
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 64Mi}}
 ---
-# cache hat nur nc (busybox).
+# cache has only nc (busybox).
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: cache, namespace: payments-ext}
@@ -208,7 +208,7 @@ spec:
           args: ["--save", "", "--appendonly", "no"]
           resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
 ---
-# gateway hat gar keine Shell.
+# gateway has no shell at all.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: gateway, namespace: payments-ext}
@@ -225,8 +225,8 @@ spec:
           args: ["-listen=:8080", "-text=gateway in payments-ext"]
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 32Mi}}
 ---
-# Ein Dienst mit Dateien zum Ansehen: Debian (GNU-Werkzeuge), läuft nicht als root,
-# die Konfiguration kommt schreibgeschützt aus einer ConfigMap, /app/data ist beschreibbar.
+# A service with files to look at. Debian (GNU tools), does not run as root,
+# the config comes read-only from a ConfigMap, /app/data is writable.
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: report-service-config, namespace: payments-dev}
@@ -263,11 +263,11 @@ spec:
             - -c
             - |
               mkdir -p data/reports data/cache
-              printf 'datum;umsatz;buchungen\n2026-11-28;18234.50;412\n2026-11-29;20111.00;455\n2026-11-30;17650.25;398\n' > data/reports/2026-11.csv
-              printf '# Notizen\n\nDer Export läuft jeden Morgen um 6 Uhr.\n' > data/NOTES.md
+              printf 'date;revenue;bookings\n2026-11-28;18234.50;412\n2026-11-29;20111.00;455\n2026-11-30;17650.25;398\n' > data/reports/2026-11.csv
+              printf '# Notes\n\nThe export runs every morning at 6:00 a.m.\n' > data/NOTES.md
               seq 1 400000 > data/cache/export.log
               head -c 65536 /dev/urandom > data/cache/snapshot.bin
-              echo 'Bericht wird gestartet'
+              echo 'Starting report'
               exec sleep infinity
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 64Mi}}
           volumeMounts:

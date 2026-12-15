@@ -1,4 +1,4 @@
-//! Ereignisse, die der Kern an die Oberfläche meldet (per Server-Sent Events).
+//! Events the core reports to the UI (through server-sent events).
 
 use serde::Serialize;
 
@@ -7,22 +7,22 @@ use crate::{forward::ForwardStatus, oc::CommandRecord};
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
-    /// Ein `oc`-Befehl wurde gestartet oder ist fertig.
+    /// An `oc` command started or finished.
     Command(CommandRecord),
-    /// Der Zustand eines Port-Forwards hat sich geändert.
+    /// The state of a port forward changed.
     Forward(ForwardStatus),
-    /// Profile wurden geändert; die Oberfläche lädt sie neu.
+    /// Profiles changed. The UI reloads them.
     Profiles,
-    /// Einstellungen wurden geändert.
+    /// Settings changed.
     Settings,
-    /// Eine Debug-Sitzung hat sich geändert, etwa weil sich die IDE verbunden hat.
+    /// A debug session changed, for example because the IDE connected.
     Debug,
-    /// Ein lokaler Start hat sich geändert, etwa weil die App auf dem Rechner jetzt antwortet.
+    /// A local run changed, for example because the app on the machine now answers.
     Local,
-    /// Ein Problem, das der Nutzer erfahren soll, z. B. dass ein Forward dauerhaft unterbrochen ist.
+    /// A problem the user should hear about, for example that a forward is down for good.
     Notice { text: String },
-    /// Die Oberfläche war zu langsam und hat Ereignisse verpasst; sie lädt alles neu. Das geht nicht
-    /// an alle, sondern nur an die eine Verbindung, die zurückgefallen ist (siehe `server`).
+    /// The UI was too slow and missed events, so it reloads everything. This goes only to the one
+    /// connection that fell behind, not to all (see `server`).
     Resync,
 }
 

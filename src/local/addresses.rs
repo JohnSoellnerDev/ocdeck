@@ -1,4 +1,4 @@
-//! Adressen anderer Dienste: Sie zeigen lokal auf einen Forward, nur Kafka behält seine Namen.
+//! Addresses of other services. Locally they point to a forward. Only Kafka keeps its names.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -7,14 +7,14 @@ use serde_json::Value;
 use super::{paths::rewritable, Draft, HostRoute, Inputs, Link, Missing};
 use crate::kube::{self, list, port_at, text};
 
-/// Endungen von Variablen, die einen Host nennen; der Port dazu steht in `<PREFIX>_PORT` (siehe
+/// Endings of variables that name a host. The port for it is in `<PREFIX>_PORT` (see
 /// `host_port_pairs`).
 const HOST_SUFFIXES: &[&str] = &["_HOST", "_HOSTNAME", "_SERVER", "_ADDR", "_ADDRESS"];
-/// Ports darunter könnte ocdeck auf dem Rechner nicht öffnen; eine Adresse von Kafka mit einem
-/// solchen Port bekommt deshalb einen Forward wie jede andere statt einer Route.
+/// ocdeck could not open ports below this on the machine. So a Kafka address with such a port
+/// gets a forward like any other address instead of a route.
 const FIRST_UNPRIVILEGED_PORT: u16 = 1024;
 
-/// Eine Adresse von Kafka in der Konfiguration: Service, Port und der Name, wie er dasteht.
+/// A Kafka address in the configuration, with service, port and the name as written.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct KafkaUse {
     namespace: String,
@@ -23,28 +23,28 @@ struct KafkaUse {
     host: String,
 }
 
-/// Ein Service, auf den ein Hostname zeigt.
+/// A service that a hostname points to.
 struct ServiceName {
     namespace: String,
     name: String,
-    /// Der Hostname ist mit `.svc` geschrieben, meint also sicher einen Service, auch in einem
-    /// anderen Namespace; nur dann holt ocdeck einen Service nach, den es noch nicht kennt.
+    /// The hostname is written with `.svc`, so it surely means a service, also in another
+    /// namespace. Only then does ocdeck fetch a service it doesn't know yet.
     explicit: bool,
 }
 
-/// Die Forwards des lokalen Starts und was ocdeck dafür über die Services weiß.
+/// The forwards of the local run and what ocdeck knows about the services for them.
 pub(super) struct Forwards<'a> {
     namespace: &'a str,
     services: &'a HashMap<(String, String), Value>,
     local_port: &'a mut dyn FnMut(&str, &str, u16) -> u16,
-    /// Je Forward die Variablen, deren Adressen über ihn gehen.
+    /// For each forward, the variables whose addresses go through it.
     pub(super) links: BTreeMap<Link, BTreeSet<String>>,
-    /// Adressen von Kafka; sie bleiben stehen und bekommen Routen (siehe `route_kafka`).
+    /// Kafka addresses. They stay as they are and get routes (see `route_kafka`).
     kafka: BTreeSet<KafkaUse>,
-    /// Adressen, die stehen bleiben, als (Host, Port), mit den Variablen, die sie nennen. Liegt eine
-    /// Route darauf, nutzen diese Variablen deren Forward.
+    /// Addresses that stay as they are, as (host, port), with the variables that name them. If a
+    /// route lies on one, these variables use the route's forward.
     kept: BTreeMap<(String, u16), BTreeSet<String>>,
-    /// Namen aus dem Cluster, die die App behält (Kafka), mit ihrem Ziel; `route_kafka` legt sie an.
+    /// Names from the cluster that the app keeps (Kafka), with their target. `route_kafka` creates them.
     pub(super) hosts: Vec<HostRoute>,
 }
 
@@ -61,13 +61,13 @@ impl<'a> Forwards<'a> {
         }
     }
 
-    /// Die Ports des Services, falls ocdeck ihn kennt.
+    /// The service's ports, if ocdeck knows the service.
     fn ports(&self, s: &ServiceName) -> Option<Vec<u16>> {
         let svc = self.services.get(&(s.namespace.clone(), s.name.clone()))?;
         Some(list(svc, "/spec/ports").filter_map(|p| port_at(p, "/port")).collect())
     }
 
-    /// Der Service, auf den ein Hostname im Cluster zeigt. `bare`: auch ein Name ohne Namespace zählt.
+    /// The service a hostname points to in the cluster. With `bare`, a name without a namespace counts too.
     fn resolve(&self, host: &str, bare: bool) -> Option<ServiceName> {
         let labels: Vec<&str> = host.split('.').collect();
         let (name, namespace, explicit) = match labels.as_slice() {
@@ -79,8 +79,8 @@ impl<'a> Forwards<'a> {
         Some(ServiceName { namespace: namespace.to_string(), name: name.to_string(), explicit })
     }
 
-    /// Der Forward zu `service` oder, mit `pod`, zu einem einzelnen Pod dahinter, für die Variablen
-    /// `vars`. Er kommt in den Plan.
+    /// The forward to `service` or, with `pod`, to a single pod behind it, for the variables
+    /// `vars`. It goes into the plan.
     fn forward<'v>(&mut self, namespace: &str, service: &str, port: u16, pod: Option<&str>, vars: impl IntoIterator<Item = &'v str>) -> Link {
         let local_port = (self.local_port)(namespace, &Link::target_of(service, pod), port);
         let link = Link { namespace: namespace.to_string(), service: service.to_string(), port, local_port, pod: pod.map(str::to_string) };
@@ -88,8 +88,8 @@ impl<'a> Forwards<'a> {
         link
     }
 
-    /// Schreibt Adressen von Services auf `localhost:<Port des Forwards>` um. Adressen von Kafka
-    /// bleiben stehen (siehe `route_kafka`). `var` ist die Variable mit dem Text; ohne steht er in einer Datei.
+    /// Rewrites addresses of services to `localhost:<port of the forward>`. Kafka addresses
+    /// stay as they are (see `route_kafka`). `var` is the variable with the text. Without it, the text is in a file.
     fn rewrite(&mut self, s: &str, var: Option<&str>, missing: &mut Missing) -> String {
         let mut out = String::with_capacity(s.len());
         let mut i = 0;
@@ -123,8 +123,8 @@ impl<'a> Forwards<'a> {
         out
     }
 
-    /// Der lokale Port für `host` mit `port` dahinter, falls er einen Service meint. `before` ist,
-    /// was davor steht (etwa `http://`).
+    /// The local port for `host` with `port` after it, if it means a service. `before` is
+    /// what comes before it (like `http://`).
     fn local_address(&mut self, host: &str, port: Option<u16>, before: &str, var: Option<&str>, missing: &mut Missing) -> Option<u16> {
         let bare = before.ends_with("//") || before.ends_with('@') || port.is_some();
         let host = host.trim_end_matches('.');
@@ -150,11 +150,11 @@ impl<'a> Forwards<'a> {
         Some(self.forward(&service.namespace, &service.name, wanted, None, var).local_port)
     }
 
-    /// Die Namen von Kafka mit ihrem Ziel: der Service, wie er in der Konfiguration steht, und die
-    /// Broker dahinter. Kafka nennt dem Client nach dem ersten Kontakt die Broker mit ihrem Namen im
-    /// Cluster (`kafka-0.kafka-brokers.ns.svc`); das sind die Pods mit `hostname` und `subdomain`
-    /// (StatefulSet mit Headless-Service), also gehen alle üblichen Schreibweisen dieser Namen an sie.
-    /// Den Forward hinter einer Route nutzen die Variablen, die Host und Port der Route nennen.
+    /// The Kafka names with their targets. These are the service as written in the configuration and
+    /// the brokers behind it. After the first contact, Kafka gives the client the brokers by their name
+    /// in the cluster (`kafka-0.kafka-brokers.ns.svc`). These are the pods with `hostname` and
+    /// `subdomain` (StatefulSet with a headless service), so all common spellings of these names go to them.
+    /// The variables that name a route's host and port use the forward behind the route.
     fn route_kafka(&mut self, pods: &HashMap<(String, String), Vec<Value>>, missing: &mut Missing) {
         let services = self.services;
         let mut routes: BTreeSet<HostRoute> = BTreeSet::new();
@@ -189,8 +189,8 @@ impl<'a> Forwards<'a> {
 }
 
 impl Draft<'_> {
-    /// Adressen anderer Dienste in Variablen und Dateien: auf localhost mit Forward. Kafka behält
-    /// seine Namen und bekommt dafür Routen.
+    /// Addresses of other services in variables and files go to localhost with a forward. Kafka keeps
+    /// its names and gets routes for them.
     pub(super) fn addresses(&mut self) {
         let paired = self.host_port_pairs();
         let missing = &mut self.report.missing;
@@ -208,12 +208,12 @@ impl Draft<'_> {
         self.forwards.route_kafka(self.inputs.pods, missing);
     }
 
-    /// Variablen wie `DB_HOST=postgres` mit `DB_PORT=5432` daneben: Der Host wird `localhost`, der
-    /// Port der des Forwards. Liefert die Namen der Variablen, die damit fertig sind.
+    /// Variables like `DB_HOST=postgres` with `DB_PORT=5432` next to them. The host becomes `localhost`
+    /// and the port becomes the forward's port. Returns the names of the variables this finished.
     fn host_port_pairs(&mut self) -> BTreeSet<String> {
         let mut done: BTreeMap<String, String> = BTreeMap::new();
-        // Nennen mehrere Variablen den Host zu einem Port (`DB_HOST`, `DB_SERVER` …), gilt für den
-        // Port die erste in der Reihenfolge von `HOST_SUFFIXES`.
+        // If several variables name the host for one port (`DB_HOST`, `DB_SERVER` …), the first one
+        // in the order of `HOST_SUFFIXES` sets the port.
         for suffix in HOST_SUFFIXES {
             for (name, host) in &self.vars {
                 let Some(prefix) = name.strip_suffix(suffix) else { continue };
@@ -222,8 +222,8 @@ impl Draft<'_> {
                 let port_var = format!("{prefix}_PORT");
                 let port = self.vars.get(&port_var).and_then(|p| p.value.trim().parse::<u16>().ok()).filter(|p| ports.contains(p));
                 let Some(port) = port else {
-                    let service = if host.secret { "einen Dienst".to_string() } else { format!("den Dienst {}", service.name) };
-                    self.report.note(name.clone(), format!("zeigt auf {service}, der Port dazu ist unklar; nicht umgeschrieben"));
+                    let service = if host.secret { "a service".to_string() } else { format!("the service {}", service.name) };
+                    self.report.note(name.clone(), format!("points to {service}, but its port is unclear, so it is not rewritten"));
                     continue;
                 };
                 let sets_port = !done.contains_key(&port_var);
@@ -248,17 +248,17 @@ fn is_host_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'
 }
 
-/// Der Eintrag, zu dem eine Adresse gehört: die Zeile davor, in Optionen und JSON nur der letzte
-/// Eintrag (`-Da=1 -Db=host:1` gehört zu `-Db`).
+/// The entry an address belongs to. That is the line before it, or in options and JSON only the last
+/// entry (`-Da=1 -Db=host:1` belongs to `-Db`).
 fn key_before(before: &str) -> &str {
     let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
     let cut = [" -", ",\"", "{\""].iter().filter_map(|sep| line.rfind(sep)).max().unwrap_or(0);
     &line[cut..]
 }
 
-/// Ist eine Adresse die von Kafka? Am Namen der Variablen oder der Property (`…KAFKA…`,
-/// `bootstrap-servers`, `brokers`) oder am Namen des Services. Mit Schema nur die von Kafka
-/// (`SSL://…`); eine URL wie `http://kafka-ui/` ist kein Broker.
+/// Is an address one of Kafka's? The name of the variable or the property tells (`…KAFKA…`,
+/// `bootstrap-servers`, `brokers`), or the name of the service. With a scheme, only Kafka's schemes
+/// count (`SSL://…`). A URL like `http://kafka-ui/` is not a broker.
 fn is_kafka(hint: &str, before: &str, service: &str) -> bool {
     if let Some(head) = before.strip_suffix("://") {
         let scheme = head.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("").to_ascii_uppercase();
@@ -273,7 +273,7 @@ fn is_kafka(hint: &str, before: &str, service: &str) -> bool {
     says(hint) || says(key_before(before)) || service.to_ascii_lowercase().contains("kafka")
 }
 
-/// Der Port der Broker: der Zielport des Services, benannte Ports über die Container des Pods.
+/// The brokers' port. It is the service's target port, with named ports looked up in the pod's containers.
 fn broker_port(service: Option<&Value>, port: u16, pod: &Value) -> u16 {
     service.and_then(|s| kube::target_port(s, port)).and_then(|t| t.resolve(kube::pod_ports(pod))).unwrap_or(port)
 }
@@ -295,7 +295,7 @@ mod tests {
         p.links.keys().find(|l| l.service == service).unwrap()
     }
 
-    /// Die Variablen, deren Adressen über einen Forward zu `service` gehen.
+    /// The variables whose addresses go through a forward to `service`.
     fn users<'a>(p: &'a Plan, service: &str) -> BTreeSet<&'a str> {
         p.links.iter().filter(|(l, _)| l.service == service).flat_map(|(_, vars)| vars.iter().map(String::as_str)).collect()
     }
@@ -306,24 +306,24 @@ mod tests {
         let shipping = link(&p, "shipping-api");
         assert_eq!(shipping.port, 80);
         assert_eq!(value(&p, "SHIPPING_URL"), format!("http://localhost:{}/api", shipping.local_port));
-        // Die Datei, die ihn auch nennt, ist keine Variable.
+        // The file that names it too is not a variable.
         assert_eq!(users(&p, "shipping-api"), BTreeSet::from(["SHIPPING_URL"]));
         let ledger = link(&p, "ledger");
         assert_eq!((ledger.namespace.as_str(), ledger.port), ("payments", 8080));
         assert_eq!(value(&p, "LEDGER_URL"), format!("http://localhost:{}/v1", ledger.local_port));
         assert!(var(&p, "LEDGER_URL").unwrap().changed);
-        // Ein Name ohne Adresse drumherum ist keine Adresse, eine fremde Domain auch nicht.
+        // A name without an address around it is not an address. Neither is a foreign domain.
         assert_eq!(value(&p, "APP_NAME"), "shipping-api");
         assert_eq!(value(&p, "DOCS"), "https://shipping-api.example.com/docs");
-        // Host und Port getrennt.
+        // Host and port in separate variables.
         let redis = link(&p, "redis");
         assert_eq!(value(&p, "REDIS_HOST"), "localhost");
         assert_eq!(value(&p, "REDIS_PORT"), redis.local_port.to_string());
         assert_eq!(users(&p, "redis"), BTreeSet::from(["REDIS_HOST", "REDIS_PORT"]));
-        // Ein Service in einem anderen Namespace, den ocdeck noch nicht kennt, wird nachgefragt.
+        // ocdeck asks for a service in another namespace that it doesn't know yet.
         assert!(p.missing.services.contains(&("other".to_string(), "nowhere".to_string())));
         assert_eq!(value(&p, "UNKNOWN_URL"), "http://nowhere.other.svc:9000");
-        // In Dateien ebenso.
+        // The same in files.
         let yml = p.files.iter().find(|f| f.pod_path == "/config/application.yml").unwrap();
         assert!(String::from_utf8_lossy(&yml.content).contains(&format!("url: http://localhost:{}", shipping.local_port)));
     }
@@ -367,7 +367,7 @@ mod tests {
             {"name": "KAFKA_DIRECT", "value": "kafka-0.kafka-brokers.shop.svc:9443"}
         ]));
         let p = kafka_plan(&workload, &services, &pods);
-        // Der Name bleibt, auch mit Schema von Kafka; eine URL und eine andere Adresse daneben gehen auf localhost.
+        // The name stays, also with a Kafka scheme. A URL and another address next to it go to localhost.
         let bootstrap = var(&p, "SPRING_KAFKA_BOOTSTRAP_SERVERS").unwrap();
         assert_eq!(bootstrap.value, "kafka-bootstrap.shop.svc:9093");
         assert!(!bootstrap.changed);
@@ -376,7 +376,7 @@ mod tests {
         assert!(value(&p, "UI_URL").starts_with("http://localhost:"), "{}", value(&p, "UI_URL"));
         let jto = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
         assert!(jto.value.contains("-Ddb.address=localhost:"), "{}", jto.value);
-        // Der Agent kommt dazu; der Wert im Pod steht daneben.
+        // The agent is added. The value in the pod is kept next to it.
         assert!(jto.value.ends_with(" -javaagent:/l/ocdeck-hosts.jar=/l/hosts.txt"), "{}", jto.value);
         assert_eq!(jto.pod_value.as_deref(), Some("-Dkafka.enabled=1 -Ddb.address=postgres:5432"));
 
@@ -388,12 +388,12 @@ mod tests {
             ("kafka-1.kafka-brokers.shop.svc", 9443, "pod/kafka-1".to_string()),
             ("kafka-1.kafka-brokers.shop.svc.cluster.local", 9443, "pod/kafka-1".to_string()),
         ] {
-            assert!(hosts.contains(&want), "{want:?} fehlt in {hosts:?}");
+            assert!(hosts.contains(&want), "{want:?} is missing from {hosts:?}");
         }
         assert!(p.links.keys().any(|l| l.pod.as_deref() == Some("kafka-0") && l.port == 9443 && l.service == "kafka-brokers"));
         assert!(p.missing.pods.is_empty());
-        // Einen Forward nutzen die Variablen, die Host und Port seiner Route nennen: den zum Service und
-        // den zu einem Broker.
+        // The variables that name the host and port of a forward's route use that forward. This holds
+        // for the forward to the service and for the one to a broker.
         assert_eq!(users(&p, "kafka-bootstrap"), BTreeSet::from(["OTHER_BROKERS", "SPRING_KAFKA_BOOTSTRAP_SERVERS"]));
         let broker = |pod: &str| p.links.iter().find(|(l, _)| l.pod.as_deref() == Some(pod)).map(|(_, vars)| vars.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(broker("kafka-0"), Some(vec!["KAFKA_DIRECT"]));
@@ -407,7 +407,7 @@ mod tests {
         let p = kafka_plan(&workload, &services, &HashMap::new());
         assert!(p.missing.pods.contains(&("shop".to_string(), "kafka-bootstrap".to_string())));
         assert_eq!(p.hosts.len(), 1);
-        // Im Pod gab es JAVA_TOOL_OPTIONS nicht: neu.
+        // The pod had no JAVA_TOOL_OPTIONS, so it is new.
         let jto = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
         assert!(jto.changed && jto.pod_value.is_none(), "{jto:?}");
     }
@@ -423,8 +423,8 @@ mod tests {
         let inputs = Inputs { namespace: "shop", workload: &workload, container, configmaps: &HashMap::new(), secrets: &secrets, services: &services, pods: &pods };
         let p = plan(&inputs, &at_l(), &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
         let note = |name: &str| p.notes.iter().find(|n| n.about == name).map(|n| n.text.as_str());
-        assert_eq!(note("DB_HOST"), Some("zeigt auf den Dienst postgres, der Port dazu ist unklar; nicht umgeschrieben"));
-        assert_eq!(note("STORE_HOST"), Some("zeigt auf einen Dienst, der Port dazu ist unklar; nicht umgeschrieben"));
+        assert_eq!(note("DB_HOST"), Some("points to the service postgres, but its port is unclear, so it is not rewritten"));
+        assert_eq!(note("STORE_HOST"), Some("points to a service, but its port is unclear, so it is not rewritten"));
     }
 
     #[test]
@@ -441,7 +441,7 @@ mod tests {
             {"name": "KAFKA_BROKERS", "value": "kafka-bootstrap:9093"}
         ]));
         let p = kafka_plan(&workload, &services, &pods);
-        // Ohne -D-Optionen fällt sie erst weg; mit dem Agenten bleibt sie die aus dem Pod.
+        // Without -D options it drops out at first. With the agent it stays the one from the pod.
         let jto = var(&p, "JAVA_TOOL_OPTIONS").unwrap();
         assert_eq!((jto.origin.clone(), jto.pod_value.as_deref()), (Origin::Workload, Some("-Xmx1g")));
         assert!(jto.value.starts_with("-javaagent:"), "{}", jto.value);

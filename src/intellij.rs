@@ -1,14 +1,14 @@
-//! Run-Konfigurationen für IntelliJ: ein Klick auf Run oder Debug startet den Dienst lokal mit
-//! der Konfiguration aus dem Cluster.
+//! Run configurations for IntelliJ. One click on Run or Debug runs the service locally with the
+//! configuration from the cluster.
 //!
-//! ocdeck legt zwei Dateien in `.run/` des Projekts:
-//! - eine „Application“-Konfiguration für die Hauptklasse; ihre Umgebungsvariablen kommen aus der
-//!   Env-Datei von ocdeck (IntelliJ liest sie bei jedem Start, ab 2023.3),
-//! - eine Shell-Konfiguration, die die erste vor dem Start aufruft: `ocdeck local <name>` holt die
-//!   Werte frisch aus dem Cluster, öffnet die Forwards und leitet auf Wunsch den Verkehr um.
+//! ocdeck puts two files into the project's `.run/`:
+//! - an “Application” configuration for the main class. Its environment variables come from
+//!   ocdeck's env file (IntelliJ reads it on every start, since 2023.3).
+//! - a shell configuration that the first one calls before it starts. `ocdeck local <name>` fetches
+//!   fresh values from the cluster, opens the forwards and redirects traffic if asked to.
 //!
-//! Beide enthalten Pfade dieses Rechners und gehören deshalb nicht ins Repository; ocdeck trägt sie
-//! in `.git/info/exclude` ein. Werte stehen nur in der Env-Datei im Ordner von ocdeck.
+//! Both hold paths of this machine, so they don't belong in the repository. ocdeck adds them to
+//! `.git/info/exclude`. Values are only in the env file in ocdeck's folder.
 
 use std::{
     fs, io,
@@ -19,37 +19,37 @@ use serde::Serialize;
 
 use crate::Error;
 
-/// Was ocdeck in einem Projekt gefunden hat.
+/// What ocdeck found in a project.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Project {
-    /// Klasse mit `main`, z. B. `com.example.orders.OrdersApplication`.
+    /// Class with `main`, for example `com.example.orders.OrdersApplication`.
     pub main_class: String,
-    /// Modul in IntelliJ (bei Maven die artifactId).
+    /// Module in IntelliJ (the artifactId for Maven).
     pub module: String,
 }
 
-/// Ordner, die beim Suchen nach der Hauptklasse nicht interessieren.
+/// Folders that don't matter when searching for the main class.
 const SKIP_DIRS: &[&str] = &[".git", ".idea", ".run", ".gradle", ".mvn", "target", "build", "out", "node_modules", "dist", "bin"];
-/// So viele Quelltexte liest ocdeck höchstens: In einem sehr großen Repository soll die Suche nach
-/// der Hauptklasse nicht ewig dauern.
+/// ocdeck reads at most this many source files. In a huge repository the search for the main
+/// class should not take forever.
 const MAX_FILES: usize = 40_000;
-/// So tief sucht ocdeck nach Quelltexten: genug für `modul/src/main/java/` und ein tiefes Paket,
-/// ohne sich in tiefen Ordnerbäumen zu verlieren.
+/// ocdeck searches this deep for source files. That is enough for `module/src/main/java/` and a deep
+/// package, without getting lost in deep folder trees.
 const MAX_DEPTH: usize = 14;
-/// Größere Quelltexte liest ocdeck nicht: Eine Hauptklasse ist klein, so große Dateien sind meist
-/// erzeugt.
+/// ocdeck doesn't read larger source files. A main class is small, and files this large are mostly
+/// generated.
 const MAX_SOURCE: u64 = 512 * 1024;
 
-/// Sucht die Hauptklasse (bevorzugt mit `@SpringBootApplication`) und ihr Modul. `hint` ist der
-/// Name des Dienstes; passt ein Kandidat dazu, gewinnt er.
+/// Finds the main class (preferring one with `@SpringBootApplication`) and its module. `hint` is the
+/// name of the service. A candidate that matches it wins.
 pub async fn detect(project: PathBuf, hint: String) -> Result<Project, Error> {
-    // Das liest viele Dateien; die Laufzeit soll derweil anderes erledigen.
+    // This reads many files. The runtime should do other work in the meantime.
     tokio::task::spawn_blocking(move || scan(&project, &hint)).await.map_err(|e| Error::io(e.to_string()))?
 }
 
 fn scan(project: &Path, hint: &str) -> Result<Project, Error> {
     if !project.is_dir() {
-        return Err(Error::invalid(format!("{} ist kein Ordner.", project.display())));
+        return Err(Error::invalid(format!("{} is not a folder.", project.display())));
     }
     let mut sources = Vec::new();
     collect_sources(project, 0, &mut sources);
@@ -70,7 +70,7 @@ fn scan(project: &Path, hint: &str) -> Result<Project, Error> {
     }
     let mut candidates = if spring.is_empty() { plain } else { spring };
     if candidates.is_empty() {
-        return Err(Error::invalid("Im Projekt gibt es keine Klasse mit main-Methode unter src/main."));
+        return Err(Error::invalid("The project has no class with a main method under src/main."));
     }
     let wanted = simple(hint);
     candidates.sort_by_key(|(class, module)| {
@@ -87,7 +87,7 @@ fn scan(project: &Path, hint: &str) -> Result<Project, Error> {
     Ok(Project { main_class, module })
 }
 
-/// Kleinbuchstaben und Ziffern, damit `orders-api`, `OrdersApi` und `orders_api` gleich aussehen.
+/// Lowercase letters and digits, so `orders-api`, `OrdersApi` and `orders_api` look the same.
 fn simple(s: &str) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
@@ -116,7 +116,7 @@ fn collect_sources(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Voller Name der Klasse in der Datei. Kotlin legt `fun main` einer Datei `X.kt` in die Klasse `XKt`.
+/// Full name of the class in the file. Kotlin puts `fun main` of a file `X.kt` into the class `XKt`.
 fn main_class(path: &Path, text: &str) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy().to_string();
     let package = text
@@ -133,8 +133,8 @@ fn main_class(path: &Path, text: &str) -> Option<String> {
     })
 }
 
-/// Das Modul in IntelliJ: aus `.idea/modules.xml`, wenn es die Datei gibt, sonst die artifactId der
-/// nächsten pom.xml (bei Gradle der Ordnername mit `.main`).
+/// The module in IntelliJ. It comes from `.idea/modules.xml` if that file exists, otherwise it is the
+/// artifactId of the nearest pom.xml (for Gradle the folder name with `.main`).
 fn module_of(project: &Path, source: &Path) -> String {
     let mut dir = source.parent();
     while let Some(d) = dir {
@@ -158,7 +158,7 @@ fn module_of(project: &Path, source: &Path) -> String {
     project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
-/// Ein Modul aus `.idea/modules.xml`, dessen `.iml` in `dir` liegt.
+/// A module from `.idea/modules.xml` whose `.iml` is in `dir`.
 fn iml_module(project: &Path, dir: &Path) -> Option<String> {
     let modules = fs::read_to_string(project.join(".idea/modules.xml")).ok()?;
     let relative = dir.strip_prefix(project).ok()?.to_string_lossy().replace('\\', "/");
@@ -170,7 +170,7 @@ fn iml_module(project: &Path, dir: &Path) -> Option<String> {
     })
 }
 
-/// Die artifactId eines Maven-Projekts, nicht die seines Eltern-Projekts.
+/// The artifactId of a Maven project, not the one of its parent project.
 fn artifact_id(pom: &str) -> Option<String> {
     let mut text = pom.to_string();
     while let (Some(a), Some(b)) = (text.find("<!--"), text.find("-->")) {
@@ -193,15 +193,15 @@ fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// Ein Wort für die Shell, in einfachen Anführungszeichen.
+/// A word for the shell, in single quotes.
 fn shell_word(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Der Befehl, den IntelliJ vor dem Start ausführt: `ocdeck local` mit demselben Ordner und
-/// demselben `oc` wie dieses ocdeck, damit er dessen Einstellungen und Anmeldung trifft.
+/// The command IntelliJ runs before the start. It is `ocdeck local` with the same folder and the same
+/// `oc` as this ocdeck, so it finds this ocdeck's settings and login.
 pub fn prepare_command(config_dir: &Path, oc: &str, id: &str) -> Result<String, Error> {
-    let exe = cli_path().ok_or_else(|| Error::invalid("Für IntelliJ braucht es den Befehl ocdeck (cargo install …); er ist nicht zu finden."))?;
+    let exe = cli_path().ok_or_else(|| Error::invalid("IntelliJ needs the ocdeck command (cargo install …). It can't be found."))?;
     let mut parts = vec![shell_word(&exe.display().to_string())];
     parts.push("--config-dir".into());
     parts.push(shell_word(&config_dir.display().to_string()));
@@ -214,7 +214,7 @@ pub fn prepare_command(config_dir: &Path, oc: &str, id: &str) -> Result<String, 
     Ok(parts.join(" "))
 }
 
-/// Das Kommandozeilenprogramm `ocdeck`: dieses Programm, außer es ist die Fenster-Hülle.
+/// The command line program `ocdeck`. That is this program, unless it is the desktop app.
 fn cli_path() -> Option<PathBuf> {
     let me = std::env::current_exe().ok();
     let is_cli = me.as_ref().is_some_and(|p| {
@@ -227,9 +227,9 @@ fn cli_path() -> Option<PathBuf> {
     resolve_program("ocdeck").or_else(|| dirs::home_dir().map(|h| h.join(".cargo/bin/ocdeck")).filter(|p| p.is_file()))
 }
 
-/// Ein Programm als absoluter Pfad: wie angegeben, falls es einer ist, sonst über PATH. Links bleiben
-/// stehen: Ihr Ziel kann mit einem Update wechseln (etwa bei Homebrew), und der Pfad landet in der
-/// Run-Konfiguration.
+/// A program as an absolute path. It is taken as given if it is one, otherwise found through PATH.
+/// Links stay as they are. Their target can change with an update (with Homebrew, for example), and
+/// the path ends up in the run configuration.
 fn resolve_program(name: &str) -> Option<PathBuf> {
     let given = Path::new(name);
     if given.components().count() > 1 {
@@ -241,8 +241,8 @@ fn resolve_program(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Die Env-Datei aus Namen und Werten. IntelliJs Leser kennt keine Escapes: Jeder Wert steht in
-/// doppelten Anführungszeichen, das letzte schließt ihn ab; Kommentare dürfen kein `=` enthalten.
+/// The env file from names and values. IntelliJ's reader knows no escapes. Every value is in double
+/// quotes, and the last quote ends it. Comments must not contain `=`.
 pub fn env_file<'a>(header: &str, vars: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
     let mut out = String::new();
     for line in header.lines() {
@@ -250,46 +250,46 @@ pub fn env_file<'a>(header: &str, vars: impl IntoIterator<Item = (&'a str, &'a s
         out.push_str(&line.replace('=', ":"));
         out.push('\n');
     }
-    // `local::plan` hat solche Variablen schon als übersprungen gemeldet; hier nur, damit die Datei nie bricht.
+    // `local::plan` already reported such variables as skipped. This is only here so the file never breaks.
     for (name, value) in vars.into_iter().filter(|(name, value)| env_problem(name, value).is_none()) {
         out.push_str(&format!("{name}=\"{value}\"\n"));
     }
     out
 }
 
-/// Warum eine Variable nicht in die Env-Datei passt: Ein Wert darf nicht über mehrere Zeilen gehen,
-/// und ein Name nicht enthalten, woran der Leser Name, Wert und Kommentar erkennt.
+/// Why a variable doesn't fit into the env file. A value must not span several lines, and a name must
+/// not contain what the reader uses to tell name, value and comment apart.
 pub fn env_problem(name: &str, value: &str) -> Option<&'static str> {
     if name.is_empty() || name.contains(['=', '\n', '\r', ' ', '#']) {
-        Some("der Name passt nicht in die Env-Datei")
+        Some("the name doesn't fit into the env file")
     } else if value.contains(['\n', '\r']) {
-        Some("mehrzeilig, passt nicht in die Env-Datei")
+        Some("spans several lines, doesn't fit into the env file")
     } else {
         None
     }
 }
 
 pub struct RunConfig<'a> {
-    /// Kennung des lokalen Starts, z. B. `orders-api`.
+    /// ID of the local run, for example `orders-api`.
     pub id: &'a str,
     pub main_class: &'a str,
     pub module: &'a str,
     pub env_file: &'a str,
-    /// Der Befehl, der vor dem Start läuft.
+    /// The command that runs before the start.
     pub prepare: &'a str,
 }
 
-/// So heißt die „Application“-Konfiguration eines lokalen Starts in IntelliJ.
+/// The name of a local run's “Application” configuration in IntelliJ.
 pub fn app_name(id: &str) -> String {
     format!("{id} (ocdeck)")
 }
 
 fn prepare_name(id: &str) -> String {
-    format!("ocdeck: {id} vorbereiten")
+    format!("ocdeck: prepare {id}")
 }
 
 impl RunConfig<'_> {
-    /// Die „Application“-Konfiguration: erst bauen, dann vorbereiten, dann starten.
+    /// The “Application” configuration. It builds first, then prepares, then starts.
     pub fn application(&self) -> String {
         format!(
             r#"<component name="ProjectRunConfigurationManager">
@@ -315,8 +315,8 @@ impl RunConfig<'_> {
         )
     }
 
-    /// Die Shell-Konfiguration, die `ocdeck local` aufruft. Als Schritt vor dem Start läuft sie
-    /// ohne Terminal; IntelliJ wartet auf ihr Ende und startet nur, wenn sie mit 0 endet.
+    /// The shell configuration that calls `ocdeck local`. As a step before the start it runs
+    /// without a terminal. IntelliJ waits for it to end and only starts if it exits with 0.
     pub fn prepare(&self) -> String {
         format!(
             r#"<component name="ProjectRunConfigurationManager">
@@ -343,15 +343,21 @@ impl RunConfig<'_> {
     }
 }
 
-/// Dateinamen der beiden Konfigurationen in `.run/`.
+/// File names of the two configurations in `.run/`.
 fn file_names(id: &str) -> (String, String) {
-    (format!("ocdeck-{id}.run.xml"), format!("ocdeck-{id}-vorbereiten.run.xml"))
+    (format!("ocdeck-{id}.run.xml"), format!("ocdeck-{id}-prepare.run.xml"))
 }
 
-/// Zeile in `.git/info/exclude`, die die Konfigurationen von ocdeck aus Git heraushält.
+/// The file name the prepare configuration had while ocdeck was in German. `write` and `remove`
+/// delete it, so a project set up before keeps no stale copy.
+fn old_prepare_file_name(id: &str) -> String {
+    format!("ocdeck-{id}-vorbereiten.run.xml")
+}
+
+/// Line in `.git/info/exclude` that keeps ocdeck's configurations out of Git.
 const EXCLUDE: &str = "/.run/ocdeck-*.run.xml";
 
-/// Schreibt beide Konfigurationen ins Projekt und hält sie aus Git heraus. Liefert ihre Pfade.
+/// Writes both configurations into the project and keeps them out of Git. Returns their paths.
 pub fn write(project: &Path, config: &RunConfig) -> io::Result<Vec<PathBuf>> {
     let dir = project.join(".run");
     fs::create_dir_all(&dir)?;
@@ -359,6 +365,7 @@ pub fn write(project: &Path, config: &RunConfig) -> io::Result<Vec<PathBuf>> {
     let paths = vec![dir.join(app), dir.join(prepare)];
     fs::write(&paths[0], config.application())?;
     fs::write(&paths[1], config.prepare())?;
+    let _ = fs::remove_file(dir.join(old_prepare_file_name(config.id)));
     if let Some(git) = git_dir(project) {
         let exclude = git.join("info").join("exclude");
         let current = fs::read_to_string(&exclude).unwrap_or_default();
@@ -368,7 +375,7 @@ pub fn write(project: &Path, config: &RunConfig) -> io::Result<Vec<PathBuf>> {
             if !next.is_empty() && !next.ends_with('\n') {
                 next.push('\n');
             }
-            next.push_str("# ocdeck: Run-Konfigurationen mit Pfaden dieses Rechners\n");
+            next.push_str("# ocdeck: run configurations with paths of this machine\n");
             next.push_str(EXCLUDE);
             next.push('\n');
             fs::write(&exclude, next)?;
@@ -377,14 +384,15 @@ pub fn write(project: &Path, config: &RunConfig) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-/// Entfernt die Konfigurationen wieder.
+/// Removes the configurations again.
 pub fn remove(project: &Path, id: &str) {
     let (app, prepare) = file_names(id);
     let _ = fs::remove_file(project.join(".run").join(app));
     let _ = fs::remove_file(project.join(".run").join(prepare));
+    let _ = fs::remove_file(project.join(".run").join(old_prepare_file_name(id)));
 }
 
-/// Der Git-Ordner des Projekts; bei einem Worktree steht sein Pfad in der Datei `.git`.
+/// The project's Git folder. For a worktree its path is in the file `.git`.
 fn git_dir(project: &Path) -> Option<PathBuf> {
     let dot = project.join(".git");
     if dot.is_dir() {
@@ -393,15 +401,15 @@ fn git_dir(project: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(&dot).ok()?;
     let path = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
     let path = if path.is_absolute() { path } else { project.join(path) };
-    // Ein Worktree teilt `info/exclude` mit dem Haupt-Repository.
+    // A worktree shares `info/exclude` with the main repository.
     let common = fs::read_to_string(path.join("commondir")).ok().map(|c| path.join(c.trim()));
     Some(common.unwrap_or(path))
 }
 
-/// So viele zuletzt geöffnete Projekte bietet die Oberfläche an.
+/// The UI offers this many recently opened projects.
 const MAX_RECENT: usize = 30;
 
-/// Projekte, die IntelliJ zuletzt geöffnet hat, neueste zuerst.
+/// Projects IntelliJ opened recently, newest first.
 pub fn recent_projects() -> Vec<String> {
     let Some(home) = dirs::home_dir() else { return Vec::new() };
     let mut roots = Vec::new();
@@ -433,7 +441,7 @@ pub fn recent_projects() -> Vec<String> {
     out
 }
 
-/// Pfade aus `recentProjects.xml` mit dem Zeitpunkt, zu dem sie zuletzt aktiv waren.
+/// Paths from `recentProjects.xml` with the time they were last active.
 fn parse_recent(text: &str, home: &str) -> Vec<(u64, String)> {
     text.split("<entry key=\"")
         .skip(1)
@@ -483,9 +491,9 @@ mod tests {
         let found = scan(&root, "orders-api").unwrap();
         assert_eq!(found.main_class, "com.example.orders.OrdersApplication");
         assert_eq!(found.module, "orders-api");
-        // Ohne passenden Namen: alphabetisch.
-        assert_eq!(scan(&root, "gibt-es-nicht").unwrap().main_class, "com.example.billing.BillingKt");
-        // Gibt es Klassen mit Spring, zählt eine mit bloßem `main` nicht.
+        // Without a matching name it goes alphabetically.
+        assert_eq!(scan(&root, "does-not-exist").unwrap().main_class, "com.example.billing.BillingKt");
+        // If there are classes with Spring, one with a plain `main` doesn't count.
         assert_eq!(scan(&root, "tool").unwrap().main_class, "com.example.billing.BillingKt");
     }
 
@@ -514,7 +522,7 @@ mod tests {
         let app = fs::read_to_string(&paths[0]).unwrap();
         assert!(app.contains(r#"<option name="envFilePaths">"#));
         assert!(app.contains(r#"<option value="/Users/me/Library/Application Support/ocdeck/local/orders-api.env" />"#));
-        assert!(app.contains(r#"run_configuration_name="ocdeck: orders-api vorbereiten" run_configuration_type="ShConfigurationType""#));
+        assert!(app.contains(r#"run_configuration_name="ocdeck: prepare orders-api" run_configuration_type="ShConfigurationType""#));
         let prepare = fs::read_to_string(&paths[1]).unwrap();
         assert!(prepare.contains(r#"<option name="SCRIPT_TEXT" value="'/Users/me/.cargo/bin/ocdeck' local 'orders-api'" />"#));
         assert!(prepare.contains(r#"<option name="EXECUTE_IN_TERMINAL" value="false" />"#));
@@ -526,7 +534,21 @@ mod tests {
         assert!(!paths[0].exists() && !paths[1].exists());
     }
 
-    /// Liest eine Env-Datei so, wie IntelliJ es tut.
+    #[test]
+    fn write_and_remove_delete_the_old_german_prepare_configuration() {
+        let root = TempDir::new("ij");
+        let old = root.join(".run/ocdeck-orders-api-vorbereiten.run.xml");
+        put(&root, ".run/ocdeck-orders-api-vorbereiten.run.xml", "<component />");
+        let config = RunConfig { id: "orders-api", main_class: "com.example.App", module: "orders-api", env_file: "/tmp/orders-api.env", prepare: "ocdeck local 'orders-api'" };
+        let paths = write(&root, &config).unwrap();
+        assert!(!old.exists());
+        assert!(paths[1].ends_with(".run/ocdeck-orders-api-prepare.run.xml") && paths[1].exists());
+        put(&root, ".run/ocdeck-orders-api-vorbereiten.run.xml", "<component />");
+        remove(&root, "orders-api");
+        assert!(!old.exists());
+    }
+
+    /// Reads an env file the way IntelliJ does.
     fn parse_env_file(text: &str) -> BTreeMap<String, String> {
         let mut map = BTreeMap::new();
         for line in text.lines() {
@@ -543,9 +565,9 @@ mod tests {
 
     #[test]
     fn the_env_file_reads_back_like_intellij_reads_it() {
-        let vars = [("A", "x # y"), ("B", "\"quoted\""), ("C", ""), ("D", "zwei\nzeilen"), ("E F", "1")];
-        let text = env_file("ocdeck: a=b\nzweite Zeile", vars);
-        assert!(text.starts_with("# ocdeck: a:b\n# zweite Zeile\n"));
+        let vars = [("A", "x # y"), ("B", "\"quoted\""), ("C", ""), ("D", "two\nlines"), ("E F", "1")];
+        let text = env_file("ocdeck: a=b\nsecond line", vars);
+        assert!(text.starts_with("# ocdeck: a:b\n# second line\n"));
         let back = parse_env_file(&text);
         assert_eq!(back.get("A").map(String::as_str), Some("x # y"));
         assert_eq!(back.get("B").map(String::as_str), Some("\"quoted\""));
@@ -562,12 +584,12 @@ mod tests {
     #[test]
     fn recent_projects_come_newest_first() {
         let text = r#"<application><component name="RecentProjectsManager"><option name="additionalInfo"><map>
-          <entry key="$USER_HOME$/projects/alt"><value><RecentProjectMetaInfo><option name="activationTimestamp" value="100" /></RecentProjectMetaInfo></value></entry>
-          <entry key="$USER_HOME$/projects/neu &amp; mehr"><value><RecentProjectMetaInfo><option name="activationTimestamp" value="200" /></RecentProjectMetaInfo></value></entry>
+          <entry key="$USER_HOME$/projects/old"><value><RecentProjectMetaInfo><option name="activationTimestamp" value="100" /></RecentProjectMetaInfo></value></entry>
+          <entry key="$USER_HOME$/projects/new &amp; more"><value><RecentProjectMetaInfo><option name="activationTimestamp" value="200" /></RecentProjectMetaInfo></value></entry>
         </map></option></component></application>"#;
         let mut found = parse_recent(text, "/home/me");
         found.sort_by(|a, b| b.0.cmp(&a.0));
-        assert_eq!(found, vec![(200, "/home/me/projects/neu & mehr".to_string()), (100, "/home/me/projects/alt".to_string())]);
+        assert_eq!(found, vec![(200, "/home/me/projects/new & more".to_string()), (100, "/home/me/projects/old".to_string())]);
     }
 
     #[cfg(unix)]
@@ -579,7 +601,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("Cellar/1.0/oc"), dir.join("oc")).unwrap();
         let linked = dir.join("oc");
         let found = resolve_program(&linked.display().to_string());
-        let missing = resolve_program(&dir.join("kein-oc").display().to_string());
+        let missing = resolve_program(&dir.join("no-oc").display().to_string());
         assert_eq!(found, Some(linked));
         assert_eq!(missing, None);
     }

@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Was ein lokaler Start aus dem Cluster übernimmt, in Reitern mit Zahlen: Variablen, Dienste, Dateien,
-  // was nicht übernommen wird, und Hinweise. Ein zweiter Klick auf einen Reiter klappt ihn wieder zu.
+  // What a local run takes from the cluster, in tabs with counts. Variables, services, files,
+  // what is skipped, and notes. A second click on a tab closes it again.
   import Icon from './Icon.svelte';
   import LocalVars from './LocalVars.svelte';
   import type { LocalLink, LocalPreview, WorkloadInfo } from './types';
@@ -12,41 +12,41 @@
   const toggle = (which: Tab) => (tab = tab === which ? null : which);
 
   const changedVars = $derived(preview.vars.filter((v) => v.changed).length);
-  /** Hinweise, die zu keiner Variablen und keiner Datei gehören. */
+  /** Notes that belong to no variable and no file. */
   const looseNotes = $derived(
     preview.notes.filter((n) => !preview.vars.some((v) => v.name === n.about) && !preview.files.some((f) => f.pod_path === n.about)),
   );
 
-  /** Namen, die die App für einen Dienst behält (Kafka). */
+  /** Names the app keeps for a service (Kafka). */
   const keptNames = (l: LocalLink) => preview.hosts.filter((h) => h.link.local_port === l.local_port).map((h) => h.host);
 </script>
 
 <div class="tabs">
   <button class="tab" class:on={tab === 'vars'} aria-expanded={tab === 'vars'} onclick={() => toggle('vars')}>
-    <Icon name="list" size={14} /><b>{preview.vars.length}</b> Variablen
-    {#if changedVars}<span class="badge acc">{changedVars} angepasst</span>{/if}
+    <Icon name="list" size={14} /><b>{preview.vars.length}</b> variables
+    {#if changedVars}<span class="badge acc">{changedVars} adjusted</span>{/if}
   </button>
   {#if preview.links.length > 0}
     <button class="tab" class:on={tab === 'links'} aria-expanded={tab === 'links'} onclick={() => toggle('links')}>
       <Icon name="link" size={14} /><b>{preview.links.length}</b>
-      {preview.links.length === 1 ? 'Dienst' : 'Dienste'}
+      {preview.links.length === 1 ? 'service' : 'services'}
     </button>
   {/if}
   {#if preview.files.length > 0}
     <button class="tab" class:on={tab === 'files'} aria-expanded={tab === 'files'} onclick={() => toggle('files')}>
       <Icon name="file" size={14} /><b>{preview.files.length}</b>
-      {preview.files.length === 1 ? 'Datei' : 'Dateien'}
+      {preview.files.length === 1 ? 'file' : 'files'}
     </button>
   {/if}
   {#if preview.skipped.length > 0}
     <button class="tab warn" class:on={tab === 'skipped'} aria-expanded={tab === 'skipped'} data-local-skipped onclick={() => toggle('skipped')}>
-      <Icon name="warn" size={14} /><b>{preview.skipped.length}</b> nicht übernommen
+      <Icon name="warn" size={14} /><b>{preview.skipped.length}</b> skipped
     </button>
   {/if}
   {#if looseNotes.length > 0}
     <button class="tab warn" class:on={tab === 'notes'} aria-expanded={tab === 'notes'} onclick={() => toggle('notes')}>
       <Icon name="info" size={14} /><b>{looseNotes.length}</b>
-      {looseNotes.length === 1 ? 'Hinweis' : 'Hinweise'}
+      {looseNotes.length === 1 ? 'note' : 'notes'}
     </button>
   {/if}
 </div>
@@ -60,9 +60,9 @@
     {#each preview.links as l (`${l.namespace}/${l.pod ?? ''}/${l.service}:${l.port}`)}
       {@const kept = keptNames(l)}
       <code class="svc">{l.pod ? `${l.pod}.` : ''}{l.service}{l.namespace !== namespace ? `.${l.namespace}` : ''}:{l.port}</code>
-      <span class="line" aria-label="über einen Forward nach"></span>
+      <span class="line" aria-label="through a forward to"></span>
       {#if kept.length > 0}
-        <code class="local" title={kept.join('\n')} data-kept>Name bleibt</code>
+        <code class="local" title={kept.join('\n')} data-kept>Name kept</code>
       {:else}
         <code class="local">localhost:{l.local_port}</code>
       {/if}
@@ -83,7 +83,7 @@
         {#each fileNotes as n (n.text)}<span class="iconnote filenote"><Icon name="warn" size={12} />{n.text}</span>{/each}
       </div>
     {/each}
-    <div class="foot faint">Kopien unter <code title={preview.files_dir.path}>{preview.files_dir.short}</code></div>
+    <div class="foot faint">Copies in <code title={preview.files_dir.path}>{preview.files_dir.short}</code></div>
   </div>
 {:else if tab === 'notes'}
   <div class="box" data-local-notes>

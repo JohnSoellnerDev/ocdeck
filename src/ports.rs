@@ -1,4 +1,4 @@
-//! Lokale Ports: einen freien finden und sagen, wer einen belegten hält.
+//! Local ports. Finds a free one and tells who holds one that is in use.
 
 use std::{net::TcpListener, process::Stdio, time::Duration};
 
@@ -6,32 +6,32 @@ use tokio::process::Command;
 
 use crate::Error;
 
-/// Ein lokaler Port, den gerade niemand hält, für einen Forward, den nur ocdeck selbst anspricht
-/// (zum Debug-Agenten, zum Weiterleiter beim Umleiten).
+/// A local port nobody holds right now, for a forward only ocdeck itself talks to (to the debug
+/// agent, or to the relay during a redirect).
 pub fn free() -> Result<u16, Error> {
-    TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::io(format!("Kein freier lokaler Port: {e}")))
+    TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::io(format!("No free local port: {e}")))
 }
 
-/// Prüft, ob der lokale Port frei ist. Liefert sonst eine Beschreibung, wer ihn hält.
+/// Checks whether the local port is free. Otherwise returns a description of who holds it.
 pub async fn in_use(port: u16) -> Option<String> {
     match TcpListener::bind(("127.0.0.1", port)) {
         Ok(_) => None,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Some(match owner(port).await {
-            Some(owner) => format!("Port {port} ist belegt von {owner}"),
-            None => format!("Port {port} ist belegt"),
+            Some(owner) => format!("Port {port} is in use by {owner}"),
+            None => format!("Port {port} is in use"),
         }),
-        Err(e) => Some(format!("Port {port} lässt sich nicht öffnen: {e}")),
+        Err(e) => Some(format!("Can't open port {port}: {e}")),
     }
 }
 
-/// Fragt `lsof`, welcher Prozess auf dem Port lauscht. Geht auf macOS und Linux.
+/// Asks `lsof` which process listens on the port. Works on macOS and Linux.
 #[cfg(not(windows))]
 async fn owner(port: u16) -> Option<String> {
     let output = quick_output(Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"])).await?;
     parse_lsof(&output)
 }
 
-/// Windows: `netstat` nennt die Prozessnummer, `tasklist` den Namen dazu.
+/// On Windows, `netstat` names the process ID and `tasklist` the name for it.
 #[cfg(windows)]
 async fn owner(port: u16) -> Option<String> {
     let pid = parse_netstat(&quick_output(Command::new("netstat").args(["-a", "-n", "-o"])).await?, port)?;
@@ -42,7 +42,7 @@ async fn owner(port: u16) -> Option<String> {
     })
 }
 
-/// Standardausgabe eines kurzen Hilfsprogramms; `None`, wenn es fehlt oder nicht binnen 2 Sekunden fertig ist.
+/// Standard output of a short helper program. `None` if it is missing or not done within 2 seconds.
 async fn quick_output(cmd: &mut Command) -> Option<String> {
     cmd.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
@@ -51,9 +51,9 @@ async fn quick_output(cmd: &mut Command) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Sucht in der Ausgabe von `netstat -ano` den Prozess, der auf dem Port lauscht.
-/// Der Zustand („LISTENING“, auf Deutsch „ABHÖREN“) hängt von der Sprache ab; ein lauschender
-/// Socket hat aber immer die Gegenstelle 0.0.0.0:0 bzw. [::]:0.
+/// Finds the process that listens on the port in the output of `netstat -ano`.
+/// The state (“LISTENING”, in German “ABHÖREN”) depends on the language. But a listening socket
+/// always has the peer 0.0.0.0:0 or [::]:0.
 #[cfg(any(windows, test))]
 fn parse_netstat(text: &str, port: u16) -> Option<u32> {
     let suffix = format!(":{port}");
@@ -65,7 +65,7 @@ fn parse_netstat(text: &str, port: u16) -> Option<u32> {
     })
 }
 
-/// Der Programmname aus `tasklist /FO CSV /NH`: das erste Feld der ersten Zeile.
+/// The program name from `tasklist /FO CSV /NH`, which is the first field of the first line.
 #[cfg(any(windows, test))]
 fn parse_tasklist(text: &str) -> Option<String> {
     let name = text.lines().next()?.strip_prefix('"')?.split('"').next()?;
@@ -102,7 +102,7 @@ mod tests {
                        \x20 TCP    [::1]:8080             [::]:0                 LISTENING       77\r\n";
         assert_eq!(parse_netstat(netstat, 5432), Some(4312));
         assert_eq!(parse_netstat(netstat, 8080), Some(77));
-        // Nur eine ausgehende Verbindung von diesem Port aus, kein Lauscher.
+        // Only an outgoing connection from this port, no listener.
         assert_eq!(parse_netstat(netstat, 54321), None);
         assert_eq!(parse_netstat(netstat, 35), None);
         assert_eq!(parse_tasklist("\"postgres.exe\",\"4312\",\"Console\",\"1\",\"12.345 K\"\r\n").as_deref(), Some("postgres.exe"));
@@ -113,11 +113,11 @@ mod tests {
     async fn a_port_held_by_someone_else_is_reported() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let detail = in_use(port).await.expect("Port ist belegt");
+        let detail = in_use(port).await.expect("port is taken");
         assert!(detail.contains(&port.to_string()), "{detail}");
         drop(listener);
-        // Ein freier Port gilt als frei. Andere Tests öffnen nebenher Ports und können den eben
-        // freigegebenen erwischen; deshalb ein paar Versuche mit neuen Ports.
+        // A free port counts as free. Other tests open ports at the same time and can grab the one
+        // released a moment ago, so try a few new ports.
         let mut free = in_use(port).await.is_none();
         for _ in 0..5 {
             if free {

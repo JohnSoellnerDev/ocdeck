@@ -1,8 +1,8 @@
-//! Wie die Befehlszeile und die Fenster-Hülle ein schon laufendes ocdeck finden und ansprechen.
+//! How the command line and the desktop app find and talk to an ocdeck that already runs.
 //!
-//! Beim Start schreibt ocdeck Port, Token und Version in `runtime.json` im Einstellungsordner (nur
-//! für den eigenen Nutzer lesbar). Wer sie liest, spricht ocdeck über dieselbe Schnittstelle an wie
-//! die Oberfläche und bekommt dieselben Antworten.
+//! On start, ocdeck writes port, token and version to `runtime.json` in the settings folder (readable
+//! only by the user). Whoever reads them talks to ocdeck over the same API as the UI and gets the
+//! same answers.
 
 use std::{
     fs,
@@ -22,25 +22,25 @@ pub use crate::{
 };
 use crate::{disk, http, Error};
 
-/// Ein laufendes ocdeck, wie es in `runtime.json` steht.
+/// A running ocdeck, as `runtime.json` describes it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Runtime {
     pub port: u16,
     pub token: String,
     pub pid: u32,
-    /// Ältere Versionen schreiben sie nicht hinein.
+    /// Older versions don't write it.
     pub version: Option<String>,
 }
 
-/// Die Version dieses Programms, wie sie ein ocdeck beim Start in `runtime.json` schreibt.
+/// The version of this program, as an ocdeck writes it to `runtime.json` on start.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// So lange darf ocdeck für eine Auskunft brauchen. Lauscht auf dem Port aus einer veralteten
-/// `runtime.json` ein fremdes Programm, das nicht antwortet, gibt der Aufrufer danach auf.
+/// How long ocdeck may take to answer a query. If another program that doesn't answer listens on
+/// the port from an outdated `runtime.json`, the caller gives up after this.
 const ANSWER_WAIT: Option<Duration> = Some(Duration::from_secs(5));
-/// Ohne Frist: Die Antwort auf eine Aktion kommt erst, wenn sie im Cluster erledigt ist, und
-/// schlösse der Client die Verbindung vorher, bräche ocdeck sie mittendrin ab. Dass auf dem Port
-/// ocdeck antwortet, hat `running` vorher mit `ANSWER_WAIT` geprüft.
+/// No time limit. The answer to an action comes only once it is done in the cluster, and if the
+/// client closed the connection before that, ocdeck would stop the action halfway. `running` has
+/// already checked with `ANSWER_WAIT` that ocdeck answers on the port.
 const ACTION_WAIT: Option<Duration> = None;
 
 fn file(dir: &Path) -> PathBuf {
@@ -56,14 +56,14 @@ fn read(dir: &Path) -> Option<Runtime> {
     disk::read_json(&file(dir)).ok().flatten()
 }
 
-/// Entfernt die Datei, aber nur wenn sie zu diesem Prozess gehört.
+/// Removes the file, but only if it belongs to this process.
 pub(crate) fn remove(dir: &Path, pid: u32) {
     if read(dir).is_some_and(|r| r.pid == pid) {
         let _ = fs::remove_file(file(dir));
     }
 }
 
-/// Das laufende ocdeck laut `runtime.json`, sofern es noch antwortet.
+/// The running ocdeck according to `runtime.json`, as long as it still answers.
 pub async fn running(dir: &Path) -> Option<Runtime> {
     let rt = read(dir)?;
     rt.alive().await.then_some(rt)
@@ -74,7 +74,7 @@ impl Runtime {
         format!("http://127.0.0.1:{}/#t={}", self.port, self.token)
     }
 
-    /// Läuft unter diesen Angaben wirklich ein ocdeck?
+    /// Does an ocdeck run under these details?
     pub async fn alive(&self) -> bool {
         self.request("GET", "/api/session", ANSWER_WAIT).await.is_ok_and(|(status, _)| status == 200)
     }
@@ -95,7 +95,7 @@ impl Runtime {
         Ok(self.call::<Body>("GET", "/api/forwards", ANSWER_WAIT).await?.forwards)
     }
 
-    /// Die Antwort kommt erst, wenn das Profil schon läuft: Wer sie braucht, prüft vorher `same_version`.
+    /// The answer comes only once the profile runs. Callers that need it check `same_version` first.
     pub async fn start_profile(&self, id: &str) -> Result<Started, Error> {
         self.call("POST", &format!("/api/profiles/{id}/start"), ACTION_WAIT).await
     }
@@ -104,7 +104,7 @@ impl Runtime {
         self.post(&format!("/api/profiles/{id}/stop"), ACTION_WAIT).await
     }
 
-    /// Die Antwort kommt erst, wenn Forwards und Umleitung schon stehen: vorher `same_version` prüfen.
+    /// The answer comes only once the forwards and the redirect are up. Check `same_version` first.
     pub async fn prepare_local(&self, id: &str) -> Result<Run, Error> {
         self.call("POST", &format!("/api/local/{id}/prepare"), ACTION_WAIT).await
     }
@@ -113,30 +113,30 @@ impl Runtime {
         self.post(&format!("/api/local/{id}/stop"), ACTION_WAIT).await
     }
 
-    /// Bittet ocdeck, sich zu beenden. Es antwortet vorher; beendet ist es erst, wenn `alive` nicht mehr gilt.
+    /// Asks ocdeck to quit. It answers first. It has ended only once `alive` no longer holds.
     pub async fn quit(&self) -> Result<(), Error> {
         self.post("/api/quit", ANSWER_WAIT).await
     }
 
-    /// Fehler, wenn ocdeck in einer anderen Version läuft: Deren Antworten passen vielleicht nicht in
-    /// die Typen dieses Programms, und bei einer Aktion zeigte sich das erst, wenn sie ausgeführt ist.
+    /// An error if ocdeck runs in another version. Its answers may not fit the types of this program,
+    /// and for an action that would only show after it has run.
     pub fn same_version(&self) -> Result<(), Error> {
         let running = match self.version.as_deref() {
             Some(VERSION) => return Ok(()),
             Some(other) => format!("ocdeck {other}"),
-            None => "eine ältere Version von ocdeck".to_string(),
+            None => "an older version of ocdeck".to_string(),
         };
         Err(Error::invalid(format!(
-            "Im Hintergrund läuft {running}, dieses Programm ist {VERSION}. `ocdeck quit` beendet es samt seinen Forwards; danach startet der nächste Befehl diese Version."
+            "There is {running} running in the background, and this program is {VERSION}. `ocdeck quit` stops it along with its forwards. The next command then starts this version."
         )))
     }
 
-    /// Eine Anfrage, aus deren Antwort der Aufrufer nichts braucht.
+    /// A request whose answer the caller doesn't need.
     async fn post(&self, path: &str, wait: Option<Duration>) -> Result<(), Error> {
         self.call::<IgnoredAny>("POST", path, wait).await.map(drop)
     }
 
-    /// Eine Anfrage, bei der alles außer Status 200 ein Fehler ist, mit dem Fehler von ocdeck.
+    /// A request where anything but status 200 is an error, carrying ocdeck's error.
     async fn call<T: DeserializeOwned>(&self, method: &str, path: &str, wait: Option<Duration>) -> Result<T, Error> {
         #[derive(Deserialize)]
         struct Failed {
@@ -146,24 +146,24 @@ impl Runtime {
         if status == 200 {
             serde_json::from_str(&body).map_err(|e| match self.same_version() {
                 Err(other) => other,
-                // Auch ein Build derselben Version kann eine andere Schnittstelle haben.
-                Ok(()) => Error::other(format!("Unerwartete Antwort von ocdeck ({e}). Läuft noch eine andere Version? Dann hilft `ocdeck quit`.")),
+                // Even a build of the same version can have a different API.
+                Ok(()) => Error::other(format!("Unexpected answer from ocdeck ({e}). Is another version still running? If so, run `ocdeck quit`.")),
             })
         } else {
             Err(serde_json::from_str::<Failed>(&body).map_or_else(|_| unexpected(), |f| f.error))
         }
     }
 
-    /// Eine Anfrage ohne Körper an die lokale Schnittstelle. Liefert Statuscode und Antwort.
+    /// A request without a body to the local API. Returns the status code and the answer.
     async fn request(&self, method: &str, path: &str, wait: Option<Duration>) -> Result<(u16, String), Error> {
         http::request(self.port, method, path, &[("x-ocdeck-token", &self.token)], None, wait)
             .await
-            .map_err(|e| Error::io(format!("ocdeck auf Port {} antwortet nicht: {e}", self.port)))
+            .map_err(|e| Error::io(format!("ocdeck on port {} doesn't answer: {e}", self.port)))
     }
 }
 
 fn unexpected() -> Error {
-    Error::other("Unerwartete Antwort von ocdeck")
+    Error::other("Unexpected answer from ocdeck")
 }
 
 #[cfg(test)]
@@ -172,7 +172,7 @@ mod tests {
 
     use super::*;
 
-    /// Liest eine Antwort von ocdeck; zurückgeschrieben muss sie wieder genau so aussehen.
+    /// Reads an answer from ocdeck. Written back, it must look exactly the same.
     fn received<T: Serialize + DeserializeOwned>(sent: Value) -> T {
         let read: T = serde_json::from_value(sent.clone()).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap(), sent);
@@ -183,7 +183,7 @@ mod tests {
     fn the_client_reads_the_answers_of_ocdeck_without_loss() {
         let local: ForwardStatus = received(json!({
             "profile_id": "local", "forward_id": "redirect", "state": "port_busy",
-            "detail": "Port 8080 ist belegt.", "pod": null, "since_ms": 5, "restarts": 0,
+            "detail": "Port 8080 is in use.", "pod": null, "since_ms": 5, "restarts": 0,
         }));
         assert_eq!(local.key, Key::new(Owner::Local, "redirect"));
         let profile: ForwardStatus = received(json!({
@@ -195,14 +195,14 @@ mod tests {
         let started: Started = received(json!({
             "id": "0a1b2c3d4e5f", "name": "SIT", "context": "dev", "namespace": "payments-dev", "properties_file": "~/app.properties",
             "forwards": [{"id": "f1", "target": "deploy/x", "host": "10.0.0.1", "remote_port": 1521, "local_port": 11521, "property": ""}],
-            "properties": "", "needs_cluster": false, "written": "/home/du/app.properties",
+            "properties": "", "needs_cluster": false, "written": "/home/you/app.properties",
         }));
         assert_eq!((started.profile.profile.forwards[0].host.as_str(), started.warning), ("10.0.0.1", None));
 
         let link = json!({"namespace": "shop", "service": "kafka-headless", "port": 9092, "local_port": 19092, "pod": "kafka-0"});
         let run: Run = received(json!({
             "id": "orders-api", "context": "dev", "namespace": "shop", "target": "deployment/orders-api",
-            "env_file": "/home/du/.config/ocdeck/local/orders-api.env",
+            "env_file": "/home/you/.config/ocdeck/local/orders-api.env",
             "links": [{"namespace": "shop", "service": "postgres", "port": 5432, "local_port": 15432, "forward_id": "l1"}],
             "hosts": [{"host": "kafka-0.kafka-headless.shop.svc", "port": 9092, "link": link}],
             "redirect": {
@@ -212,9 +212,9 @@ mod tests {
         }));
         assert_eq!(run.workload.target(), "deployment/orders-api");
 
-        let missing: Error = received(json!({"kind": "missing", "message": "Profil unbekannt."}));
+        let missing: Error = received(json!({"kind": "missing", "message": "Unknown profile."}));
         assert_eq!(missing.kind, crate::ErrorKind::Missing);
-        let newer: Error = serde_json::from_value(json!({"kind": "erst_spaeter", "message": "x"})).unwrap();
+        let newer: Error = serde_json::from_value(json!({"kind": "added_later", "message": "x"})).unwrap();
         assert_eq!(newer.kind, crate::ErrorKind::Other);
     }
 
@@ -223,8 +223,8 @@ mod tests {
         let rt = |version: Option<&str>| Runtime { port: 1, token: "t".into(), pid: 1, version: version.map(str::to_string) };
         assert!(rt(Some(VERSION)).same_version().is_ok());
         let older = rt(None).same_version().unwrap_err().to_string();
-        assert!(older.starts_with("Im Hintergrund läuft eine ältere Version von ocdeck, dieses Programm ist") && older.contains("`ocdeck quit`"), "{older}");
+        assert!(older.starts_with("There is an older version of ocdeck running in the background, and this program is") && older.contains("`ocdeck quit`"), "{older}");
         let other = rt(Some("0.1.0")).same_version().unwrap_err().to_string();
-        assert!(other.starts_with("Im Hintergrund läuft ocdeck 0.1.0,"), "{other}");
+        assert!(other.starts_with("There is ocdeck 0.1.0 running in the background,"), "{other}");
     }
 }

@@ -1,5 +1,5 @@
-//! Ein kleiner HTTP-Client für Dienste auf 127.0.0.1: das laufende ocdeck (siehe `runtime`) und,
-//! über einen Forward, den Actuator in einem Pod (siehe `actuator`). Beide antworten in JSON.
+//! A small HTTP client for services on 127.0.0.1. These are the running ocdeck (see `runtime`) and,
+//! through a forward, the Actuator in a pod (see `actuator`). Both answer in JSON.
 
 use std::time::Duration;
 
@@ -10,15 +10,15 @@ use tokio::{
 
 use crate::Error;
 
-/// Größer ist keine Antwort, die ocdeck erwartet; am größten wird die Liste aller Logger eines Actuators.
+/// No response ocdeck expects is larger. The largest is the list of all loggers of an Actuator.
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 
-/// Schickt eine Anfrage an 127.0.0.1:`port` und liefert Status und Körper der Antwort. Alles zusammen
-/// dauert höchstens `wait`: Lauscht auf dem Port ein Programm, das nicht antwortet, hinge der Aufrufer
-/// sonst für immer. Ohne `wait` wartet die Anfrage, bis die Antwort da ist.
+/// Sends a request to 127.0.0.1:`port` and returns status and body of the response. All of it
+/// takes at most `wait`. If a program listens on the port and doesn't answer, the caller would
+/// otherwise hang forever. Without `wait` the request waits until the response is there.
 ///
-/// HTTP/1.0, damit der Server die Verbindung nach der Antwort schließt und nicht in Stücken (chunked)
-/// antwortet; das hält diesen Client klein.
+/// Uses HTTP/1.0, so the server closes the connection after the response and doesn't answer in
+/// pieces (chunked). That keeps this client small.
 pub async fn request(port: u16, method: &str, path: &str, headers: &[(&str, &str)], json: Option<&str>, wait: Option<Duration>) -> Result<(u16, String), Error> {
     let exchange = async {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
@@ -35,26 +35,26 @@ pub async fn request(port: u16, method: &str, path: &str, headers: &[(&str, &str
         let mut raw = Vec::new();
         (&mut stream).take(MAX_RESPONSE as u64 + 1).read_to_end(&mut raw).await.map_err(|e| e.to_string())?;
         if raw.len() > MAX_RESPONSE {
-            return Err("Die Antwort ist zu groß.".to_string());
+            return Err("The response is too large.".to_string());
         }
         parse_response(&raw)
     };
     let answer = match wait {
-        Some(wait) => tokio::time::timeout(wait, exchange).await.unwrap_or_else(|_| Err("Keine Antwort in der Zeit.".to_string())),
+        Some(wait) => tokio::time::timeout(wait, exchange).await.unwrap_or_else(|_| Err("No answer in time.".to_string())),
         None => exchange.await,
     };
     answer.map_err(Error::other)
 }
 
 fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Keine vollständige HTTP-Antwort.")?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Not a complete HTTP response.")?;
     let head = String::from_utf8_lossy(&raw[..split]);
     let status = head
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|c| c.parse().ok())
-        .ok_or("Keine HTTP-Antwort.")?;
+        .ok_or("Not an HTTP response.")?;
     let chunked = head.lines().any(|l| {
         let l = l.to_ascii_lowercase();
         l.starts_with("transfer-encoding:") && l.contains("chunked")
@@ -64,10 +64,10 @@ fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
     Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
-/// Setzt einen in Stücken übertragenen Körper zusammen. Auf eine Anfrage nach HTTP/1.0 darf ein Server
-/// so nicht antworten; ocdeck verlässt sich nicht darauf.
+/// Puts together a body sent in pieces. A server must not answer an HTTP/1.0 request like that,
+/// but ocdeck doesn't rely on it.
 fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
-    let broken = || "Die Antwort ist unvollständig.".to_string();
+    let broken = || "The response is incomplete.".to_string();
     let mut out = Vec::new();
     loop {
         let end = rest.windows(2).position(|w| w == b"\r\n").ok_or_else(broken)?;
@@ -97,8 +97,8 @@ mod tests {
         assert_eq!(parse_response(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap(), (204, String::new()));
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n";
         assert_eq!(parse_response(chunked).unwrap(), (200, "{\"a\":1}".to_string()));
-        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nkurz").is_err());
-        assert!(parse_response(b"Unsinn").is_err());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nshort").is_err());
+        assert!(parse_response(b"nonsense").is_err());
     }
 
     #[tokio::test]
@@ -126,13 +126,13 @@ mod tests {
     async fn a_server_that_stays_silent_is_given_up_on() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        // Nimmt die Verbindung an und antwortet nie.
+        // Accepts the connection and never answers.
         let silent = tokio::spawn(async move {
             let (_socket, _) = listener.accept().await.unwrap();
             std::future::pending::<()>().await;
         });
         let error = request(port, "GET", "/api/session", &[], None, Some(Duration::from_millis(200))).await.unwrap_err();
-        assert_eq!(error.message, "Keine Antwort in der Zeit.");
+        assert_eq!(error.message, "No answer in time.");
         silent.abort();
     }
 }

@@ -1,5 +1,5 @@
-//! Der Fehlertyp des Kerns. Die Art nennt die Ursache: Daran erkennt die Oberfläche, was zu tun ist
-//! (etwa neu anmelden), und daraus folgt der Status der HTTP-Antwort.
+//! The core's error type. The kind names the cause. The UI uses it to tell what to do (for example
+//! log in again), and the status of the HTTP response follows from it.
 
 use std::fmt;
 
@@ -11,38 +11,38 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// Auch der Client in `runtime` liest sie: Die Befehlszeile bekommt dieselbe Art wie die Oberfläche.
+/// The client in `runtime` reads it too, so the command line gets the same kind as the UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
-    /// `oc` wurde nicht gefunden oder ließ sich nicht starten.
+    /// `oc` was not found or would not start.
     NotInstalled,
-    /// Anmeldung fehlt oder ist abgelaufen.
+    /// Not logged in, or the login expired.
     Unauthorized,
-    /// Angemeldet, aber ohne Recht für diese Abfrage.
+    /// Logged in, but without the right for this request.
     Forbidden,
-    /// Cluster nicht erreichbar (VPN, DNS, Zeitüberschreitung).
+    /// The cluster can't be reached (VPN, DNS, timeout).
     Unreachable,
-    /// Der Cluster kennt diesen Ressourcentyp nicht (z. B. Projekte außerhalb von OpenShift).
+    /// The cluster doesn't know this resource type (for example projects outside OpenShift).
     UnknownResource,
-    /// Das gibt es im Cluster oder im Container nicht (mehr).
+    /// It doesn't exist (any more) in the cluster or in the container.
     NotFound,
-    /// Es gibt gerade keinen bereiten Pod hinter dem Ziel.
+    /// There is no ready pod behind the target right now.
     NoPod,
-    /// Im Container gibt es schon etwas unter dem Namen, oder es wurde inzwischen geändert.
+    /// Something with that name already exists in the container, or it changed in the meantime.
     Conflict,
-    /// Die Angaben sind ungültig, oder es geht gerade nicht (etwa Debuggen während einer Umleitung).
+    /// The input is invalid, or it can't be done right now (for example debugging during a redirect).
     Invalid,
-    /// Ohne das Start-Token von ocdeck.
+    /// Without ocdeck's start token.
     Token,
-    /// Der Cluster ist schreibgeschützt.
+    /// The cluster is read-only.
     Protected,
-    /// Ein Profil, ein Forward, ein lokaler Start oder ein Pfad, den ocdeck nicht kennt.
+    /// A profile, forward, local run or path that ocdeck doesn't know.
     Missing,
-    /// Auf diesem Rechner ging etwas schief: Dateien, Ports, der Browser.
+    /// Something went wrong on this machine, with files, ports or the browser.
     Io,
-    /// Eine andere Ursache, etwa eine unerwartete Antwort von `oc`, vom Cluster oder aus dem Pod.
-    /// Auch jede Art, die erst ein neueres ocdeck kennt; dafür muss sie für serde die letzte Variante sein.
+    /// Another cause, for example an unexpected answer from `oc`, the cluster or the pod.
+    /// Also every kind that only a newer ocdeck knows. For that it must be the last variant for serde.
     #[serde(other)]
     Other,
 }
@@ -56,7 +56,7 @@ impl ErrorKind {
             ErrorKind::Missing => StatusCode::NOT_FOUND,
             ErrorKind::Conflict => StatusCode::CONFLICT,
             ErrorKind::Io => StatusCode::INTERNAL_SERVER_ERROR,
-            // Die Anfrage war in Ordnung; gescheitert ist es dahinter, bei `oc` oder im Cluster.
+            // The request was fine. It failed behind it, in `oc` or in the cluster.
             ErrorKind::NotInstalled
             | ErrorKind::Unauthorized
             | ErrorKind::Forbidden
@@ -109,8 +109,8 @@ impl IntoResponse for Error {
     }
 }
 
-/// Für Angaben aus Anfragen und Dateien: `value`, wenn `valid` ihn annimmt, sonst ein Fehler, der mit
-/// `problem` sagt, welche Angabe nicht passt.
+/// For input from requests and files. Returns `value` if `valid` accepts it, otherwise an error that
+/// uses `problem` to say which input doesn't fit.
 pub fn checked<'a>(value: &'a str, valid: fn(&str) -> bool, problem: &str) -> Result<&'a str, Error> {
     if valid(value) {
         Ok(value)

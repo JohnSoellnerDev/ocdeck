@@ -1,4 +1,4 @@
-//! Einstellungen, Profile und ihre Forwards.
+//! Settings, profiles and their forwards.
 
 use axum::{
     extract::{Path, State},
@@ -65,7 +65,7 @@ pub(super) async fn stop(State(app): State<AppState>, Path(id): Path<String>) ->
 
 pub(super) async fn start_forward(State(app): State<AppState>, Path((id, forward)): Path<(String, String)>) -> ApiResult {
     let profile = app.store.get(&id)?;
-    let target = profile.forwards.iter().find(|f| f.id == forward).ok_or_else(|| Error::missing("Diesen Forward gibt es nicht (mehr)."))?;
+    let target = profile.forwards.iter().find(|f| f.id == forward).ok_or_else(|| Error::missing("This forward doesn't exist (any more)."))?;
     app.forwards.start(&profile, target);
     app.remember_running();
     Ok(Json(json!({"forwards": app.forwards.statuses()})))
@@ -77,7 +77,7 @@ pub(super) async fn stop_forward(State(app): State<AppState>, Path((id, forward)
     Ok(Json(json!({"forwards": app.forwards.statuses()})))
 }
 
-/// Der Properties-Block mit eingesetzten Werten aus Secrets und ConfigMaps.
+/// The properties block with the values from Secrets and ConfigMaps filled in.
 pub(super) async fn properties(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let profile = app.store.get(&id)?;
     Ok(Json(json!({"text": props::resolve(&app.oc, &profile).await?.text})))

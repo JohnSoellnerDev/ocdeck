@@ -1,11 +1,11 @@
-// Ein Kafka-Client wie in einem Spring-Boot-Dienst: Er liest die Einstellungen aus den Variablen,
-// die Spring Boot für `spring.kafka.*` liest, schreibt eine Nachricht und liest sie wieder.
-// Gibt "OK <Nachricht>" aus oder "FEHLER <Grund>".
+// A Kafka client as in a Spring Boot service. It reads the settings from the variables that
+// Spring Boot reads for `spring.kafka.*`, writes a message and reads it back.
+// Prints "OK <message>" or "ERROR <reason>".
 //
-// Spring Boot bindet SPRING_KAFKA_SSL_KEY_STORE_LOCATION an spring.kafka.ssl.key-store-location,
-// SPRING_KAFKA_PROPERTIES_A_B an spring.kafka.properties[a.b] und die Schlüssel aus
-// SPRING_APPLICATION_JSON wie Properties (SPRING_APPLICATION_JSON gewinnt). Das bildet dieser
-// Client nach, ohne Spring: So prüft der Test den echten Kafka-Client gegen den echten Broker.
+// Spring Boot binds SPRING_KAFKA_SSL_KEY_STORE_LOCATION to spring.kafka.ssl.key-store-location,
+// SPRING_KAFKA_PROPERTIES_A_B to spring.kafka.properties[a.b], and the keys from
+// SPRING_APPLICATION_JSON like properties (SPRING_APPLICATION_JSON wins). This client copies that
+// without Spring, so the test checks the real Kafka client against the real broker.
 import java.time.Duration;
 import java.util.*;
 import java.util.regex.*;
@@ -36,13 +36,13 @@ public class KafkaCheck {
         put(p, "ssl.truststore.type", env("SPRING_KAFKA_SSL_TRUST_STORE_TYPE"));
         put(p, "ssl.truststore.location", env("SPRING_KAFKA_SSL_TRUST_STORE_LOCATION"));
         put(p, "ssl.truststore.password", env("SPRING_KAFKA_SSL_TRUST_STORE_PASSWORD"));
-        // spring.kafka.properties.* aus Variablen (Map-Schlüssel: klein, _ wird .) ...
+        // spring.kafka.properties.* from variables (map keys are lower case, _ becomes .) ...
         for (Map.Entry<String, String> e : System.getenv().entrySet()) {
             if (e.getKey().startsWith(PROPERTIES_PREFIX)) {
                 p.put(e.getKey().substring(PROPERTIES_PREFIX.length()).toLowerCase(Locale.ROOT).replace('_', '.'), e.getValue());
             }
         }
-        // ... und aus SPRING_APPLICATION_JSON (flache Schlüssel mit Zeichenketten genügen hier).
+        // ... and from SPRING_APPLICATION_JSON (flat keys with string values are enough here).
         String json = System.getenv("SPRING_APPLICATION_JSON");
         if (json != null) {
             Matcher m = Pattern.compile("\"spring\\.kafka\\.properties\\.([^\"]+)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(json);
@@ -52,17 +52,17 @@ public class KafkaCheck {
         p.put("request.timeout.ms", "10000");
         p.put("delivery.timeout.ms", "25000");
         p.put("reconnect.backoff.max.ms", "2000");
-        System.err.println("Einstellungen: " + new TreeMap<>(p).toString().replaceAll("password=[^,}]*", "password=***"));
+        System.err.println("Settings: " + new TreeMap<>(p).toString().replaceAll("password=[^,}]*", "password=***"));
 
         String topic = "probe";
-        String message = "lokal " + UUID.randomUUID();
+        String message = "local " + UUID.randomUUID();
         try {
             Properties pp = new Properties();
             pp.putAll(p);
             pp.put("key.serializer", StringSerializer.class.getName());
             pp.put("value.serializer", StringSerializer.class.getName());
             try (KafkaProducer<String, String> producer = new KafkaProducer<>(pp)) {
-                // Die Broker, wie Kafka sie nach dem Bootstrap nennt: Dorthin verbindet sich der Client danach.
+                // The brokers as Kafka names them after the bootstrap. The client connects to them afterwards.
                 for (org.apache.kafka.common.PartitionInfo info : producer.partitionsFor(topic)) {
                     org.apache.kafka.common.Node leader = info.leader();
                     if (leader == null) continue;
@@ -70,7 +70,7 @@ public class KafkaCheck {
                     try {
                         resolved = java.net.InetAddress.getByName(leader.host()).getHostAddress();
                     } catch (java.net.UnknownHostException e) {
-                        resolved = "nicht auflösbar";
+                        resolved = "can't be resolved";
                     }
                     System.err.println("Broker: " + leader.host() + ":" + leader.port() + " -> " + resolved);
                 }
@@ -94,7 +94,7 @@ public class KafkaCheck {
                     }
                 }
             }
-            System.out.println("FEHLER Nachricht kam nicht zurück");
+            System.out.println("ERROR the message did not come back");
         } catch (Exception e) {
             Throwable t = e;
             StringBuilder why = new StringBuilder();
@@ -102,7 +102,7 @@ public class KafkaCheck {
                 why.append(" | ").append(t.getClass().getSimpleName()).append(": ").append(t.getMessage());
                 t = t.getCause();
             }
-            System.out.println("FEHLER" + why);
+            System.out.println("ERROR" + why);
         }
         System.exit(1);
     }

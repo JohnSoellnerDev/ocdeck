@@ -1,7 +1,7 @@
-# Kafka mit mTLS für „Lokal starten“, aufgebaut wie bei Strimzi/AMQ Streams: ein Bootstrap-Service,
-# Broker unter eigenen Namen (kafka-0.kafka-brokers…), Client-Zertifikat Pflicht. Die Zertifikate
-# nennen nur Namen im Cluster, nicht localhost. Die Secrets `kafka-broker-tls` und `kafka-client-tls`
-# legt tests/kafka.cjs mit frisch erzeugten Zertifikaten an; im Repo liegt kein Schlüssel.
+# Kafka with mTLS for “Run locally”, set up like Strimzi/AMQ Streams. A bootstrap Service,
+# brokers under their own names (kafka-0.kafka-brokers…), client certificate required. The certificates
+# only list names inside the cluster, not localhost. tests/kafka.cjs creates the Secrets `kafka-broker-tls`
+# and `kafka-client-tls` with freshly generated certificates. No key is stored in the repo.
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: kafka-config, namespace: orders-dev}
@@ -77,7 +77,7 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /cfg}
             - {name: tls, mountPath: /etc/kafka-tls, readOnly: true}
-            # Für die Prüfung im Cluster: dieselben Dateien wie beim Dienst.
+            # For the check inside the cluster. The same files the service gets.
             - {name: client, mountPath: /etc/kafka-client, readOnly: true}
       volumes:
         - name: config
@@ -87,8 +87,8 @@ spec:
         - name: client
           secret: {secretName: kafka-client-tls}
 ---
-# Ein Spring-Boot-Dienst, der Kafka über mTLS nutzt, mit Keystore und Truststore aus einem Secret.
-# Wie checkout-api mit `replicas: 0`: ocdeck liest nur seine Konfiguration.
+# A Spring Boot service that uses Kafka over mTLS, with keystore and truststore from a Secret.
+# Like checkout-api it has `replicas: 0`. ocdeck only reads its config.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: billing-worker, namespace: orders-dev}
@@ -104,7 +104,7 @@ spec:
           command: ["sleep", "infinity"]
           env:
             - {name: SPRING_KAFKA_BOOTSTRAP_SERVERS, value: "kafka-bootstrap.orders-dev.svc:9093"}
-            # Nennt einen Broker direkt, wie es manche Dienste für eine Prüfung beim Start tun.
+            # Names a broker directly, as some services do for a check at startup.
             - {name: KAFKA_FIRST_BROKER, value: "kafka-0.kafka-brokers.orders-dev.svc:9093"}
             - {name: SPRING_KAFKA_SECURITY_PROTOCOL, value: SSL}
             - {name: SPRING_KAFKA_SSL_KEY_STORE_TYPE, value: PKCS12}

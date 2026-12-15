@@ -18,28 +18,28 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Lässt Namen aus dem Cluster in der lokalen App auf ocdeck zeigen, etwa die Broker von Kafka
- * (kafka-0.kafka-brokers.ns.svc). Alle anderen Namen löst die JVM wie immer auf.
+ * Makes names from the cluster point to ocdeck in the local app, like the Kafka brokers
+ * (kafka-0.kafka-brokers.ns.svc). The JVM resolves all other names as usual.
  *
- * Aufruf: -javaagent:ocdeck-hosts.jar=DATEI, die Datei mit Zeilen wie in /etc/hosts
- * ("127.0.0.1 name1 name2"). Die Verbindungen bleiben, wie sie sind: TLS mit Prüfung des Namens,
- * denn die App verbindet sich mit dem echten Namen; ocdeck reicht sie an den richtigen Pod weiter.
+ * Usage: -javaagent:ocdeck-hosts.jar=FILE, where the file has lines like /etc/hosts
+ * ("127.0.0.1 name1 name2"). The connections stay as they are, TLS with a check of the name
+ * included, because the app connects with the real name. ocdeck passes them on to the right pod.
  *
- * Ab Java 18 über die offizielle Schnittstelle (OcdeckResolver, per ServiceLoader). Davor gibt es
- * keine; dort setzt der Agent einen Vermittler vor den Namensdienst der JVM (Java 9 bis 17) oder
- * reiht sich in dessen Liste ein (Java 8).
+ * From Java 18 on this goes through the official interface (OcdeckResolver, found by the
+ * ServiceLoader). Older versions have none. There the agent puts a proxy in front of the JVM's name
+ * service (Java 9 to 17) or adds itself to its list (Java 8).
  *
- * Läuft mit Java 8 und neuer, ohne weitere Bibliotheken; übersetzt mit `javac --release 8`.
+ * Runs with Java 8 and newer, without other libraries. Compiled with `javac --release 8`.
  */
 public final class OcdeckHosts {
-    /** Name (klein, ohne Punkt am Ende) auf Adresse. */
+    /** Name (lowercase, without a trailing dot) to address. */
     static final Map<String, byte[]> HOSTS = new HashMap<String, byte[]>();
 
     public static void premain(String args, Instrumentation inst) {
         try {
             load(args);
         } catch (Exception e) {
-            System.err.println("ocdeck: Die Namen aus dem Cluster ließen sich nicht lesen (" + args + "): " + e);
+            System.err.println("ocdeck: The names from the cluster could not be read (" + args + "): " + e);
             return;
         }
         int feature = feature();
@@ -53,11 +53,11 @@ public final class OcdeckHosts {
                 java8();
             }
         } catch (Throwable t) {
-            System.err.println("ocdeck: Namen aus dem Cluster lassen sich in dieser JVM nicht umleiten: " + t);
+            System.err.println("ocdeck: Names from the cluster can't be redirected in this JVM: " + t);
         }
     }
 
-    /** Die Adresse für einen Namen aus dem Cluster, sonst null. */
+    /** The address for a name from the cluster, otherwise null. */
     static byte[] lookup(String host) {
         if (host == null) return null;
         String key = host.toLowerCase(Locale.ROOT);
@@ -115,9 +115,9 @@ public final class OcdeckHosts {
         }
     }
 
-    /** Java 9 bis 17: ein Vermittler vor dem Namensdienst (InetAddress.nameService). */
+    /** Java 9 to 17: a proxy in front of the name service (InetAddress.nameService). */
     static void java9(Instrumentation inst) throws Exception {
-        // java.net für den Agenten öffnen (Instrumentation.redefineModule, über Reflexion: übersetzt für Java 8).
+        // Open java.net to the agent (Instrumentation.redefineModule, through reflection because this is compiled for Java 8).
         Method getModule = Class.class.getMethod("getModule");
         Object base = getModule.invoke(InetAddress.class);
         Object mine = getModule.invoke(OcdeckHosts.class);
@@ -147,7 +147,7 @@ public final class OcdeckHosts {
         field.set(null, proxy);
     }
 
-    /** Java 8: vorn in die Liste der Namensdienste (InetAddress.nameServices). */
+    /** Java 8: first in the list of name services (InetAddress.nameServices). */
     @SuppressWarnings("unchecked")
     static void java8() throws Exception {
         Class<?> service = Class.forName("sun.net.spi.nameservice.NameService");
@@ -159,10 +159,10 @@ public final class OcdeckHosts {
                 if (m.getName().equals("lookupAllHostAddr") && a != null && a.length == 1) {
                     byte[] ip = lookup((String) a[0]);
                     if (ip != null) return new InetAddress[] {InetAddress.getByAddress((String) a[0], ip)};
-                    throw new UnknownHostException((String) a[0]); // So fragt InetAddress den nächsten Namensdienst.
+                    throw new UnknownHostException((String) a[0]); // That way InetAddress asks the next name service.
                 }
-                if (m.getName().equals("getHostByAddr")) throw new UnknownHostException(); // ebenso
-                return m.invoke(this, a); // Übrig sind equals, hashCode und toString des Proxys.
+                if (m.getName().equals("getHostByAddr")) throw new UnknownHostException(); // same here
+                return m.invoke(this, a); // What is left are the proxy's equals, hashCode and toString.
             }
         });
         services.add(0, mine);

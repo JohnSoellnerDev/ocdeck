@@ -1,5 +1,5 @@
-//! Der Container, wie er im Pod läuft: seine Variablen aus `env` und `envFrom`, Angaben über den Pod
-//! und die Dateien aus ConfigMap- und Secret-Volumes.
+//! The container as it runs in the pod. This covers its variables from `env` and `envFrom`, facts
+//! about the pod and the files from ConfigMap and Secret volumes.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,7 @@ fn put(vars: &mut BTreeMap<String, Var>, var: Var) {
     vars.insert(var.name.clone(), var);
 }
 
-/// Die Variablen des Containers wie im Pod: erst `envFrom`, dann `env`, das sie überschreibt.
+/// The container's variables as in the pod. First `envFrom`, then `env`, which overrides them.
 pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String, Var> {
     let mut vars: BTreeMap<String, Var> = BTreeMap::new();
     for source in list(inputs.container, "/envFrom") {
@@ -29,7 +29,7 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
                     }
                 }
                 None if optional("configMapRef") => {}
-                None => report.note(format!("ConfigMap {name}"), "fehlt oder ist nicht lesbar"),
+                None => report.note(format!("ConfigMap {name}"), "is missing or can't be read"),
             }
         }
         if let Some(name) = text(source, "/secretRef/name") {
@@ -38,12 +38,12 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
                     for (k, v) in secret_texts(secret) {
                         match v {
                             Some(v) => put(&mut vars, Var::new(format!("{prefix}{k}"), v, Origin::Secret { name: name.clone() })),
-                            None => report.skip(format!("{prefix}{k}"), format!("binär, aus Secret {name}")),
+                            None => report.skip(format!("{prefix}{k}"), format!("binary, from Secret {name}")),
                         }
                     }
                 }
                 None if optional("secretRef") => {}
-                None => report.note(format!("Secret {name}"), "fehlt oder ist nicht lesbar"),
+                None => report.note(format!("Secret {name}"), "is missing or can't be read"),
             }
         }
     }
@@ -65,7 +65,7 @@ pub(super) fn env_vars(inputs: &Inputs, report: &mut Report) -> BTreeMap<String,
     vars
 }
 
-/// Die Variable `name` mit dem Wert aus `valueFrom`. `Ok(None)`: optional und nicht vorhanden.
+/// The variable `name` with the value from `valueFrom`. `Ok(None)` means optional and not there.
 fn value_from(inputs: &Inputs, name: &str, e: &Value, missing: &mut Missing) -> Result<Option<Var>, String> {
     let from = &e["valueFrom"];
     let optional = |kind: &str| is_true(from, &format!("/{kind}/optional"));
@@ -74,16 +74,16 @@ fn value_from(inputs: &Inputs, name: &str, e: &Value, missing: &mut Missing) -> 
         return match found {
             Some((_, v)) => Ok(Some(Var::new(name, v, Origin::ConfigMap { name: cm }))),
             None if optional("configMapKeyRef") => Ok(None),
-            None => Err(format!("ConfigMap {cm}/{key} fehlt oder ist nicht lesbar")),
+            None => Err(format!("ConfigMap {cm}/{key} is missing or can't be read")),
         };
     }
     if let (Some(secret), Some(key)) = (text(from, "/secretKeyRef/name"), text(from, "/secretKeyRef/key")) {
         let found = inputs.secret(&secret, missing).and_then(|s| secret_texts(s).remove(&key));
         return match found {
             Some(Some(v)) => Ok(Some(Var::new(name, v, Origin::Secret { name: secret }))),
-            Some(None) => Err(format!("binär, aus Secret {secret}/{key}")),
+            Some(None) => Err(format!("binary, from Secret {secret}/{key}")),
             None if optional("secretKeyRef") => Ok(None),
-            None => Err(format!("Secret {secret}/{key} fehlt oder ist nicht lesbar")),
+            None => Err(format!("Secret {secret}/{key} is missing or can't be read")),
         };
     }
     if let Some(path) = text(from, "/fieldRef/fieldPath") {
@@ -92,15 +92,15 @@ fn value_from(inputs: &Inputs, name: &str, e: &Value, missing: &mut Missing) -> 
     if text(from, "/resourceFieldRef/resource").is_some() {
         return resource_value(inputs, from).map(|v| Some(Var::new(name, v, Origin::Pod)));
     }
-    Err("diese Art von valueFrom kennt ocdeck nicht".into())
+    Err("ocdeck doesn't know this kind of valueFrom".into())
 }
 
-/// Die Einträge eines Secrets als Text; `None`, wenn ein Wert binär ist.
+/// The entries of a secret as text, with `None` where a value is binary.
 fn secret_texts(secret: &Value) -> BTreeMap<String, Option<String>> {
     kube::secret_data(secret).into_iter().map(|(k, v)| (k, String::from_utf8(v).ok())).collect()
 }
 
-/// Angaben über den Pod, wie sie auf dem Rechner sinnvoll sind.
+/// Facts about the pod, as they make sense on the machine.
 fn field_value(inputs: &Inputs, path: &str) -> Result<String, String> {
     let name = text(inputs.workload, "/metadata/name").unwrap_or_default();
     let template = &inputs.workload["spec"]["template"];
@@ -112,34 +112,34 @@ fn field_value(inputs: &Inputs, path: &str) -> Result<String, String> {
         return Ok(template["metadata"]["annotations"][&key].as_str().unwrap_or_default().to_string());
     }
     Ok(match path {
-        "metadata.name" => format!("{name}-lokal"),
+        "metadata.name" => format!("{name}-local"),
         "metadata.namespace" => inputs.namespace.to_string(),
-        "metadata.uid" => "lokal".into(),
-        "spec.nodeName" => "lokal".into(),
+        "metadata.uid" => "local".into(),
+        "spec.nodeName" => "local".into(),
         "spec.serviceAccountName" => template["spec"]["serviceAccountName"].as_str().unwrap_or("default").to_string(),
         "status.podIP" | "status.podIPs" | "status.hostIP" | "status.hostIPs" => "127.0.0.1".into(),
-        other => return Err(format!("fieldRef {other} kennt ocdeck nicht")),
+        other => return Err(format!("ocdeck doesn't know fieldRef {other}")),
     })
 }
 
-/// `resourceFieldRef`: Grenze oder Anforderung des Containers, geteilt durch `divisor`, aufgerundet.
+/// For `resourceFieldRef`, the container's limit or request, divided by `divisor` and rounded up.
 fn resource_value(inputs: &Inputs, from: &Value) -> Result<String, String> {
     let resource = text(from, "/resourceFieldRef/resource").unwrap_or_default();
     let container = match text(from, "/resourceFieldRef/containerName") {
         Some(n) => kube::named(inputs.workload, "/spec/template/spec/containers", &n),
         None => Some(inputs.container),
     }
-    .ok_or("den Container gibt es nicht")?;
-    let (section, kind) = resource.split_once('.').ok_or("unbekannte Ressource")?;
+    .ok_or("the container doesn't exist")?;
+    let (section, kind) = resource.split_once('.').ok_or("unknown resource")?;
     let raw = str_at(container, &format!("/resources/{section}/{kind}")).ok_or_else(|| {
-        format!("{resource} ist im Deployment nicht gesetzt, im Pod gilt dann ein Wert des Knotens")
+        format!("{resource} is not set in the Deployment, so the pod gets a value from the node")
     })?;
-    let value = quantity(raw).ok_or("unlesbare Menge")?;
+    let value = quantity(raw).ok_or("unreadable quantity")?;
     let divisor = text(from, "/resourceFieldRef/divisor").and_then(|d| quantity(&d)).filter(|d| *d > 0.0).unwrap_or(1.0);
     Ok(((value / divisor) - 1e-9).ceil().max(0.0).to_string())
 }
 
-/// Eine Mengenangabe von Kubernetes (`500m`, `512Mi`, `1G`, `2`) als Zahl.
+/// A Kubernetes quantity (`500m`, `512Mi`, `1G`, `2`) as a number.
 fn quantity(s: &str) -> Option<f64> {
     let s = s.trim();
     const SUFFIXES: &[(&str, f64)] = &[
@@ -167,8 +167,8 @@ fn quantity(s: &str) -> Option<f64> {
     s.parse().ok()
 }
 
-/// `$(NAME)` wie Kubernetes: durch eine vorher gesetzte Variable ersetzt, sonst unverändert;
-/// `$$` steht für ein `$`. Der zweite Wert sagt, ob dabei eine geheime Variable eingesetzt wurde.
+/// `$(NAME)` the way Kubernetes does it. A variable set before replaces it, or else it stays as is.
+/// `$$` stands for a `$`. The second value says whether a secret variable was put in.
 pub(super) fn expand(s: &str, defined: &BTreeMap<String, Var>) -> (String, bool) {
     let mut out = String::with_capacity(s.len());
     let mut secret = false;
@@ -197,14 +197,14 @@ pub(super) fn expand(s: &str, defined: &BTreeMap<String, Var>) -> (String, bool)
     (out, secret)
 }
 
-/// Eine Datei in einem Volume, unter ihrem Pfad im Volume.
+/// A file in a volume, under its path in the volume.
 struct VolumeFile {
     path: String,
     content: Vec<u8>,
     secret: bool,
 }
 
-/// Die Dateien aus ConfigMap- und Secret-Volumes und die Mounts, unter denen sie liegen.
+/// The files from ConfigMap and Secret volumes and the mounts they are under.
 pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalFile>, Vec<Mount>) {
     let mut files = Vec::new();
     let mut mounts = Vec::new();
@@ -224,8 +224,8 @@ pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalF
                 }
             }
         };
-        // Das Volume selbst oder die Quellen eines projected Volumes; den Namen des Secrets nennen sie
-        // unter verschiedenen Schlüsseln.
+        // The volume itself or the sources of a projected volume. They name the secret under
+        // different keys.
         let sources = std::iter::once((volume, "/secret/secretName")).chain(list(volume, "/projected/sources").map(|s| (s, "/secret/name")));
         for (source, secret_name) in sources {
             if let Some(name) = text(source, "/configMap/name") {
@@ -233,7 +233,7 @@ pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalF
                 match inputs.configmap(&name, &mut report.missing) {
                     Some(cm) => add(source.pointer("/configMap/items"), kube::configmap_data(cm), false),
                     None if is_true(source, "/configMap/optional") => {}
-                    None => report.note(mount_path.clone(), format!("ConfigMap {name} fehlt oder ist nicht lesbar")),
+                    None => report.note(mount_path.clone(), format!("ConfigMap {name} is missing or can't be read")),
                 }
             }
             if let Some(name) = text(source, secret_name) {
@@ -241,7 +241,7 @@ pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalF
                 match inputs.secret(&name, &mut report.missing) {
                     Some(s) => add(source.pointer("/secret/items"), kube::secret_data(s), true),
                     None if is_true(source, "/secret/optional") => {}
-                    None => report.note(mount_path.clone(), format!("Secret {name} fehlt oder ist nicht lesbar")),
+                    None => report.note(mount_path.clone(), format!("Secret {name} is missing or can't be read")),
                 }
             }
         }
@@ -249,7 +249,7 @@ pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalF
             continue;
         }
         match text(mount, "/subPath").filter(|s| !s.is_empty()) {
-            // Nur ein Eintrag, und der Mount-Pfad ist die Datei selbst.
+            // Only one entry, and the mount path is the file itself.
             Some(sub) => {
                 if let Some(f) = entries.into_iter().find(|f| f.path == sub) {
                     files.push(LocalFile { pod_path: mount_path.clone(), secret: f.secret, content: f.content });
@@ -283,11 +283,11 @@ mod tests {
     fn expansion_follows_kubernetes() {
         let defined = BTreeMap::from([
             ("A".to_string(), Var::new("A", "1", Origin::Workload)),
-            ("S".to_string(), Var::new("S", "geheim", Origin::Secret { name: "s".into() })),
+            ("S".to_string(), Var::new("S", "secret", Origin::Secret { name: "s".into() })),
         ]);
         assert_eq!(expand("$(A)-$(B)-$$(A)-$$-$x-$(", &defined), ("1-$(B)-$(A)-$-$x-$(".to_string(), false));
-        // Was eine geheime Variable einsetzt, ist selbst geheim; `$$(S)` setzt nichts ein.
-        assert_eq!(expand("pw=$(S)", &defined), ("pw=geheim".to_string(), true));
+        // What puts in a secret variable is secret itself. `$$(S)` puts in nothing.
+        assert_eq!(expand("pw=$(S)", &defined), ("pw=secret".to_string(), true));
         assert_eq!(expand("$$(S)", &defined), ("$(S)".to_string(), false));
     }
 
@@ -312,16 +312,16 @@ mod tests {
         spec["containers"][0]["volumeMounts"] = json!([{"name": "all", "mountPath": "/all"}]);
         spec["volumes"] = json!([{"name": "all", "projected": {"sources": [
             {"configMap": {"name": "extra"}},
-            {"configMap": {"name": "vielleicht", "optional": true}},
-            {"secret": {"name": "da"}},
+            {"configMap": {"name": "maybe", "optional": true}},
+            {"secret": {"name": "present"}},
             {"serviceAccountToken": {"path": "token"}}
         ]}}]);
-        let secrets = HashMap::from([("da".to_string(), json!({"data": {"x": b64("1")}}))]);
+        let secrets = HashMap::from([("present".to_string(), json!({"data": {"x": b64("1")}}))]);
         let p = plan_of(&workload, &secrets);
         assert_eq!(p.files.iter().map(|f| f.pod_path.as_str()).collect::<Vec<_>>(), vec!["/all/x"]);
-        // Eine optionale Quelle darf fehlen.
+        // An optional source may be missing.
         let notes: Vec<&str> = p.notes.iter().filter(|n| n.about == "/all").map(|n| n.text.as_str()).collect();
-        assert_eq!(notes, vec!["ConfigMap extra fehlt oder ist nicht lesbar"]);
+        assert_eq!(notes, vec!["ConfigMap extra is missing or can't be read"]);
         assert!(p.missing.configmaps.contains("extra") && p.missing.secrets.is_empty());
     }
 }

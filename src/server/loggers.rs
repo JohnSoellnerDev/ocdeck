@@ -1,4 +1,4 @@
-//! Log-Level zur Laufzeit (siehe `actuator`).
+//! Log levels at runtime (see `actuator`).
 
 use axum::{
     extract::{Query, State},

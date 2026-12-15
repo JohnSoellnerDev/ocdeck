@@ -1,4 +1,4 @@
-//! Live-Logs: je Pod ein `oc logs --follow`, zusammengeführt zu einem Strom.
+//! Live logs. One `oc logs --follow` per pod, merged into one stream.
 
 use std::{
     sync::Arc,
@@ -17,20 +17,20 @@ use crate::{
     Error,
 };
 
-/// Mehr gleichzeitige Log-Ströme lohnen nicht und kosten nur Prozesse.
+/// More log streams at once are not worth it and only cost processes.
 pub const MAX_PODS: usize = 12;
-/// Startet der Container eines Pods noch, wird so oft nachgesehen, bis er läuft …
+/// While a pod's container is still starting, check this often until it runs …
 const START_POLL: Duration = Duration::from_secs(2);
-/// … höchstens so lange.
+/// … for at most this long.
 const START_WAIT: Duration = Duration::from_secs(600);
-/// So beginnt die Meldung statt der Logs, wenn der Cluster einen Lauf schon weggeräumt hat.
+/// How the message instead of the logs starts when the cluster already cleaned up a run.
 const GONE: &str = "unable to retrieve container logs";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LogLine {
     pub pod: String,
     pub container: String,
-    /// Zeitstempel des Clusters (RFC 3339), falls vorhanden.
+    /// The cluster's timestamp (RFC 3339), if there is one.
     pub time: Option<String>,
     pub text: String,
 }
@@ -39,11 +39,11 @@ pub struct LogLine {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LogMessage {
     Line(LogLine),
-    /// Der Strom eines Pods ist zu Ende (Pod weg oder Fehler).
+    /// A pod's stream ended (pod gone or error).
     End { pod: String, error: Option<String> },
 }
 
-/// Zerlegt eine Zeile von `oc logs --prefix --timestamps`:
+/// Splits a line of `oc logs --prefix --timestamps`:
 /// `[pod/NAME/CONTAINER] 2026-11-13T11:40:57.392192312Z Text`.
 pub fn parse_line(raw: &str, fallback_pod: &str) -> LogLine {
     let (pod, container, rest) = raw
@@ -63,17 +63,17 @@ fn looks_like_time(s: &str) -> bool {
     s.len() >= 20 && s.as_bytes()[4] == b'-' && s.as_bytes()[10] == b'T' && s.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// Wie weit ein Log-Strom zurückreicht.
+/// How far back a log stream reaches.
 #[derive(Clone, Copy, Debug)]
 pub enum Window {
-    /// Die letzten N Zeilen je Pod.
+    /// The last N lines per pod.
     Tail(u32),
-    /// Alles aus den letzten N Sekunden; zum nahtlosen Wiederanknüpfen.
+    /// Everything from the last N seconds, to pick up again without a gap.
     Since(u32),
 }
 
-/// `oc logs` über alle Container des Pods. `pod` nennt deshalb keinen Container: `--container`
-/// nimmt `oc` nicht zusammen mit `--all-containers`.
+/// `oc logs` over all containers of the pod. So `pod` names no container, because `oc` doesn't
+/// take `--container` together with `--all-containers`.
 fn log_args(pod: &PodContainer, window: Window, extra: &[&str]) -> Vec<String> {
     debug_assert!(pod.container().is_none());
     let window = match window {
@@ -83,9 +83,9 @@ fn log_args(pod: &PodContainer, window: Window, extra: &[&str]) -> Vec<String> {
     pod.logs(&[&["--timestamps", "--prefix", "--all-containers", &window], extra].concat())
 }
 
-/// Startet das Mitlesen. Der Strom endet, sobald der Empfänger fallen gelassen wird;
-/// die `oc`-Prozesse werden dann beendet. Startet ein Container erst noch, wartet das Mitlesen auf
-/// ihn: So erscheint ein neuer Pod von der ersten Zeile an.
+/// Starts following. The stream ends as soon as the receiver is dropped, and the `oc` processes
+/// are ended then. If a container is still starting, following waits for it, so a new pod shows
+/// from its first line.
 pub fn follow(oc: Arc<Oc>, pods: Vec<PodContainer>, window: Window) -> mpsc::Receiver<LogMessage> {
     let (tx, rx) = mpsc::channel(1024);
     for target in pods.into_iter().take(MAX_PODS) {
@@ -111,15 +111,15 @@ pub fn follow(oc: Arc<Oc>, pods: Vec<PodContainer>, window: Window) -> mpsc::Rec
     rx
 }
 
-/// Ein `oc logs --follow`, bis es endet oder niemand mehr zuhört. Liefert den Fehler und ob
-/// Zeilen kamen.
+/// One `oc logs --follow`, until it ends or nobody listens any more. Returns the error and whether
+/// lines came.
 async fn follow_once(oc: &Oc, args: &[String], pod: &str, tx: &mpsc::Sender<LogMessage>) -> (Option<String>, bool) {
     let (mut child, mut entry) = match oc.start(args, |_| {}) {
         Ok(started) => started,
         Err(e) => return (Some(e.message), false),
     };
-    let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
-    let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
+    let mut out = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
+    let mut err = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
     let (mut err_open, mut got_lines) = (true, false);
     let mut error: Option<String> = None;
     loop {
@@ -142,7 +142,7 @@ async fn follow_once(oc: &Oc, args: &[String], pod: &str, tx: &mpsc::Sender<LogM
         }
     }
     let _ = child.kill().await;
-    // stderr kann noch Zeilen haben, wenn stdout schon zu ist.
+    // stderr can still have lines when stdout is already closed.
     while err_open {
         match tokio::time::timeout(Duration::from_millis(300), err.next_line()).await {
             Ok(Ok(Some(l))) if !l.trim().is_empty() => error = Some(tidy_stderr(&l)),
@@ -154,24 +154,24 @@ async fn follow_once(oc: &Oc, args: &[String], pod: &str, tx: &mpsc::Sender<LogM
     (error, got_lines)
 }
 
-/// Meldet `oc logs`, dass der Container noch nicht läuft, etwa „is waiting to start: ContainerCreating“?
+/// Does `oc logs` report that the container isn't running yet, like “is waiting to start: ContainerCreating”?
 fn is_still_starting(error: &str) -> bool {
     error.contains("is waiting to start") || error.contains("ContainerCreating") || error.contains("PodInitializing")
 }
 
-/// Logs des vorherigen Containers eines Pods, also des Laufs vor dem letzten Neustart.
+/// Logs of a pod's previous container, that is the run before the last restart.
 pub async fn previous(oc: &Oc, pod: &PodContainer, tail: u32) -> Result<Vec<LogLine>, Error> {
     let read = |text: String| text.lines().filter(|l| !l.is_empty()).map(|l| parse_line(l, pod.pod())).collect::<Vec<_>>();
     let lines = read(oc.run(&log_args(pod, Window::Tail(tail), &["--previous"])).await?);
     if !previous_is_gone(&lines) {
         return Ok(lines);
     }
-    // Wartet der Container auf seinen Neustart, ist sein letzter Lauf der aktuelle; `--previous`
-    // meint dann den Lauf davor, den der Cluster oft schon weggeräumt hat.
+    // If the container waits for its restart, its last run is the current one. `--previous` then
+    // means the run before that, which the cluster often cleaned up already.
     Ok(read(oc.run(&log_args(pod, Window::Tail(tail), &[])).await?))
 }
 
-/// Die letzten Zeilen eines Containers, ohne Zeitstempel. `previous`: der Lauf vor dem letzten Neustart.
+/// The last lines of a container, without timestamps. `previous` means the run before the last restart.
 pub async fn tail(oc: &Oc, target: &PodContainer, previous: bool, lines: u32) -> Result<Vec<String>, Error> {
     let lines = format!("--tail={lines}");
     let mut flags = vec![lines.as_str()];
@@ -182,7 +182,7 @@ pub async fn tail(oc: &Oc, target: &PodContainer, previous: bool, lines: u32) ->
     Ok(text.lines().filter(|l| !l.starts_with(GONE)).map(str::to_string).collect())
 }
 
-/// Kam statt Logs nur die Meldung, dass es den vorherigen Container nicht mehr gibt?
+/// Did only the message that the previous container is gone come instead of logs?
 fn previous_is_gone(lines: &[LogLine]) -> bool {
     !lines.is_empty() && lines.iter().all(|l| l.text.starts_with(GONE))
 }
@@ -211,18 +211,18 @@ mod tests {
     fn a_previous_run_that_is_gone_is_recognised() {
         let gone = parse_line("unable to retrieve container logs for containerd://88ff08310a9d", "worker-1");
         assert!(previous_is_gone(&[gone.clone()]));
-        let real = parse_line("[pod/worker-1/worker] 2026-12-01T21:39:33.1Z SMTP_HOST ist nicht gesetzt", "worker-1");
+        let real = parse_line("[pod/worker-1/worker] 2026-12-01T21:39:33.1Z SMTP_HOST is not set", "worker-1");
         assert!(!previous_is_gone(&[gone, real]));
         assert!(!previous_is_gone(&[]));
     }
 
     #[test]
     fn odd_lines_are_kept_as_text() {
-        let plain = parse_line("ohne alles", "pod-1");
-        assert_eq!((plain.pod.as_str(), plain.container.as_str(), plain.time, plain.text.as_str()), ("pod-1", "", None, "ohne alles"));
+        let plain = parse_line("nothing else", "pod-1");
+        assert_eq!((plain.pod.as_str(), plain.container.as_str(), plain.time, plain.text.as_str()), ("pod-1", "", None, "nothing else"));
         let empty = parse_line("[pod/a/b] 2026-11-13T11:40:57.392192312Z", "x");
         assert_eq!((empty.time.as_deref(), empty.text.as_str()), (Some("2026-11-13T11:40:57.392192312Z"), ""));
-        let no_time = parse_line("[pod/a/b] nur Text hier", "x");
-        assert_eq!((no_time.time, no_time.text.as_str()), (None, "nur Text hier"));
+        let no_time = parse_line("[pod/a/b] only text here", "x");
+        assert_eq!((no_time.time, no_time.text.as_str()), (None, "only text here"));
     }
 }

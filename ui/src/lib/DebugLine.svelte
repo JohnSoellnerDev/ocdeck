@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Die Zeile zu einer Debug-Sitzung: wie weit Pod und IntelliJ sind, dazu Verbinden, Trennen und
-  // Beenden. Steht unter dem Dienst in der Pod-Liste und über seinen Logs.
+  // The line for a debug session. It shows how far the pod and IntelliJ are, with Connect, Disconnect
+  // and Stop. It sits below the service in the pod list and above its logs.
   import { api, workloadRef } from './api';
   import { Busy } from './feedback.svelte';
   import type { Tone } from './format';
@@ -18,7 +18,7 @@
     context: string;
     namespace: string;
     reload?: () => void;
-    /** Steht über den Logs statt unter einem Gruppenkopf der Pod-Liste. */
+    /** Sits above the logs instead of below a group header in the pod list. */
     aboveLogs?: boolean;
   } = $props();
 
@@ -30,30 +30,30 @@
   type Line = {
     tone: Exclude<Tone, 'off'>;
     text: string;
-    /** Der Forward läuft nicht und lässt sich neu öffnen. */
+    /** The forward is not running and can be opened again. */
     connect: boolean;
-    /** Der Port, auf dem IntelliJ lauschen soll, solange der Pod auf den Debugger wartet; darunter steht, wie man das einrichtet. */
+    /** The port IntelliJ should listen on while the pod waits for the debugger. Below it is how to set that up. */
     listen: number | null;
   };
 
   const line = $derived.by((): Line => {
-    if (!session) return { tone: 'warn', text: 'Debug-Agent an', connect: true, listen: null };
+    if (!session) return { tone: 'warn', text: 'Debug agent on', connect: true, listen: null };
     const fw = debugForward(session);
     switch (fw?.state) {
       case 'active':
-        if (session.ide === 'connected') return { tone: 'ok', text: 'Debugger verbunden', connect: false, listen: null };
+        if (session.ide === 'connected') return { tone: 'ok', text: 'Debugger connected', connect: false, listen: null };
         if (session.ide === 'foreign')
-          return { tone: 'err', text: `Auf Port ${session.port} lauscht ein anderes Programm`, connect: false, listen: null };
-        return { tone: 'warn', text: `Warte auf IntelliJ auf Port ${session.port}`, connect: false, listen: session.port };
+          return { tone: 'err', text: `Another program is listening on port ${session.port}`, connect: false, listen: null };
+        return { tone: 'warn', text: `Waiting for IntelliJ on port ${session.port}`, connect: false, listen: session.port };
       case 'port_busy':
-        return { tone: 'err', text: fw.detail ?? 'Port belegt', connect: false, listen: null };
+        return { tone: 'err', text: fw.detail ?? 'Port in use', connect: false, listen: null };
       case 'failed':
       case 'stopped':
-        return { tone: 'err', text: fw.detail ?? 'Der Forward steht nicht', connect: true, listen: null };
+        return { tone: 'err', text: fw.detail ?? 'The forward is not up', connect: true, listen: null };
       default:
         return w.debug
-          ? { tone: 'warn', text: 'Pod startet mit Debug-Agent …', connect: false, listen: session.port }
-          : { tone: 'warn', text: 'Debug-Agent fehlt in den Pods', connect: false, listen: null };
+          ? { tone: 'warn', text: 'Pod is starting with the debug agent …', connect: false, listen: session.port }
+          : { tone: 'warn', text: 'The pods have no debug agent', connect: false, listen: null };
     }
   });
 
@@ -71,18 +71,18 @@
     <span class="dot {line.tone}"></span>
     <span class="grow ell" title={line.text}>{line.text}</span>
     {#if line.connect}
-      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.connectDebug(ref), 'Debug-Forward offen')}>Verbinden</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.connectDebug(ref), 'Debug forward open')}>Connect</button>
     {/if}
     {#if !locked}
-      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.stopDebug(ref), `${w.name} startet ohne Debugger neu`)}>Beenden</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.stopDebug(ref), `${w.name} restarts without debugger`)}>Stop</button>
     {:else if session}
-      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.disconnectDebug(ref), 'Debugger getrennt')}>Trennen</button>
+      <button class="btn sm" disabled={busy.on} onclick={() => act(() => api.disconnectDebug(ref), 'Debugger disconnected')}>Disconnect</button>
     {/if}
   </div>
   {#if line.listen !== null}
     <span class="faint">
-      Die App startet, sobald IntelliJ verbunden ist. IntelliJ: Run › Edit Configurations › + › Remote JVM Debug, „Listen to
-      remote JVM“, Port {line.listen}, „Auto restart“ an, dann Debug.
+      The app starts as soon as IntelliJ is connected. In IntelliJ, go to Run › Edit Configurations › + › Remote JVM Debug,
+      pick “Listen to remote JVM”, port {line.listen}, turn on “Auto restart”, then Debug.
     </span>
   {/if}
 </div>

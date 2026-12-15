@@ -1,24 +1,24 @@
-// Wie Zustände und Werte aus dem Cluster in der Oberfläche erscheinen.
+// How states and values from the cluster appear in the UI.
 
 import type { Forward, FwState, Severity, WorkloadInfo } from './types';
 
-/** Farbe eines Zustands, für Punkt und Text. */
+/** Color of a state, for the dot and the text. */
 export type Tone = 'ok' | 'warn' | 'err' | 'off';
 
 export const KIND_LABEL: Record<WorkloadInfo['kind'], string> = { deploy: 'Deployment', sts: 'StatefulSet', dc: 'DeploymentConfig' };
 
 export const SEVERITY_TONE: Record<Severity, Tone> = { ok: 'ok', warn: 'warn', error: 'err' };
 
-/** Farbe eines Zustandstexts in einer Liste: Was in Ordnung ist, tritt zurück. */
+/** Color of a status text in a list. What is fine stays in the background. */
 export const statusClass = (severity: Severity) => (severity === 'ok' ? 'mut' : SEVERITY_TONE[severity]);
 
 export const STATE_LABEL: Record<FwState, string> = {
-  stopped: 'aus',
-  starting: 'verbindet …',
-  active: 'aktiv',
-  reconnecting: 'verbindet neu …',
-  port_busy: 'Port belegt',
-  failed: 'fehlgeschlagen',
+  stopped: 'off',
+  starting: 'connecting …',
+  active: 'active',
+  reconnecting: 'reconnecting …',
+  port_busy: 'port in use',
+  failed: 'failed',
 };
 
 export const STATE_TONE: Record<FwState, Tone> = {
@@ -30,13 +30,13 @@ export const STATE_TONE: Record<FwState, Tone> = {
   failed: 'err',
 };
 
-/** Wohin ein Forward führt, so wie es angezeigt wird: `svc/postgres` oder `10.20.30.40:1521`. */
+/** Where a forward leads, as it is shown, like `svc/postgres` or `10.20.30.40:1521`. */
 export const forwardLabel = (f: Forward) => (f.host ? `${f.host}:${f.remote_port}` : f.target);
 
-/** Ohne den Hash des ReplicaSets: `api-7f9c8d6b5-x2k4q` → `api-x2k4q`. */
+/** Drops the ReplicaSet's hash, so `api-7f9c8d6b5-x2k4q` becomes `api-x2k4q`. */
 export const shortPodName = (pod: string) => pod.replace(/-[a-z0-9]{8,10}-([a-z0-9]{5})$/, '-$1');
 
-/** "3d", "5h", "12m" wie in `oc get pods`. */
+/** "3d", "5h", "12m" like in `oc get pods`. */
 export function age(iso: string | null, now: number): string {
   if (!iso) return '';
   const seconds = Math.max(0, Math.floor((now - Date.parse(iso)) / 1000));
@@ -47,8 +47,8 @@ export function age(iso: string | null, now: number): string {
 }
 
 /**
- * Das Tag eines Images, also meist die Version. Nur der letzte Teil des Namens zählt, sonst hielte man
- * den Port der Registry (`registry:5000/app`) dafür; ein Digest fällt weg, ohne Tag gilt `latest`.
+ * The tag of an image, which is usually the version. Only the last part of the name counts, otherwise
+ * the registry's port (`registry:5000/app`) would be taken for it. A digest is dropped. Without a tag, `latest` applies.
  */
 export function imageTag(image: string): string {
   const name = image.split('/').pop() ?? image;
@@ -58,7 +58,7 @@ export function imageTag(image: string): string {
   return colon >= 0 ? clean.slice(colon + 1) : 'latest';
 }
 
-/** Dateigröße wie im Dateimanager: `512 B`, `1,5 KB`, `12 MB`. */
+/** File size like in a file manager, for example `512 B`, `1.5 KB` or `12 MB`. */
 export function byteSize(bytes: number | null): string {
   if (bytes === null) return '';
   if (bytes < 1024) return `${bytes} B`;
@@ -69,9 +69,9 @@ export function byteSize(bytes: number | null): string {
     value /= 1024;
     i += 1;
   }
-  return `${value.toLocaleString('de-DE', { maximumFractionDigits: value < 10 ? 1 : 0 })} ${units[i]}`;
+  return `${value.toLocaleString('en-GB', { maximumFractionDigits: value < 10 ? 1 : 0 })} ${units[i]}`;
 }
 
-/** Ein Zeitpunkt in Sekunden seit 1970, kurz mit Datum und Uhrzeit. */
+/** A point in time in seconds since 1970, short with date and time. */
 export const dateTime = (seconds: number | null) =>
-  seconds === null ? '' : new Date(seconds * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+  seconds === null ? '' : new Date(seconds * 1000).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' });

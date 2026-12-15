@@ -5,9 +5,9 @@ import java.net.spi.InetAddressResolverProvider;
 import java.util.stream.Stream;
 
 /**
- * Ab Java 18: die Namen aus dem Cluster über die offizielle Schnittstelle (JEP 418). Der
- * ServiceLoader findet die Klasse im Jar des Agenten (siehe OcdeckHosts); alle anderen Namen
- * gehen an die eingebaute Auflösung der JVM. Übersetzt mit `javac --release 18`.
+ * Java 18 and newer resolve the names from the cluster through the official interface (JEP 418).
+ * The ServiceLoader finds this class in the agent's jar (see OcdeckHosts). All other names go to
+ * the JVM's built-in resolver. Compiled with `javac --release 18`.
  */
 public final class OcdeckResolver extends InetAddressResolverProvider {
     @Override

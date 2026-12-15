@@ -1,8 +1,8 @@
 import type { Attachment } from 'svelte/attachments';
 
 /**
- * Macht ein Element zur Ablage für Dateien: `{@attach dropzone({ … })}`. `over` meldet, ob gerade etwas
- * darüber gezogen wird.
+ * Turns an element into a drop target for files, used as `{@attach dropzone({ … })}`. `over` reports whether
+ * something is being dragged over it right now.
  */
 export function dropzone(opts: { over: (on: boolean) => void; drop: (data: DataTransfer) => void }): Attachment<HTMLElement> {
   return (node) => {
@@ -11,8 +11,8 @@ export function dropzone(opts: { over: (on: boolean) => void; drop: (data: DataT
       opts.over(true);
     };
     const dragleave = (e: DragEvent) => {
-      // Auch der Wechsel auf ein inneres Element meldet sich hier; weg ist die Datei erst außerhalb.
-      // Gemessen an der Position, denn wohin es geht, nennt nicht jeder Browser.
+      // Moving onto an inner element also fires here. The file has only left once it is outside.
+      // Measured by position, because not every browser says where it is going.
       const box = node.getBoundingClientRect();
       const inside = e.clientX > box.left && e.clientX < box.right && e.clientY > box.top && e.clientY < box.bottom;
       if (!inside) opts.over(false);

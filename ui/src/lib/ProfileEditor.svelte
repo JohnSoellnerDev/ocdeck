@@ -1,7 +1,7 @@
 <script lang="ts">
-  // Formular zum Anlegen und Bearbeiten eines Profils.
-  // Namespaces und Services des gewählten Clusters werden als Vorschläge geladen.
-  // Eine Zeile kann statt auf einen Service auf eine Adresse außerhalb zeigen; sie nennt dann den Pod, über den es läuft.
+  // Form for creating and editing a profile.
+  // Namespaces and Services of the selected cluster are loaded as suggestions.
+  // A row can point to an address outside instead of a Service. It then names the pod it runs through.
   import { onMount } from 'svelte';
   import { api } from './api';
   import { addDraftForward, rematchDraft, saveDraft, suggestLocalPort, type Draft, type DraftForward } from './draft';
@@ -11,8 +11,8 @@
   import { ui } from './state.svelte';
   import type { ServiceInfo, WorkloadInfo } from './types';
 
-  // Der Editor wird nur gezeigt, solange es einen Entwurf gibt. Der leere Ersatz fängt den
-  // Moment ab, in dem der Entwurf schon weg ist, die Ansicht aber noch abgebaut wird.
+  // The editor is only shown while there is a draft. The empty stand-in covers the moment
+  // when the draft is already gone but the view is still being torn down.
   const EMPTY: Draft = { id: null, name: '', context: '', namespace: '', forwards: [], properties_file: '' };
   const draft = $derived(ui.draft ?? EMPTY);
 
@@ -45,22 +45,22 @@
     const namespace = draft.namespace.trim();
     services = [];
     if (!context || !validNamespace(namespace)) return;
-    // Beim Öffnen sofort laden; danach kurz warten, damit nicht jeder Tastendruck eine Abfrage auslöst.
+    // Load right away on open. After that wait briefly, so not every keystroke triggers a request.
     const delay = firstLoad ? 0 : 350;
     firstLoad = false;
     return latest(
       () => api.services(context, namespace),
       (r) => {
         services = r.services;
-        // Ziele, die schon eingetippt wurden, bevor die Services da waren, jetzt nachziehen.
+        // Catch up on targets that were typed before the Services arrived.
         draft.forwards.forEach(targetChosen);
       },
-      // Ohne Vorschläge lässt sich das Ziel weiter von Hand eintragen.
+      // Without suggestions, the target can still be entered by hand.
       { fail: () => (services = []), delay },
     );
   });
 
-  // Vorschläge für „über“: erst laden, wenn es eine Zeile mit externer Adresse gibt.
+  // Suggestions for “via”. Only load them once there is a row with an external address.
   const anyExternal = $derived(draft.forwards.some((f) => f.external));
   $effect(() => {
     const context = draft.context;
@@ -76,7 +76,7 @@
 
   const otherLocalPorts = (f: DraftForward) => draft.forwards.filter((o) => o !== f).flatMap((o) => (o.local_port ? [o.local_port] : []));
 
-  /** Bei einer externen Adresse den lokalen Port vorschlagen, sobald der Port feststeht. */
+  /** For an external address, suggest the local port as soon as the port is known. */
   function portChosen(f: DraftForward) {
     if (!f.external || f.remote_port == null || f.local_port != null) return;
     f.local_port = suggestLocalPort(f.remote_port, otherLocalPorts(f));
@@ -84,7 +84,7 @@
 
   const serviceOf = (target: string) => services.find((s) => `svc/${s.name}` === target.trim());
 
-  /** Nach der Wahl eines Service die Ports vorbelegen, soweit sie noch leer sind. */
+  /** After a Service is chosen, prefill the ports that are still empty. */
   function targetChosen(f: DraftForward) {
     if (f.external) return;
     const service = serviceOf(f.target);
@@ -114,24 +114,24 @@
   }}
 >
   <header class="top">
-    <input class="title" bind:this={nameInput} bind:value={draft.name} placeholder="Name des Profils" aria-label="Name" />
-    <button type="button" class="btn" onclick={() => (ui.draft = null)}>Abbrechen</button>
-    <button class="btn pri" disabled={saving}>Speichern</button>
+    <input class="title" bind:this={nameInput} bind:value={draft.name} placeholder="Profile name" aria-label="Name" />
+    <button type="button" class="btn" onclick={() => (ui.draft = null)}>Cancel</button>
+    <button class="btn pri" disabled={saving}>Save</button>
   </header>
 
   {#if problem}<div class="banner err">{problem}</div>{/if}
   {#if draft.origin}
     {#if draft.origin.matched}
       <div class="banner">
-        Importiert. Prüfe Cluster, Namespace und Forwards, dann speichern. Eine Properties-Datei trägst du selbst ein.
+        Imported. Check cluster, namespace and forwards, then save. You enter a properties file yourself.
       </div>
     {:else}
       <div class="banner warn">
-        Für den Cluster <code>{draft.origin.server || draft.origin.cluster}</code> hast du noch keinen Kontext. Melde dich
-        zuerst an und such dann erneut:
+        You don't have a context for the cluster <code>{draft.origin.server || draft.origin.cluster}</code> yet. Log in
+        first, then search again:
         <div class="cmdline">
           <code>oc login {draft.origin.server}</code>
-          <button type="button" class="btn sm" onclick={() => void attempt(rematchDraft)}>Erneut suchen</button>
+          <button type="button" class="btn sm" onclick={() => void attempt(rematchDraft)}>Search again</button>
         </div>
       </div>
     {/if}
@@ -142,7 +142,7 @@
       <span>Cluster</span>
       <select class="in" bind:value={draft.context}>
         {#if !ui.contexts.some((c) => c.name === draft.context)}
-          <option value={draft.context}>{draft.context || 'Bitte wählen'}</option>
+          <option value={draft.context}>{draft.context || 'Choose a context'}</option>
         {/if}
         {#each ui.contexts as c (c.name)}
           <option value={c.name}>{c.name}</option>
@@ -154,11 +154,11 @@
       <input class="in" bind:value={draft.namespace} list="ns-options" autocomplete="off" />
     </label>
     <label class="field span">
-      <span>Properties-Datei</span>
+      <span>Properties file</span>
       <input
         class="in mono"
         bind:value={draft.properties_file}
-        placeholder="~/projekt/src/test/resources/application-local.properties"
+        placeholder="~/project/src/test/resources/application-local.properties"
         autocomplete="off"
       />
     </label>
@@ -175,10 +175,10 @@
 
   {#if draft.forwards.length > 0}
     <div class="cols">
-      <span>Ziel</span>
+      <span>Target</span>
       <span>Port</span>
-      <span>Lokal</span>
-      <span title={'{port} = lokaler Port · {secret:name/schlüssel} und {configmap:name/schlüssel} = Wert aus dem Namespace'}>Property</span>
+      <span>Local</span>
+      <span title={'{port} = local port · {secret:name/key} and {configmap:name/key} = value from the namespace'}>Property</span>
       <span></span>
     </div>
   {/if}
@@ -187,15 +187,15 @@
     <div class="fwedit" class:ext={f.external}>
       {#if f.external}
         <div class="stack">
-          <input class="in mono" aria-label="Adresse" bind:value={f.host} placeholder="10.20.30.40" autocomplete="off" spellcheck="false" />
+          <input class="in mono" aria-label="Address" bind:value={f.host} placeholder="10.20.30.40" autocomplete="off" spellcheck="false" />
           <div class="via">
-            <span>über</span>
-            <input class="in mono" aria-label="Über Pod" bind:value={f.target} list="via-options" placeholder="deploy/…" autocomplete="off" />
+            <span>via</span>
+            <input class="in mono" aria-label="Via pod" bind:value={f.target} list="via-options" placeholder="deploy/…" autocomplete="off" />
           </div>
         </div>
         <input
           class="in mono"
-          aria-label="Port an der Adresse"
+          aria-label="Port at the address"
           type="number"
           min="1"
           max="65535"
@@ -205,16 +205,16 @@
       {:else}
         <input
           class="in mono"
-          aria-label="Ziel"
+          aria-label="Target"
           bind:value={f.target}
           list="target-options"
           placeholder="svc/…"
           autocomplete="off"
           onchange={() => targetChosen(f)}
         />
-        <input class="in mono" aria-label="Port im Cluster" type="number" min="1" max="65535" bind:value={f.remote_port} list="ports-{i}" />
+        <input class="in mono" aria-label="Port in the cluster" type="number" min="1" max="65535" bind:value={f.remote_port} list="ports-{i}" />
       {/if}
-      <input class="in mono" aria-label="Lokaler Port" type="number" min="1" max="65535" bind:value={f.local_port} />
+      <input class="in mono" aria-label="Local port" type="number" min="1" max="65535" bind:value={f.local_port} />
       <input
         class="in mono"
         aria-label="Property"
@@ -222,7 +222,7 @@
         placeholder={'name=http://localhost:{port}'}
         autocomplete="off"
       />
-      <button type="button" class="icon" aria-label="Forward entfernen" title="Entfernen" onclick={() => draft.forwards.splice(i, 1)}>
+      <button type="button" class="icon" aria-label="Remove forward" title="Remove" onclick={() => draft.forwards.splice(i, 1)}>
         <Icon name="x" size={14} />
       </button>
       <datalist id="ports-{i}">
@@ -232,7 +232,7 @@
   {/each}
   <div class="row adds">
     <button type="button" class="addrow" onclick={() => addDraftForward()}><Icon name="plus" size={14} />Forward</button>
-    <button type="button" class="addrow" onclick={() => addDraftForward(true)}><Icon name="plus" size={14} />Externe Adresse</button>
+    <button type="button" class="addrow" onclick={() => addDraftForward(true)}><Icon name="plus" size={14} />External address</button>
   </div>
 </form>
 
@@ -285,7 +285,7 @@
   .fwedit {
     margin-bottom: 8px;
   }
-  /* Zeile mit externer Adresse: Adresse und darunter der Pod, über den es läuft. */
+  /* Row with an external address. The address, and below it the pod it runs through. */
   .fwedit.ext {
     align-items: start;
   }

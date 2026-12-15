@@ -1,4 +1,4 @@
-// Pfade in einem Container. Sie sind absolut und ohne `/` am Ende, nur die Wurzel ist `/` selbst.
+// Paths in a container. They are absolute and have no `/` at the end. Only the root is `/` itself.
 
 export const join = (dir: string, name: string) => (dir === '/' ? '/' : dir + '/') + name;
 
@@ -15,5 +15,5 @@ export function ancestors(path: string): string[] {
   return out;
 }
 
-/** Ein Name für einen neuen Eintrag im Ordner, kein Pfad. */
+/** A name for a new entry in the folder, not a path. */
 export const validName = (name: string) => name !== '' && name !== '.' && name !== '..' && !name.includes('/');

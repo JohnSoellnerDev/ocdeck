@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Symbol, Name und Verweis-Zeichen eines Eintrags, im Baum wie in der Ordnerliste. Namen mit Punkt vorn
-  // sind sonst versteckt und stehen deshalb blasser da.
+  // Icon, name and link mark of an entry, in the tree and in the folder list. Names starting with a dot
+  // are normally hidden, so they appear paler.
   import Icon from './Icon.svelte';
   import type { FileEntry } from './types';
 
@@ -11,7 +11,7 @@
   <Icon name={entry.kind === 'dir' ? 'folder' : 'file'} size={14} />
 </span>
 <span class="ell" class:dim={entry.name.startsWith('.')}>{entry.name}</span>
-{#if entry.link}<span class="link" title="Verweis"><Icon name="link" size={11} /></span>{/if}
+{#if entry.link}<span class="link" title="Link"><Icon name="link" size={11} /></span>{/if}
 
 <style>
   .ico {

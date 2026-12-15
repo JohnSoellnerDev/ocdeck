@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Die wenigen Einstellungen, als Aufklappmenü in der Seitenleiste.
+  // The few settings, as a drop-down menu in the sidebar.
   import { dismiss } from './dismiss';
   import { attempt } from './feedback.svelte';
   import Icon from './Icon.svelte';
@@ -7,8 +7,8 @@
 
   let open = $state(false);
   let wrap = $state<HTMLElement>();
-  // Das Menü ist breiter als die Seitenleiste und würde von ihr abgeschnitten;
-  // deshalb hängt es frei im Fenster, unter dem Knopf.
+  // The menu is wider than the sidebar and would be cut off by it.
+  // That's why it floats freely in the window, below the button.
   let place = $state('');
 
   function toggle() {
@@ -26,35 +26,35 @@
 </script>
 
 <div class="menuwrap" bind:this={wrap} {@attach open && dismiss(() => (open = false))}>
-  <button class="icon" aria-label="Einstellungen" aria-expanded={open} title="Einstellungen" onclick={toggle}>
+  <button class="icon" aria-label="Settings" aria-expanded={open} title="Settings" onclick={toggle}>
     <Icon name="sliders" />
   </button>
   {#if open}
     <div class="menu floating" role="menu" style={place}>
       <label class="opt">
-        <span class="grow">Benachrichtigungen</span>
+        <span class="grow">Notifications</span>
         <button
           class="switch"
           role="switch"
           aria-checked={ui.settings.notifications}
-          aria-label="Benachrichtigungen"
+          aria-label="Notifications"
           onclick={() => attempt(() => saveSettings({ notifications: !ui.settings.notifications }))}><span></span></button
         >
       </label>
       <label class="opt">
-        <span class="grow">Beim Start fortsetzen</span>
+        <span class="grow">Resume on start</span>
         <button
           class="switch"
           role="switch"
           aria-checked={ui.settings.restore}
-          aria-label="Beim Start fortsetzen"
+          aria-label="Resume on start"
           onclick={() => attempt(() => saveSettings({ restore: !ui.settings.restore }))}><span></span></button
         >
       </label>
       {#if ui.context}
         <label class="opt">
-          <span class="grow">Schreibschutz für diesen Cluster</span>
-          <button class="switch" role="switch" aria-checked={locked} aria-label="Schreibschutz" onclick={() => attempt(toggleLock)}
+          <span class="grow">Read-only for this cluster</span>
+          <button class="switch" role="switch" aria-checked={locked} aria-label="Read-only" onclick={() => attempt(toggleLock)}
             ><span></span></button
           >
         </label>

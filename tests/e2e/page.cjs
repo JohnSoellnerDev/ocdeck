@@ -1,18 +1,18 @@
-// Die Seite im Browser für die Abschnitte von e2e.cjs: was sie lädt und an Fehlern meldet, die allgemeinen
-// Griffe in die Oberfläche und die Prüfung, ob etwas erscheint.
+// The page in the browser for the sections of e2e.cjs. What it loads and which errors it reports, the
+// general handles into the UI, and the check whether something appears.
 'use strict';
 
 const path = require('node:path');
 const { check } = require('../harness.cjs');
 
 /**
- * Eine neue Seite in `browser` für die Oberfläche des ocdeck auf `port`. Liefert die Seite, was sie an
- * Verkehr und Fehlern gesehen hat, und Griffe in die Oberfläche; Bildschirmfotos landen in `shots`.
+ * A new page in `browser` for the UI of the ocdeck on `port`. Returns the page, the traffic and errors
+ * it saw, and handles into the UI. Screenshots go to `shots`.
  */
 async function openPage(browser, port, shots) {
   const context = await browser.newContext({ viewport: { width: 1180, height: 760 }, colorScheme: 'dark' });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://127.0.0.1:${port}` });
-  // Alles, was die Oberfläche lädt oder anspricht, muss vom lokalen ocdeck kommen.
+  // Everything the UI loads or talks to must come from the local ocdeck.
   const own = (url) => new RegExp(`^(http|ws)://127\\.0\\.0\\.1:${port}/`).test(url) || /^(data|blob|about):/.test(url);
   const traffic = { total: 0, foreign: [] };
   const record = (url) => {
@@ -38,23 +38,23 @@ async function openPage(browser, port, shots) {
     button,
     field: (scope, name) => scope.getByLabel(name, { exact: true }),
     menu: async (item) => {
-      await button('Mehr').click();
+      await button('More').click();
       await page.getByRole('menuitem', { name: item, exact: true }).click();
     },
     openCluster: () => page.locator('.side').getByRole('button', { name: 'Cluster', exact: true }).click(),
-    /** Die Zeile eines Forwards im Profil, mit seinem Zustand. */
+    /** The row of a forward in the profile, with its state. */
     row,
     stateOf: (target) => row(target).locator('[data-state]').getAttribute('data-state'),
     stateDot,
     waitState: (target, state, timeout = 20000) => stateDot(target, state).waitFor({ timeout }),
-    /** Die Pods eines Dienstes in der Pod-Liste. */
+    /** The pods of a service in the pod list. */
     group: (name) => page.locator(`[data-workload="${name}"]`),
-    /** Die Details eines Pods; sie liegen über der Liste. */
+    /** The details of a pod. They lie on top of the list. */
     panel: page.locator('.panel'),
   };
 }
 
-/** Prüft, ob alle `locators` binnen je `timeout` ms erscheinen; sonst steht die Meldung von Playwright dabei. */
+/** Checks whether all `locators` appear within `timeout` ms each. Otherwise the check carries Playwright's message. */
 async function checkVisible(name, timeout, ...locators) {
   for (const locator of locators) {
     const error = await locator.waitFor({ timeout }).then(() => null, (e) => e.message.split('\n').slice(0, 3).join(' | '));

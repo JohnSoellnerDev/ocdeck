@@ -1,4 +1,4 @@
-//! Services und Routes eines Namespace, wie die Oberfläche sie zeigt.
+//! Services and Routes of a namespace, as the UI shows them.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -67,10 +67,10 @@ fn parse_routes(v: &Value) -> Vec<RouteInfo> {
     out
 }
 
-/// Services und, auf OpenShift, Routes; beides wird zugleich gelesen.
+/// Services and, on OpenShift, Routes. Both are read at the same time.
 pub async fn network(oc: &Oc, openshift: &OpenShift, context: &str, namespace: &str) -> Result<Network, Error> {
-    // Routes gibt es nur auf OpenShift. Lassen sie sich nicht lesen (etwa ohne Recht dazu), bleibt die
-    // Liste leer: Die Services sollen trotzdem kommen.
+    // Routes only exist on OpenShift. If they can't be read (for example without the right to), the
+    // list stays empty. The Services should still come.
     let routes = async {
         if !openshift.is(context) {
             return Vec::new();

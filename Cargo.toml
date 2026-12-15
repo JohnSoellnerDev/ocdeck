@@ -4,10 +4,10 @@ version = "0.9.0"
 edition = "2021"
 authors = ["John Söllner"]
 license = "MIT"
-description = "Lokale Oberfläche für oc: Namespaces, Pods und gespeicherte Port-Forward-Profile"
+description = "Local UI for oc with namespaces, pods and saved port forward profiles"
 publish = false
 
-# Die Fenster-Hülle (app/) braucht auf Linux zusätzliche Systembibliotheken und wird nur auf Wunsch gebaut:
+# The desktop app (app/) needs extra system libraries on Linux and is only built on request:
 #   cargo build --release -p ocdeck-app
 [workspace]
 members = ["app"]
@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "ne
 tokio-stream = { version = "0.1", features = ["sync"] }
 uuid = { version = "1", features = ["v4"] }
 
-# Das Terminal im Pod braucht ein Pseudo-Terminal: auf Unix direkt mit tokio, auf Windows über ConPTY.
+# The terminal in the pod needs a pseudo-terminal. On Unix it uses tokio directly, on Windows ConPTY.
 [target.'cfg(unix)'.dependencies]
 pty-process = { version = "0.5", features = ["async"] }
 
@@ -36,15 +36,15 @@ pty-process = { version = "0.5", features = ["async"] }
 portable-pty = "0.9"
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading"] }
 
-# Für die Tests: falsche Zeit (`start_paused`), damit Fristen von Minuten sofort ablaufen.
+# The tests use fake time (`start_paused`), so deadlines of several minutes expire at once.
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 
-# Auf Unix nur für die Tests: So läuft der Windows-Weg des Terminals (Threads statt tokio) auch hier.
+# On Unix only for the tests. This way the Windows path of the terminal (threads instead of tokio) runs here too.
 [target.'cfg(unix)'.dev-dependencies]
 portable-pty = "0.9"
 
-# Für die Fenster-Hülle gilt dasselbe Release-Profil, weil Profile nur an der Wurzel stehen dürfen.
+# The desktop app uses the same release profile, because profiles may only be set at the workspace root.
 [profile.release]
 opt-level = "s"
 lto = "thin"

@@ -1,5 +1,5 @@
-//! Logs und Dateien in Containern. Das Terminal und das Herunterladen prüfen ihren Zugang selbst
-//! und stehen deshalb in `server`.
+//! Logs and files in containers. The terminal and the download check their access themselves
+//! and so live in `server`.
 
 use std::convert::Infallible;
 
@@ -30,7 +30,7 @@ pub(super) async fn previous_logs(State(app): State<AppState>, Query(q): Query<S
     Ok(Json(json!({"lines": lines})))
 }
 
-/// Die letzten Zeilen eines Containers, für die Diagnose eines Pods.
+/// The last lines of a container, for a pod's diagnosis.
 pub(super) async fn log_tail(State(app): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     let lines = logs::tail(&app.oc, &q.named_container()?, q.previous, q.tail(20)).await?;
     Ok(Json(json!({"lines": lines})))
@@ -46,8 +46,8 @@ pub(super) async fn read_file(State(app): State<AppState>, Query(q): Query<Scope
     Ok(Json(files::read(&app.oc, &target, path).await?))
 }
 
-/// Schreibt den Körper der Anfrage in eine Datei. Für Speichern im Editor und Hochladen; große
-/// Dateien fließen durch, ohne ganz im Speicher zu landen.
+/// Writes the request body to a file. For saving in the editor and for uploads. Large
+/// files stream through without landing in memory whole.
 pub(super) async fn write_file(State(app): State<AppState>, Query(q): Query<Scope>, body: Body) -> ApiResult<Written> {
     let (target, path) = (q.pod_container_to_change(&app.settings)?, q.changeable_path()?);
     Ok(Json(files::write(&app.oc, &target, path, q.expect, q.new, body.into_data_stream()).await?))
@@ -65,7 +65,7 @@ pub(super) async fn make_dir(State(app): State<AppState>, Json(q): Json<Scope>) 
     ok()
 }
 
-/// Prüft, ob sich die Datei oder der Ordner herunterladen lässt, und gibt einen Link dafür aus.
+/// Checks whether the file or folder can be downloaded and hands out a link for it.
 pub(super) async fn download_link(State(app): State<AppState>, Json(q): Json<Scope>) -> ApiResult {
     let path = if q.dir { q.changeable_path()? } else { q.path()? };
     let download = files::Download { target: q.pod_container()?, path: path.to_string(), dir: q.dir };

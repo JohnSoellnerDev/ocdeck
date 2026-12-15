@@ -1,8 +1,8 @@
-//! Namen im Cluster: welche gültig sind, und die Typen, die nur aus gültigen Namen entstehen.
-//! `WorkloadRef` und `PodContainer` nennen einen Workload oder Container so, wie `oc` ihn versteht,
-//! und bauen die Argumente, die ihn ändern, seine Logs lesen oder in ihm etwas ausführen. Was ocdeck
-//! über einen Workload aus dem Cluster liest (ihn selbst, seine Pods, einen Container darin), steht
-//! bei den übrigen Abrufen in `kube`.
+//! Names in the cluster. Which ones are valid, and the types that can only be built from valid names.
+//! `WorkloadRef` and `PodContainer` name a workload or container the way `oc` understands it, and
+//! build the arguments that change it, read its logs or run something in it. What ocdeck reads about
+//! a workload from the cluster (the workload itself, its pods, a container in it) is with the other
+//! queries in `kube`.
 
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -17,7 +17,7 @@ fn is_dns_name(s: &str, allow_dots: bool) -> bool {
         && s.chars().all(|c| edge(c) || c == '-' || (allow_dots && c == '.'))
 }
 
-/// Name eines Pods, Service, Secrets usw.
+/// Name of a pod, Service, Secret and so on.
 pub fn valid_resource_name(s: &str) -> bool {
     is_dns_name(s, true)
 }
@@ -26,36 +26,36 @@ pub fn valid_namespace(s: &str) -> bool {
     s.len() <= 63 && is_dns_name(s, false)
 }
 
-/// Kontextnamen sind frei wählbar; wichtig ist nur, dass sie nie als Option von `oc` gelesen werden können.
+/// Context names can be anything. They only must never be readable as an option of `oc`.
 pub fn valid_context(s: &str) -> bool {
     !s.is_empty() && s.len() <= 300 && !s.starts_with('-') && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 pub fn check_context(context: &str) -> Result<&str, Error> {
-    checked(context, valid_context, "Ungültiger Kontext.")
+    checked(context, valid_context, "Invalid context.")
 }
 
 pub fn check_namespace(namespace: &str) -> Result<&str, Error> {
-    checked(namespace, valid_namespace, "Ungültiger Namespace.")
+    checked(namespace, valid_namespace, "Invalid namespace.")
 }
 
 pub fn check_name(name: &str) -> Result<&str, Error> {
-    checked(name, valid_resource_name, "Ungültiger Name.")
+    checked(name, valid_resource_name, "Invalid name.")
 }
 
-/// Die Arten von Workload, die ocdeck zeigt und ändert.
+/// The kinds of workload ocdeck shows and changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkloadKind {
     Deployment,
     StatefulSet,
-    /// Gibt es nur auf OpenShift.
+    /// Only exists on OpenShift.
     DeploymentConfig,
 }
 
 impl WorkloadKind {
     const ALL: [Self; 3] = [Self::Deployment, Self::StatefulSet, Self::DeploymentConfig];
 
-    /// Das Kürzel, unter dem die Oberfläche die Art kennt; `oc` versteht es auch.
+    /// The short name the UI knows the kind by. `oc` understands it too.
     fn short(self) -> &'static str {
         match self {
             Self::Deployment => "deploy",
@@ -64,7 +64,7 @@ impl WorkloadKind {
         }
     }
 
-    /// Die Art in `deployment/NAME`.
+    /// The kind in `deployment/NAME`.
     fn resource(self) -> &'static str {
         match self {
             Self::Deployment => "deployment",
@@ -73,7 +73,7 @@ impl WorkloadKind {
         }
     }
 
-    /// Alle Workloads der Art, für `oc get`.
+    /// All workloads of the kind, for `oc get`.
     pub fn plural(self) -> &'static str {
         match self {
             Self::Deployment => "deployments.apps",
@@ -82,12 +82,12 @@ impl WorkloadKind {
         }
     }
 
-    /// Die Art zu einem Namen, wie `oc` ihn vor `/NAME` versteht, kurz oder lang.
+    /// The kind for a name as `oc` understands it before `/NAME`, short or long.
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.short() == name || k.resource() == name)
     }
 
-    /// So nennt `oc` den Workload `name` dieser Art, etwa `deployment/orders-api`.
+    /// How `oc` names the workload `name` of this kind, for example `deployment/orders-api`.
     pub fn target(self, name: &str) -> String {
         format!("{}/{name}", self.resource())
     }
@@ -99,7 +99,7 @@ impl Serialize for WorkloadKind {
     }
 }
 
-/// Ziel eines Forwards, wie `oc port-forward` es nimmt.
+/// Target of a forward, as `oc port-forward` takes it.
 #[derive(Debug, PartialEq)]
 pub enum ForwardTarget<'a> {
     Service(&'a str),
@@ -108,7 +108,7 @@ pub enum ForwardTarget<'a> {
 }
 
 impl<'a> ForwardTarget<'a> {
-    /// Aus `svc/NAME`, `pod/NAME` oder einem Workload wie `deploy/NAME`; `None` für alles andere.
+    /// From `svc/NAME`, `pod/NAME` or a workload like `deploy/NAME`. `None` for anything else.
     pub fn parse(target: &'a str) -> Option<Self> {
         let (kind, name) = target.split_once('/').filter(|(_, name)| valid_resource_name(name))?;
         Some(match kind {
@@ -119,8 +119,8 @@ impl<'a> ForwardTarget<'a> {
     }
 }
 
-/// Ein Workload in einem Namespace eines Clusters, mit geprüften Namen. In Anfragen, Antworten und
-/// Dateien steht er so, wie `oc` ihn nennt: `{context, namespace, target}`, `target` etwa
+/// A workload in a namespace of a cluster, with checked names. Requests, responses and files carry
+/// it the way `oc` names it, as `{context, namespace, target}` with `target` like
 /// `deployment/orders-api`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "WorkloadTarget", try_from = "WorkloadTarget")]
@@ -132,11 +132,11 @@ pub struct WorkloadRef {
 }
 
 impl WorkloadRef {
-    /// Aus `deployment/NAME` oder `deploy/NAME`.
+    /// From `deployment/NAME` or `deploy/NAME`.
     pub fn new(context: &str, namespace: &str, target: &str) -> Result<Self, Error> {
         let (context, namespace) = (check_context(context)?, check_namespace(namespace)?);
         let Some(ForwardTarget::Workload(kind, name)) = ForwardTarget::parse(target) else {
-            return Err(Error::invalid(format!("„{target}“ ist kein Workload.")));
+            return Err(Error::invalid(format!("“{target}” is not a workload.")));
         };
         Ok(Self { context: context.into(), namespace: namespace.into(), kind, name: name.into() })
     }
@@ -157,17 +157,17 @@ impl WorkloadRef {
         &self.name
     }
 
-    /// So nennt `oc` den Workload, etwa `deployment/orders-api`.
+    /// How `oc` names the workload, for example `deployment/orders-api`.
     pub fn target(&self) -> String {
         self.kind.target(&self.name)
     }
 
-    /// Kennung über Cluster und Namespace hinweg, etwa für Zwischenspeicher und gemerkte Ports.
+    /// Key across cluster and namespace, for example for caches and remembered ports.
     pub fn key(&self) -> String {
         format!("{}|{}|{}", self.context, self.namespace, self.target())
     }
 
-    /// Die Argumente für `oc VERB TARGET --namespace=… FLAGS`.
+    /// The arguments for `oc VERB TARGET --namespace=… FLAGS`.
     pub fn args(&self, verb: &[&str], flags: &[&str]) -> Vec<String> {
         let target = self.target();
         Oc::in_namespace(&self.context, &self.namespace, &[verb, &[target.as_str()]].concat(), flags)
@@ -195,8 +195,8 @@ impl TryFrom<WorkloadTarget> for WorkloadRef {
     }
 }
 
-/// Ein Container in einem Pod, mit geprüften Namen. Ohne Containernamen nimmt `oc` den
-/// Standard-Container des Pods; so steht er auch für den ganzen Pod.
+/// A container in a pod, with checked names. Without a container name `oc` takes the pod's default
+/// container. That way it also stands for the whole pod.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PodContainer {
     context: String,
@@ -208,7 +208,7 @@ pub struct PodContainer {
 impl PodContainer {
     pub fn new(context: &str, namespace: &str, pod: &str, container: Option<&str>) -> Result<Self, Error> {
         let (context, namespace, pod) = (check_context(context)?, check_namespace(namespace)?, check_name(pod)?);
-        let container = container.map(|c| checked(c, valid_resource_name, "Ungültiger Container.")).transpose()?;
+        let container = container.map(|c| checked(c, valid_resource_name, "Invalid container.")).transpose()?;
         Ok(Self { context: context.into(), namespace: namespace.into(), pod: pod.into(), container: container.map(str::to_string) })
     }
 
@@ -228,12 +228,12 @@ impl PodContainer {
         self.container.as_deref()
     }
 
-    /// So nennt `oc` den Pod: `pod/NAME`.
+    /// How `oc` names the pod, `pod/NAME`.
     pub fn target(&self) -> String {
         format!("pod/{}", self.pod)
     }
 
-    /// Die Argumente für `oc exec FLAGS`, das `command` im Container ausführt.
+    /// The arguments for `oc exec FLAGS` that runs `command` in the container.
     pub fn exec<S: AsRef<str>>(&self, flags: &[&str], command: &[S]) -> Vec<String> {
         let (pod, container) = (self.target(), self.container_flag());
         let target = [pod.as_str()].into_iter().chain(container.as_deref()).chain(["--"]);
@@ -241,14 +241,14 @@ impl PodContainer {
         Oc::in_namespace(&self.context, &self.namespace, &[&["exec"], flags].concat(), &tail)
     }
 
-    /// Die Argumente für `oc logs FLAGS` des Containers.
+    /// The arguments for `oc logs FLAGS` of the container.
     pub fn logs(&self, flags: &[&str]) -> Vec<String> {
         let (pod, container) = (self.target(), self.container_flag());
         let tail: Vec<&str> = container.as_deref().into_iter().chain(flags.iter().copied()).chain([pod.as_str()]).collect();
         Oc::in_namespace(&self.context, &self.namespace, &["logs"], &tail)
     }
 
-    /// `--container=NAME`, falls ein Container genannt ist.
+    /// `--container=NAME` if a container is named.
     fn container_flag(&self) -> Option<String> {
         self.container.as_ref().map(|c| format!("--container={c}"))
     }
@@ -293,17 +293,17 @@ mod tests {
     #[test]
     fn workloads_and_pods_are_only_built_from_valid_names() {
         let problem = |r: Result<WorkloadRef, Error>| r.unwrap_err().message;
-        assert_eq!(problem(WorkloadRef::new("-x", "shop", "deploy/kafka")), "Ungültiger Kontext.");
-        assert_eq!(problem(WorkloadRef::new("dev", "Shop", "deploy/kafka")), "Ungültiger Namespace.");
-        assert_eq!(problem(WorkloadRef::new("dev", "shop", "svc/kafka")), "„svc/kafka“ ist kein Workload.");
-        assert_eq!(problem(WorkloadRef::new("dev", "shop", "deploy/--all")), "„deploy/--all“ ist kein Workload.");
-        // So auch aus einer Datei oder einer Anfrage.
+        assert_eq!(problem(WorkloadRef::new("-x", "shop", "deploy/kafka")), "Invalid context.");
+        assert_eq!(problem(WorkloadRef::new("dev", "Shop", "deploy/kafka")), "Invalid namespace.");
+        assert_eq!(problem(WorkloadRef::new("dev", "shop", "svc/kafka")), "“svc/kafka” is not a workload.");
+        assert_eq!(problem(WorkloadRef::new("dev", "shop", "deploy/--all")), "“deploy/--all” is not a workload.");
+        // The same when read from a file or a request.
         let read = serde_json::from_value::<WorkloadRef>(json!({"context": "dev", "namespace": "shop", "target": "deploy/-x"}));
-        assert!(read.unwrap_err().to_string().contains("ist kein Workload"));
+        assert!(read.unwrap_err().to_string().contains("is not a workload"));
 
         assert!(PodContainer::new("dev", "shop", "kafka-0", Some("broker")).is_ok());
-        assert_eq!(PodContainer::new("dev", "shop", "--all", None).unwrap_err().message, "Ungültiger Name.");
-        assert_eq!(PodContainer::new("dev", "shop", "kafka-0", Some("-c")).unwrap_err().message, "Ungültiger Container.");
+        assert_eq!(PodContainer::new("dev", "shop", "--all", None).unwrap_err().message, "Invalid name.");
+        assert_eq!(PodContainer::new("dev", "shop", "kafka-0", Some("-c")).unwrap_err().message, "Invalid container.");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Hintergrundaufgaben, die den Nutzer auf Probleme hinweisen.
+//! Background tasks that point the user to problems.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -16,22 +16,22 @@ use crate::{
     ErrorKind,
 };
 
-/// So lange darf ein Forward unterbrochen sein, bevor gemeldet wird. Ein Pod-Wechsel ist schneller.
+/// How long a forward may be down before it is reported. Switching pods is faster than that.
 const ALERT_AFTER: Duration = Duration::from_secs(10);
-/// So oft sieht ocdeck in den gemerkten Namespaces nach abstürzenden Pods.
+/// How often ocdeck looks for crashing pods in the remembered namespaces.
 const WATCH_EVERY: Duration = Duration::from_secs(60);
-/// Ab so vielen Neustarts gilt ein Pod im Fehlerzustand als wiederholt abstürzend.
+/// From this many restarts on, a pod in an error state counts as crashing repeatedly.
 const CRASH_RESTARTS: u64 = 3;
-/// Derselbe abstürzende Dienst wird höchstens so oft gemeldet.
+/// The same crashing service is reported at most this often.
 const REPEAT_AFTER: Duration = Duration::from_secs(30 * 60);
 
-/// Meldet einen Forward, der lief und nicht von selbst wiederkommt.
+/// Reports a forward that was running and doesn't come back by itself.
 pub fn forward_alerts(app: Arc<App>) {
     let delay = duration_from_env("OCDECK_ALERT_SECS", ALERT_AFTER);
     let mut events = app.events.subscribe();
     tokio::spawn(async move {
         let mut last: HashMap<Key, FwState> = HashMap::new();
-        // Je unterbrochenem Forward die Wartezeit bis zur Meldung.
+        // Per forward that is down, the wait until it is reported.
         let mut waiting: HashMap<Key, AbortHandle> = HashMap::new();
         loop {
             let status = match events.recv().await {
@@ -39,12 +39,12 @@ pub fn forward_alerts(app: Arc<App>) {
                 Ok(_) | Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
-            // Die Meldung nennt das Profil; Forwards außerhalb der Profile meldet ocdeck nicht.
+            // The message names the profile. ocdeck doesn't report forwards outside the profiles.
             let Some(profile_id) = status.key.owner.profile().map(str::to_string) else { continue };
             let key = status.key;
             let before = last.insert(key.clone(), status.state);
             if matches!(status.state, FwState::Active | FwState::Stopped | FwState::Starting) {
-                // Wieder da, gestoppt oder vom Nutzer neu gestartet: Die Unterbrechung ist vorbei, die Wartezeit verfällt.
+                // Back, stopped or started again by the user. The outage is over and the wait is dropped.
                 if let Some(wait) = waiting.remove(&key) {
                     wait.abort();
                 }
@@ -59,15 +59,15 @@ pub fn forward_alerts(app: Arc<App>) {
                 let Some(now) = app.forwards.status(&watched).filter(|s| !matches!(s.state, FwState::Active | FwState::Stopped)) else { return };
                 let Ok(profile) = app.store.get(&profile_id) else { return };
                 let target = profile.forwards.iter().find(|f| f.id == watched.forward).map(|f| f.label()).unwrap_or_default();
-                let reason = now.detail.map(|d| format!(": {d}")).unwrap_or_default();
-                app.alert(format!("{}: {target} ist unterbrochen{reason}", profile.name));
+                let reason = now.detail.map(|d| format!(" ({d})")).unwrap_or_default();
+                app.alert(format!("{}: {target} is down{reason}", profile.name));
             });
             waiting.insert(key, wait.abort_handle());
         }
     });
 }
 
-/// Achtet in den gemerkten Namespaces auf Pods, die wiederholt abstürzen.
+/// Watches the remembered namespaces for pods that crash repeatedly.
 pub fn crash_watch(app: Arc<App>) {
     let interval = duration_from_env("OCDECK_WATCH_SECS", WATCH_EVERY);
     tokio::spawn(async move {
@@ -78,8 +78,8 @@ pub fn crash_watch(app: Arc<App>) {
             if !prefs.notifications {
                 continue;
             }
-            // Cluster ohne Anmeldung oder Verbindung: Ihre übrigen Favoriten warten bis zum nächsten
-            // Durchlauf, die der anderen Cluster kommen trotzdem dran.
+            // For clusters without login or connection, their other favorites wait until the next
+            // round. Those of the other clusters still get their turn.
             let mut down: HashSet<&str> = HashSet::new();
             for fav in &prefs.favorites {
                 if down.contains(fav.context.as_str()) {
@@ -100,7 +100,7 @@ pub fn crash_watch(app: Arc<App>) {
                         continue;
                     }
                     reported.insert(id, Instant::now());
-                    app.alert(format!("{}: {service} stürzt wiederholt ab ({}, {} Neustarts)", fav.namespace, pod.state.status, pod.state.restarts));
+                    app.alert(format!("{}: {service} keeps crashing ({}, {} restarts)", fav.namespace, pod.state.status, pod.state.restarts));
                 }
             }
         }

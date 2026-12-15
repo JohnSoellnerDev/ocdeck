@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Schnellsuche (⌘K): Profile öffnen oder schalten, Namespaces und Cluster anspringen.
+  // Quick search (⌘K). Open or toggle profiles, jump to namespaces and clusters.
   import { onMount } from 'svelte';
   import { api } from './api';
   import { newDraft } from './draft';
@@ -29,16 +29,16 @@
   const items = $derived.by(() => {
     const all: Item[] = [];
     for (const p of ui.profiles) {
-      all.push({ key: `open:${p.id}`, label: p.name, hint: 'Profil', run: () => selectProfile(p.id) });
+      all.push({ key: `open:${p.id}`, label: p.name, hint: 'Profile', run: () => selectProfile(p.id) });
       all.push({
         key: `toggle:${p.id}`,
-        label: `${p.name} ${profileRunning(p) ? 'stoppen' : 'starten'}`,
-        hint: 'Aktion',
+        label: `${profileRunning(p) ? 'Stop' : 'Start'} ${p.name}`,
+        hint: 'Action',
         run: () => void attempt(() => toggleProfile(p)),
       });
     }
-    all.push({ key: 'new', label: 'Neues Profil', hint: 'Aktion', run: () => newDraft() });
-    all.push({ key: 'import', label: 'Profil importieren', hint: 'Aktion', run: () => (ui.dialog = { kind: 'import' }) });
+    all.push({ key: 'new', label: 'New profile', hint: 'Action', run: () => newDraft() });
+    all.push({ key: 'import', label: 'Import profile', hint: 'Action', run: () => (ui.dialog = { kind: 'import' }) });
     for (const n of namespaces) all.push({ key: `ns:${n}`, label: n, hint: 'Namespace', run: () => openNamespace(n) });
     for (const c of ui.contexts) {
       if (c.name !== ui.context) {
@@ -67,14 +67,14 @@
 </script>
 
 <Modal {onclose}>
-  <div class="win palette" role="dialog" aria-label="Schnellsuche" tabindex="-1">
+  <div class="win palette" role="dialog" aria-label="Quick search" tabindex="-1">
     <input
       bind:this={input}
       bind:value={query}
       oninput={() => (index = 0)}
       onkeydown={onKey}
-      placeholder="Profil, Namespace oder Aktion"
-      aria-label="Schnellsuche"
+      placeholder="Profile, namespace or action"
+      aria-label="Quick search"
       autocomplete="off"
     />
     <div class="results" bind:this={list}>
@@ -84,7 +84,7 @@
           <span class="hint">{item.hint}</span>
         </button>
       {:else}
-        <div class="result faint">Nichts gefunden</div>
+        <div class="result faint">Nothing found</div>
       {/each}
     </div>
   </div>

@@ -1,6 +1,6 @@
-//! Was die Oberfläche im Cluster liest, aufs Nötige reduziert, und was sie dort ändert: Anmeldung,
-//! Kontexte, Namespaces und Workloads (neu starten, skalieren) hier, Pods (auch löschen), Netz und
-//! Konfiguration in den Untermodulen. Gelesen wird über `kube`.
+//! What the UI reads in the cluster, cut down to what it needs, and what it changes there. Login,
+//! contexts, namespaces and workloads (restart, scale) are here. Pods (also deleting them), network
+//! and config are in the submodules. Reading goes through `kube`.
 
 mod config;
 mod diagnose;
@@ -23,7 +23,7 @@ pub use config::{configmaps, secret, secrets, SecretValue};
 pub use network::{network, Network};
 pub use pods::{delete_pod, pod_report, pods, PodReport, Severity};
 
-/// So lange darf die Anmeldung im Browser dauern.
+/// How long the login in the browser may take.
 const LOGIN_WAIT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -40,18 +40,18 @@ pub struct ContextInfo {
 pub struct WorkloadInfo {
     pub kind: WorkloadKind,
     pub name: String,
-    /// So nennen Anfragen den Workload (siehe `WorkloadRef`), etwa `deployment/orders-api`.
+    /// How requests name the workload (see `WorkloadRef`), for example `deployment/orders-api`.
     pub target: String,
     pub replicas: u64,
     pub ready: u64,
     pub images: Vec<String>,
-    /// Steht der Debug-Agent von ocdeck im Pod-Template? Die laufenden Pods können noch die alten sein.
+    /// Is ocdeck's debug agent in the pod template? The running pods may still be the old ones.
     pub debug: bool,
-    /// Hat ocdeck `/actuator/loggers` freigegeben?
+    /// Has ocdeck exposed `/actuator/loggers`?
     pub loggers_exposed: bool,
-    /// Läuft der Dienst gerade auf dem Rechner eines Entwicklers (umgeleitet von ocdeck)?
+    /// Is the service running on a developer's machine right now (redirected by ocdeck)?
     pub local: Option<crate::takeover::Mark>,
-    /// Warum keine neuen Pods entstehen, etwa wegen der Quota.
+    /// Why no new pods come up, for example because of the quota.
     pub problem: Option<Diagnosis>,
 }
 
@@ -76,7 +76,7 @@ fn parse_contexts(v: &Value) -> Vec<ContextInfo> {
     out
 }
 
-/// Die Namen, sortiert. Funktioniert für Projekte (OpenShift) und für Namespaces, beide haben dieselbe Form.
+/// The names, sorted. Works for projects (OpenShift) and for namespaces, both have the same shape.
 fn parse_namespaces(v: &Value) -> Vec<String> {
     let mut out: Vec<String> = items(v).filter_map(|i| text(i, "/metadata/name")).collect();
     out.sort();
@@ -107,8 +107,8 @@ pub async fn contexts(oc: &Oc) -> Result<Vec<ContextInfo>, Error> {
     Ok(parse_contexts(&kube::parse(&oc.run(&Oc::args(None, &["config", "view", "-o", "json"])).await?)?))
 }
 
-/// Startet `oc login --web` am Server des Kontexts. oc öffnet selbst den Browser und wartet, bis die
-/// Anmeldung fertig ist.
+/// Starts `oc login --web` against the context's server. oc opens the browser itself and waits until
+/// the login is done.
 pub async fn login(oc: &Oc, context: &str) -> Result<(), Error> {
     let server = contexts(oc)
         .await?
@@ -116,17 +116,17 @@ pub async fn login(oc: &Oc, context: &str) -> Result<(), Error> {
         .find(|c| c.name == context)
         .map(|c| c.server)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::invalid("Für diesen Cluster steht keine Adresse in der kubeconfig."))?;
+        .ok_or_else(|| Error::invalid("The kubeconfig has no address for this cluster."))?;
     oc.run_within(LOGIN_WAIT, &Oc::args(None, &["login", "--web", &format!("--server={server}")])).await.map(|_| ())
 }
 
-/// Name des angemeldeten Nutzers; dient zugleich als Prüfung, ob die Anmeldung noch gilt.
+/// Name of the logged-in user. Also serves as a check that the login is still valid.
 pub async fn whoami(oc: &Oc, context: &str) -> Result<String, Error> {
     let out = oc.run(&Oc::args(Some(context), &["auth", "whoami", "-o", "jsonpath={.status.userInfo.username}"])).await?;
     Ok(out.trim().to_string())
 }
 
-/// Je Kontext, ob der Cluster OpenShift ist. Das zeigt sich erst beim Lesen der Namespaces.
+/// Per context, whether the cluster is OpenShift. That only shows when reading the namespaces.
 #[derive(Default)]
 pub struct OpenShift(Mutex<HashMap<String, bool>>);
 
@@ -144,8 +144,8 @@ impl OpenShift {
     }
 }
 
-/// Die Namen der Projekte (OpenShift) oder ersatzweise der Namespaces. Ob der Cluster OpenShift ist,
-/// merkt sich `openshift`; ohne OpenShift fragt ocdeck danach nicht mehr nach Projekten.
+/// The names of the projects (OpenShift), or else of the namespaces. `openshift` remembers whether
+/// the cluster is OpenShift. Without OpenShift, ocdeck stops asking for projects after that.
 pub async fn namespaces(oc: &Oc, openshift: &OpenShift, context: &str) -> Result<Vec<String>, Error> {
     let list = |kind: &'static str| async move {
         let json = oc.run(&Oc::args(Some(context), &["get", kind, "-o", "json"])).await?;
@@ -166,9 +166,9 @@ pub async fn namespaces(oc: &Oc, openshift: &OpenShift, context: &str) -> Result
     Ok(namespaces)
 }
 
-/// Deployments und StatefulSets, auf OpenShift zusätzlich DeploymentConfigs; alle Arten werden zugleich
-/// gelesen. Lassen sich StatefulSets oder DeploymentConfigs nicht lesen (etwa ohne Recht dazu), bleiben
-/// sie weg: Die Deployments sollen trotzdem kommen.
+/// Deployments and StatefulSets, and on OpenShift also DeploymentConfigs. All kinds are read at the
+/// same time. If StatefulSets or DeploymentConfigs can't be read (for example without the right to),
+/// they are left out. The Deployments should still come.
 pub async fn workloads(oc: &Oc, openshift: &OpenShift, context: &str, namespace: &str) -> Result<Vec<WorkloadInfo>, Error> {
     let get = |kind: WorkloadKind| async move { kube::get_json(oc, context, namespace, &[kind.plural()]).await.map(|v| parse_workloads(&v, kind)) };
     let configs = async { if openshift.is(context) { get(WorkloadKind::DeploymentConfig).await.unwrap_or_default() } else { Vec::new() } };
@@ -180,8 +180,8 @@ pub async fn workloads(oc: &Oc, openshift: &OpenShift, context: &str, namespace:
     Ok(out)
 }
 
-/// Startet die Pods eines Workloads neu. DeploymentConfigs kennen kein `restart`; dort löst ein
-/// neuer Rollout dasselbe aus.
+/// Restarts the pods of a workload. DeploymentConfigs have no `restart`. There a new rollout does
+/// the same.
 pub async fn restart(oc: &Oc, w: &WorkloadRef) -> Result<(), Error> {
     let action = if w.kind() == WorkloadKind::DeploymentConfig { "latest" } else { "restart" };
     oc.run(&w.args(&["rollout", action], &[])).await.map(|_| ())

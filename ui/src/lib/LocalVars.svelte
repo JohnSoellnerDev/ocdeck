@@ -1,7 +1,7 @@
 <script lang="ts">
-  // Die Umgebungsvariablen eines lokalen Starts, nach Herkunft gruppiert. Angepasste Werte zeigen
-  // den Wert im Pod darunter, der geänderte Teil ist markiert (beim Ordner der Kopien kurz mit `~`).
-  // JVM-Optionen und Spring-Properties stehen einzeln. Was ocdeck nicht übernimmt, steht am Ende mit Grund.
+  // The environment variables of a local run, grouped by origin. Adjusted values show the value in the
+  // pod below them, and the changed part is marked (the folder of copies appears short, with `~`).
+  // JVM options and Spring properties are listed one by one. What ocdeck skips comes last, with a reason.
   import { copyText } from './feedback.svelte';
   import Icon from './Icon.svelte';
   import Info from './Info.svelte';
@@ -11,7 +11,7 @@
   type Props = {
     preview: LocalPreview;
     kind: WorkloadInfo['kind'];
-    /** Nur was nicht übernommen wird, für den eigenen Reiter im Dialog. */
+    /** Only what is skipped, for its own tab in the dialog. */
     skippedOnly?: boolean;
   };
   let { preview, kind, skippedOnly = false }: Props = $props();
@@ -36,7 +36,7 @@
     const byKey = new Map<string, Group>();
     for (const v of shown) {
       const g = groupOf(v.origin, kind);
-      // Die Suche findet auch, was über der Gruppe steht.
+      // The search also finds what is in the group header.
       if (!matches(v.name, v.secret ? '' : v.value, g.label, g.name ?? '')) continue;
       if (!byKey.has(g.key)) byKey.set(g.key, { ...g, vars: [] });
       byKey.get(g.key)!.vars.push(v);
@@ -51,13 +51,13 @@
 
   const notesFor = (name: string) => notes.filter((n) => n.about === name);
   const segments: [Filter, string][] = [
-    ['all', 'Alle'],
-    ['changed', 'Angepasst'],
+    ['all', 'All'],
+    ['changed', 'Adjusted'],
     ['secret', 'Secrets'],
   ];
 </script>
 
-<!-- Die beiden Snippets stehen bewusst auf einer Zeile: Jeder Umbruch würde zwischen den Teilen eines Werts ein Leerzeichen einfügen. -->
+<!-- Both snippets are on one line on purpose. Any line break would add a space between the parts of a value. -->
 {#snippet value(text: string, before?: string)}
   {#each segmentsOf(text, before) as p, i (i)}{#if p.copy}<ins class="mark copied" title={p.title}>{p.text}</ins>{:else if p.mark}<ins class="mark" title={p.title}>{p.text}</ins>{:else}{p.text}{/if}{/each}
 {/snippet}
@@ -70,10 +70,10 @@
   <div class="bar">
     <label class="search sm">
       <Icon name="search" size={13} />
-      <input bind:value={query} placeholder="Filtern …" aria-label="Variablen filtern" />
+      <input bind:value={query} placeholder="Filter …" aria-label="Filter variables" />
     </label>
     {#if !skippedOnly}
-      <div class="seg" role="group" aria-label="Welche Variablen">
+      <div class="seg" role="group" aria-label="Which variables">
         {#each segments as [key, text] (key)}
           {#if key === 'all' || counts[key] > 0}
             <button class:on={filter === key} aria-pressed={filter === key} onclick={() => (filter = key)}>
@@ -98,8 +98,8 @@
         <div class="var" class:changed={v.changed} data-var={v.name}>
           <div class="name">
             <code>{v.name}</code>
-            {#if v.secret}<span class="secret" title="Enthält einen Wert aus einem Secret, hier verdeckt"><Icon name="lock" size={12} /></span>{/if}
-            {#if v.changed}<span class="badge acc">{v.pod_value === undefined ? 'neu' : 'angepasst'}</span>{/if}
+            {#if v.secret}<span class="secret" title="Contains a value from a Secret, hidden here"><Icon name="lock" size={12} /></span>{/if}
+            {#if v.changed}<span class="badge acc">{v.pod_value === undefined ? 'new' : 'adjusted'}</span>{/if}
           </div>
           <div class="val">
             {#if v.secret}
@@ -107,23 +107,23 @@
             {:else if d}
               <span class="opts">
                 {#each d.items as x, i (i)}
-                  <span class="opt" class:ins={x.added} title={x.added ? 'Neu auf dem Rechner' : undefined}>{@render chip(x.it, x.was)}</span>
+                  <span class="opt" class:ins={x.added} title={x.added ? 'New on your machine' : undefined}>{@render chip(x.it, x.was)}</span>
                 {/each}
               </span>
               {#if d.raw}
-                <span class="old">im Pod: <s>{v.pod_value}</s></span>
+                <span class="old">in the pod: <s>{v.pod_value}</s></span>
               {:else if d.gone.length > 0}
                 <span class="old">{d.label}: {#each d.gone as g, i (i)}{#if i > 0}{' '}{/if}<s class="opt">{@render chip(g)}</s>{/each}</span>
               {/if}
             {:else if v.value === ''}
-              <span class="faint">(leer)</span>
-              {#if v.pod_value !== undefined}<span class="old">im Pod: <s>{v.pod_value}</s></span>{/if}
+              <span class="faint">(empty)</span>
+              {#if v.pod_value !== undefined}<span class="old">in the pod: <s>{v.pod_value}</s></span>{/if}
             {:else if v.changed && v.pod_value === undefined}
               <span class="new">{@render value(v.value)}</span>
             {:else}
               <span>{@render value(v.value, v.pod_value)}</span>
               {#if v.pod_value !== undefined}
-                <span class="old">im Pod: <s>{v.pod_value === '' ? '(leer)' : v.pod_value}</s></span>
+                <span class="old">in the pod: <s>{v.pod_value === '' ? '(empty)' : v.pod_value}</s></span>
               {/if}
             {/if}
             {#each notesFor(v.name) as n (n.text)}
@@ -131,7 +131,7 @@
             {/each}
           </div>
           {#if !v.secret && v.value !== ''}
-            <button class="icon copy" aria-label="Wert von {v.name} kopieren" onclick={() => copyText(v.value, `${v.name} kopiert`)}>
+            <button class="icon copy" aria-label="Copy value of {v.name}" onclick={() => copyText(v.value, `${v.name} copied`)}>
               <Icon name="copy" size={13} />
             </button>
           {/if}
@@ -141,11 +141,11 @@
 
     {#if left.length > 0}
       <div class="group warn">
-        Nicht übernommen <span>· {left.length}</span>
-        <Info label="Warum nicht übernommen">
-          Dafür gilt auf dem Rechner die Konfiguration deiner App, etwa aus ihrer application.yml. Dateien fehlen meist, weil
-          sie aus einem Secret kommen, das du nicht lesen darfst. Was nur im Pod gilt (etwa <code>JAVA_HOME</code> oder
-          <code>-Duser.dir</code>), würde auf dem Rechner stören.
+        Skipped <span>· {left.length}</span>
+        <Info label="Why skipped">
+          On your machine, your app's own configuration applies instead, for example from its application.yml. Files are
+          usually missing because they come from a Secret you are not allowed to read. What only applies in the pod (like
+          <code>JAVA_HOME</code> or <code>-Duser.dir</code>) would get in the way on your machine.
         </Info>
       </div>
       {#each left as s (s.name)}
@@ -157,7 +157,7 @@
     {/if}
 
     {#if groups.length === 0 && left.length === 0}
-      <div class="nomatch faint">Keine Variable passt.</div>
+      <div class="nomatch faint">No variable matches.</div>
     {/if}
   </div>
 </div>
@@ -283,7 +283,7 @@
   .old s {
     text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
   }
-  /* Was ocdeck an einem Wert geändert hat */
+  /* What ocdeck changed in a value */
   .mark {
     padding: 0 2px;
     border-radius: var(--r-2xs);
@@ -319,7 +319,7 @@
     text-decoration: line-through;
     text-decoration-color: color-mix(in srgb, var(--fg2) 60%, transparent);
   }
-  /* Ein Hinweis ist Text, kein Wert: Er steht zwar im Wert (Monospace), aber in normaler Schrift. */
+  /* A note is text, not a value. It sits inside the value (monospace) but uses the normal font. */
   .hint {
     color: var(--fg2);
     font-family: var(--sans);

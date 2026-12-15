@@ -1,5 +1,5 @@
-//! Einen lokalen Start einrichten: die Kennung, der Stand aus dem Cluster, Env-Datei und Dateien,
-//! die Vorschau für die Oberfläche und die Run-Konfigurationen für IntelliJ.
+//! Set up a local run. This covers the id, the state from the cluster, the env file and files,
+//! the preview for the UI and the run configurations for IntelliJ.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -21,17 +21,17 @@ use crate::{
     takeover, Error,
 };
 
-/// Erster lokaler Port für Forwards zu Diensten.
+/// First local port for forwards to services.
 const FIRST_LINK_PORT: u16 = 15000;
-/// So oft rechnet `compute` den Plan höchstens: Was er noch braucht, holt ocdeck nach und rechnet neu.
-/// Erst mit den ConfigMaps und Secrets stehen alle Werte da, erst mit den Services aus anderen
-/// Namespaces erkennt der Plan Kafka dort, erst mit dessen Pods stehen die Wege zu den einzelnen
-/// Brokern.
+/// How often `compute` works out the plan at most. ocdeck fetches what the plan still needs and
+/// works it out again. Only with the ConfigMaps and Secrets are all values there. Only with the
+/// services from other namespaces does the plan see Kafka there. Only with Kafka's pods are the
+/// routes to the single brokers there.
 const PLAN_ROUNDS: u32 = 4;
-/// So stehen Werte aus Secrets in der Vorschau.
+/// How values from secrets look in the preview.
 const HIDDEN: &str = "••••••";
 
-/// Eine Kennung für einen neuen lokalen Start: der Name des Workloads, bei Bedarf mit Namespace.
+/// An id for a new local run. It is the name of the workload, with the namespace if needed.
 pub fn new_id(setups: &BTreeMap<String, LocalSetup>, w: &WorkloadRef) -> String {
     if let Some((id, _)) = setups.iter().find(|(_, s)| s.workload == *w) {
         return id.clone();
@@ -43,22 +43,22 @@ pub fn new_id(setups: &BTreeMap<String, LocalSetup>, w: &WorkloadRef) -> String 
     candidates.into_iter().find(|c| !setups.contains_key(c)).unwrap_or(base)
 }
 
-/// Die Kennung landet in Dateinamen (Env-Datei, eigener Ordner) und in Run-Konfigurationen.
+/// The id ends up in file names (env file, own folder) and in run configurations.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 120 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// Ergebnis der Berechnung mit den Pfaden, unter denen es landet.
+/// The result of the computation, with the paths where it lands.
 pub struct Computed {
     pub plan: local::Plan,
     pub workload: Value,
-    /// Der Container, wie er ohne Umleitung aussieht (siehe `takeover::original_container`).
+    /// The container as it looks without the redirect (see `takeover::original_container`).
     pub container: Value,
     pub paths: RunPaths,
 }
 
-/// Holt alles aus dem Cluster und rechnet den lokalen Start aus. Neue lokale Ports für Dienste
-/// werden gemerkt, damit die Adressen über die Starts hinweg gleich bleiben.
+/// Fetches everything from the cluster and works out the local run. New local ports for services
+/// are stored, so the addresses stay the same from one start to the next.
 pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16, u16>) -> Result<Computed, Error> {
     let workload = w.get(&app.oc).await?;
     let container = takeover::original_container(&workload)?;
@@ -86,18 +86,18 @@ pub async fn compute(app: &App, id: &str, w: &WorkloadRef, ports: &BTreeMap<u16,
     Ok(Computed { plan, workload, container, paths })
 }
 
-/// Was `compute` für den Plan aus dem Cluster geholt hat (siehe `local::Inputs`).
+/// What `compute` fetched from the cluster for the plan (see `local::Inputs`).
 struct Fetched {
     configmaps: HashMap<String, Value>,
     secrets: HashMap<String, Value>,
     services: HashMap<(String, String), Value>,
     pods: HashMap<(String, String), Vec<Value>>,
-    /// Was ocdeck schon angefragt hat: Was sich nicht holen ließ, fragt es kein zweites Mal an.
+    /// What ocdeck already asked for. It doesn't ask a second time for what it could not fetch.
     asked: Missing,
 }
 
 impl Fetched {
-    /// Anfangs nur die Services im Namespace des Workloads.
+    /// At first only the services in the workload's namespace.
     async fn new(app: &App, w: &WorkloadRef) -> Self {
         let namespace = w.namespace();
         let mut services = HashMap::new();
@@ -111,8 +111,8 @@ impl Fetched {
         Fetched { configmaps: HashMap::new(), secrets: HashMap::new(), services, pods: HashMap::new(), asked: Missing::default() }
     }
 
-    /// Holt alles zugleich, was dem Plan fehlt und noch nicht angefragt war. `false`: Es gab nichts
-    /// Neues zu holen.
+    /// Fetches at once everything the plan lacks that was not asked for yet. `false` means there
+    /// was nothing new to fetch.
     async fn fetch(&mut self, app: &App, w: &WorkloadRef, missing: &Missing) -> bool {
         let configmaps = not_asked(&missing.configmaps, &mut self.asked.configmaps);
         let secrets = not_asked(&missing.secrets, &mut self.asked.secrets);
@@ -132,7 +132,7 @@ impl Fetched {
         };
         let known = &self.services;
         let pods_behind = |key: (String, String)| async move {
-            // Ohne die Pods fehlen nur die Wege zu den einzelnen Brokern; der Plan kommt ohne sie aus.
+            // Without the pods only the routes to the single brokers are missing. The plan works without them.
             let found = match known.get(&key) {
                 Some(service) => kube::pods_of(oc, context, &key.0, service).await.unwrap_or_default(),
                 None => Vec::new(),
@@ -153,28 +153,28 @@ impl Fetched {
     }
 }
 
-/// Was aus `missing` noch nicht in `asked` steht; es kommt dort dazu.
+/// What from `missing` is not in `asked` yet. It is added there.
 fn not_asked<T: Ord + Clone>(missing: &BTreeSet<T>, asked: &mut BTreeSet<T>) -> Vec<T> {
     let new: Vec<T> = missing.difference(asked).cloned().collect();
     asked.extend(new.iter().cloned());
     new
 }
 
-/// Die Kennung des Forwards zu einem Dienst über Cluster und Namespace hinweg; `target` wie
-/// `Link::target`. Unter ihr merkt sich ocdeck auch den lokalen Port.
+/// The id of the forward to a service, unique across clusters and namespaces. `target` is like
+/// `Link::target`. ocdeck also stores the local port under this id.
 pub(super) fn link_key(context: &str, namespace: &str, target: &str, port: u16) -> String {
     format!("{context}|{namespace}|{target}:{port}")
 }
 
-/// Die lokalen Ports der Forwards. Ein Dienst behält seinen Port über die Starts hinweg (gemerkt in
-/// den Einstellungen), damit die Adressen in der Env-Datei gleich bleiben.
+/// The local ports of the forwards. A service keeps its port from one start to the next (stored in
+/// the settings), so the addresses in the env file stay the same.
 struct PortBook<'a> {
     context: &'a str,
-    /// Nach `link_key`.
+    /// By `link_key`.
     known: BTreeMap<String, u16>,
-    /// Ports, die schon vergeben sind: die gemerkten, die der App und die der Forwards in den Profilen.
+    /// Ports already in use. These are the stored ones, the app's and those of the forwards in the profiles.
     taken: Vec<u16>,
-    /// Was noch in die Einstellungen kommt.
+    /// What still goes into the settings.
     added: BTreeMap<String, u16>,
 }
 
@@ -187,7 +187,7 @@ impl<'a> PortBook<'a> {
         PortBook { context, known, taken, added: BTreeMap::new() }
     }
 
-    /// Der lokale Port für `port` von `target` in `namespace`.
+    /// The local port for `port` of `target` in `namespace`.
     fn port(&mut self, namespace: &str, target: &str, port: u16) -> u16 {
         let key = link_key(self.context, namespace, target, port);
         if let Some(p) = self.known.get(&key) {
@@ -202,8 +202,8 @@ impl<'a> PortBook<'a> {
         p
     }
 
-    /// Merkt die neuen Ports, die der fertige Plan nutzt. Was nur eine frühere Runde brauchte, der
-    /// noch Werte fehlten, vergibt ocdeck beim nächsten Mal neu.
+    /// Stores the new ports that the finished plan uses. A port that only an earlier round needed,
+    /// while values were still missing, is handed out again next time.
     fn save<'l>(self, app: &App, links: impl Iterator<Item = &'l Link>) {
         let used: BTreeMap<String, u16> = links
             .filter_map(|l| {
@@ -218,11 +218,11 @@ impl<'a> PortBook<'a> {
     }
 }
 
-/// Schreibt Env-Datei und Dateien aus dem Pod.
+/// Writes the env file and the files from the pod.
 pub fn write(computed: &Computed, w: &WorkloadRef) -> Result<(), Error> {
     let (target, namespace, context) = (w.target(), w.namespace(), w.context());
     let header = format!(
-        "ocdeck: {target} in {namespace} ({context})\nVon ocdeck geschrieben und bei jedem Start neu erzeugt. Änderungen gehen verloren.\nNur für dich lesbar: Sie enthält Werte aus Secrets."
+        "ocdeck: {target} in {namespace} ({context})\nWritten by ocdeck and created again at every start. Changes are lost.\nOnly you can read it. It contains values from secrets."
     );
     let (plan, paths) = (&computed.plan, &computed.paths);
     let env_file = intellij::env_file(&header, plan.vars.iter().map(|v| (v.name.as_str(), v.value.as_str())));
@@ -234,12 +234,12 @@ pub fn write(computed: &Computed, w: &WorkloadRef) -> Result<(), Error> {
     paths.write_files(&plan.files)
 }
 
-/// Was ein lokaler Start übernähme, für die Oberfläche. Werte aus Secrets sind verdeckt; die Ziele der
-/// Forwards und die Namen von Kafka stehen da, auch wenn ein Secret sie nennt.
+/// What a local run would take over, for the UI. Values from secrets are hidden. The targets of the
+/// forwards and the Kafka names are shown, even if a secret names them.
 #[derive(Serialize)]
 pub struct Preview {
     id: String,
-    /// Der gemerkte lokale Start dieses Workloads.
+    /// The stored local run of this workload.
     setup: Option<LocalSetup>,
     vars: Vec<Var>,
     files: Vec<LocalFile>,
@@ -248,21 +248,21 @@ pub struct Preview {
     skipped: Vec<Skipped>,
     notes: Vec<Note>,
     ports: Vec<AppPort>,
-    /// Wer den Workload gerade umgeleitet hat.
+    /// Who has redirected the workload right now.
     redirected: Option<takeover::Mark>,
-    /// Im Workload läuft gerade der Debugger.
+    /// The debugger is running in the workload right now.
     debug: bool,
     protected: bool,
-    /// Zuletzt in IntelliJ geöffnete Projekte.
+    /// Projects recently opened in IntelliJ.
     projects: Vec<String>,
     env_file: String,
-    /// Der Ordner des lokalen Starts.
+    /// The folder of the local run.
     dir: Folder,
-    /// Darin die Kopien der Dateien aus dem Pod.
+    /// The folder in it with the copies of the files from the pod.
     files_dir: Folder,
 }
 
-/// Ein Forward und die Variablen, deren Adressen über ihn gehen.
+/// A forward and the variables whose addresses go through it.
 #[derive(Serialize)]
 struct UsedLink {
     #[serde(flatten)]
@@ -270,7 +270,7 @@ struct UsedLink {
     vars: BTreeSet<String>,
 }
 
-/// Ein Ordner auf dem Rechner; `short` zum Anzeigen, mit `~` für den Benutzerordner.
+/// A folder on the machine. `short` is for display, with `~` for the home folder.
 #[derive(Serialize)]
 struct Folder {
     path: String,
@@ -283,7 +283,7 @@ impl Folder {
     }
 }
 
-/// Ein Port der App; `local` ist der Port auf dem Rechner.
+/// A port of the app. `local` is the port on the machine.
 #[derive(Serialize)]
 struct AppPort {
     port: u16,
@@ -291,8 +291,8 @@ struct AppPort {
     local: u16,
 }
 
-/// Was ein lokaler Start des Workloads übernähme. `ports` legt Ports der App auf dem Rechner
-/// anders; ohne gelten die des gemerkten Starts.
+/// What a local run of the workload would take over. `ports` moves ports of the app on the machine.
+/// Without it, the ports of the stored run apply.
 pub async fn preview(app: &App, w: &WorkloadRef, ports: BTreeMap<u16, u16>) -> Result<Preview, Error> {
     let settings = app.settings.get();
     let id = new_id(&settings.local, w);
@@ -331,38 +331,38 @@ pub async fn preview(app: &App, w: &WorkloadRef, ports: BTreeMap<u16, u16>) -> R
     })
 }
 
-/// Was der Nutzer für einen lokalen Start wählt.
+/// What the user picks for a local run.
 pub struct Choice {
-    /// Ordner des IntelliJ-Projekts; leer, wenn nur die Env-Datei gebraucht wird.
+    /// Folder of the IntelliJ project. Empty if only the env file is needed.
     pub project: String,
-    /// Hauptklasse und Modul; was fehlt, sucht ocdeck im Projekt.
+    /// Main class and module. ocdeck looks in the project for what is missing.
     pub main_class: String,
     pub module: String,
     pub intercept: bool,
-    /// Ports der App im Pod und auf dem Rechner.
+    /// Ports of the app in the pod and on the machine.
     pub ports: BTreeMap<u16, u16>,
 }
 
-/// Ein eingerichteter lokaler Start und was ocdeck dafür geschrieben hat.
+/// A local run that was set up and what ocdeck wrote for it.
 #[derive(Serialize)]
 pub struct Saved {
     id: String,
     setup: LocalSetup,
-    /// Die Run-Konfigurationen im Projekt.
+    /// The run configurations in the project.
     written: Vec<String>,
     env_file: String,
-    /// So heißt die Run-Konfiguration in IntelliJ.
+    /// The name of the run configuration in IntelliJ.
     run_config: String,
 }
 
-/// Richtet einen lokalen Start ein: merkt ihn, schreibt Env-Datei und Dateien und, mit Projekt, die
-/// Run-Konfigurationen für IntelliJ.
+/// Sets up a local run. It stores the run, writes the env file and files and, with a project, the
+/// run configurations for IntelliJ.
 pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, Error> {
     if choice.intercept {
         app.settings.ensure_writable(w.context())?;
     }
     if choice.ports.iter().any(|(p, l)| *p == 0 || *l == 0) {
-        return Err(Error::invalid("Ungültiger Port."));
+        return Err(Error::invalid("Invalid port."));
     }
     let id = new_id(&app.settings.get().local, w);
     let mut setup = LocalSetup {
@@ -380,7 +380,7 @@ pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, E
     if !setup.project.is_empty() {
         let project = PathBuf::from(&setup.project);
         if !project.is_absolute() || !project.is_dir() {
-            return Err(Error::invalid("Den Projektordner gibt es nicht."));
+            return Err(Error::invalid("The project folder doesn't exist."));
         }
         if setup.main_class.is_empty() || setup.module.is_empty() {
             let found = intellij::detect(project.clone(), w.name().to_string()).await?;
@@ -393,14 +393,14 @@ pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, E
         }
         let prepare = intellij::prepare_command(&app.config_dir, app.oc.bin(), &id)?;
         let config = intellij::RunConfig { id: &id, main_class: &setup.main_class, module: &setup.module, env_file: &env_file, prepare: &prepare };
-        let paths = intellij::write(&project, &config).map_err(|e| Error::io(format!("Die Run-Konfiguration lässt sich nicht schreiben: {e}")))?;
+        let paths = intellij::write(&project, &config).map_err(|e| Error::io(format!("The run configuration can't be written: {e}")))?;
         written = paths.iter().map(|p| disk::slash_path(p)).collect();
     }
     app.local.save_setup(&app.settings, id.clone(), setup.clone())?;
     Ok(Saved { run_config: intellij::app_name(&id), id, setup, written, env_file })
 }
 
-/// Vergisst einen lokalen Start samt Run-Konfigurationen und Dateien.
+/// Forgets a local run along with its run configurations and files.
 pub async fn remove(app: &Arc<App>, id: &str) -> Result<(), Error> {
     super::stop(app, id).await?;
     let removed = app.local.remove_setup(&app.settings, id)?;
@@ -432,7 +432,7 @@ mod tests {
         let mut setups = BTreeMap::new();
         assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api");
         setups.insert("orders-api".to_string(), setup(orders_api("dev")));
-        assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api", "derselbe Workload behält seine Kennung");
+        assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api", "the same workload keeps its id");
         assert_eq!(new_id(&setups, &orders_api("test")), "orders-api-orders");
         setups.insert("orders-api-orders".to_string(), setup(orders_api("test")));
         assert_eq!(new_id(&setups, &orders_api("prod")), "orders-api-2");
