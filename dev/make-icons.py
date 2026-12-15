@@ -6,8 +6,8 @@ import zlib
 from pathlib import Path
 
 
-def png(path, size, pixel):
-    """Writes an RGBA PNG. `pixel(x, y)` returns (r, g, b, a) with values from 0 to 1."""
+def png_bytes(size, pixel):
+    """Encodes an RGBA PNG in memory. `pixel(x, y)` returns (r, g, b, a) with values from 0 to 1."""
     rows = bytearray()
     for y in range(size):
         rows.append(0)
@@ -18,7 +18,27 @@ def png(path, size, pixel):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
     head = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b"")
+
+
+def png(path, size, pixel):
+    """Writes an RGBA PNG file."""
+    path.write_bytes(png_bytes(size, pixel))
+
+
+def ico(path, sizes, make_image):
+    """Writes a multi-size Windows ICO file embedding PNG frames."""
+    frames = [(size, png_bytes(*make_image(size))) for size in sizes]
+    header = struct.pack("<HHH", 0, 1, len(frames))
+    offset = 6 + 16 * len(frames)
+    entries = bytearray()
+    payload = bytearray()
+    for size, data in frames:
+        dim = 0 if size >= 256 else size
+        entries.extend(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(data), offset))
+        payload.extend(data)
+        offset += len(data)
+    path.write_bytes(header + bytes(entries) + bytes(payload))
 
 
 def coverage(x, y, inside, samples=3):
@@ -61,5 +81,6 @@ if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "app/icons")
     out.mkdir(parents=True, exist_ok=True)
     png(out / "icon.png", *app_icon())
+    ico(out / "icon.ico", [16, 32, 48, 64, 128, 256], app_icon)
     png(out / "tray.png", *tray_icon())
     print("Wrote icons to", out)

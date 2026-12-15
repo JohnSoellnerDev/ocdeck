@@ -95,7 +95,11 @@ impl Draft<'_> {
                 continue;
             }
             let moved = !quoted.is_empty() && split_words(&v.value).iter().any(|w| is_system(w));
-            let reason = if moved { "the -D options moved to JAVA_TOOL_OPTIONS and the rest only applies in the pod" } else { "JVM options only apply in the pod" };
+            let reason = if moved {
+                "the -D options moved to JAVA_TOOL_OPTIONS and the rest only applies in the pod"
+            } else {
+                "JVM options only apply in the pod"
+            };
             self.report.skip(v.name, reason);
         }
     }
@@ -251,7 +255,8 @@ mod tests {
 
     #[test]
     fn java_tool_options_keep_their_origin_and_stay_secret() {
-        let mut workload = with_env(json!([{"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"secretKeyRef": {"name": "jvm", "key": "options"}}}]));
+        let mut workload =
+            with_env(json!([{"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"secretKeyRef": {"name": "jvm", "key": "options"}}}]));
         let container = &mut workload["spec"]["template"]["spec"]["containers"][0];
         container["command"] = json!(["java", "-Dplain=1", "-jar", "app.jar"]);
         container["args"] = json!(["--server.port=8081"]);

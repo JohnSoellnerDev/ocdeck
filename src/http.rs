@@ -19,10 +19,18 @@ const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 ///
 /// Uses HTTP/1.0, so the server closes the connection after the response and doesn't answer in
 /// pieces (chunked). That keeps this client small.
-pub async fn request(port: u16, method: &str, path: &str, headers: &[(&str, &str)], json: Option<&str>, wait: Option<Duration>) -> Result<(u16, String), Error> {
+pub async fn request(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    json: Option<&str>,
+    wait: Option<Duration>,
+) -> Result<(u16, String), Error> {
     let exchange = async {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
-        let mut request = format!("{method} {path} HTTP/1.0\r\nHost: localhost:{port}\r\nAccept: application/json\r\nConnection: close\r\n");
+        let mut request =
+            format!("{method} {path} HTTP/1.0\r\nHost: localhost:{port}\r\nAccept: application/json\r\nConnection: close\r\n");
         for (name, value) in headers {
             request.push_str(&format!("{name}: {value}\r\n"));
         }
@@ -49,12 +57,8 @@ pub async fn request(port: u16, method: &str, path: &str, headers: &[(&str, &str
 fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Not a complete HTTP response.")?;
     let head = String::from_utf8_lossy(&raw[..split]);
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse().ok())
-        .ok_or("Not an HTTP response.")?;
+    let status =
+        head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|c| c.parse().ok()).ok_or("Not an HTTP response.")?;
     let chunked = head.lines().any(|l| {
         let l = l.to_ascii_lowercase();
         l.starts_with("transfer-encoding:") && l.contains("chunked")
@@ -114,7 +118,8 @@ mod tests {
             request
         });
         let headers = [("x-ocdeck-token", "t")];
-        let (status, _) = request(port, "POST", "/actuator/loggers/com.example", &headers, Some(r#"{"configuredLevel":"DEBUG"}"#), WAIT).await.unwrap();
+        let (status, _) =
+            request(port, "POST", "/actuator/loggers/com.example", &headers, Some(r#"{"configuredLevel":"DEBUG"}"#), WAIT).await.unwrap();
         assert_eq!(status, 204);
         let request = server.await.unwrap();
         assert!(request.starts_with("POST /actuator/loggers/com.example HTTP/1.0\r\n"));

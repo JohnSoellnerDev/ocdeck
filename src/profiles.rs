@@ -166,16 +166,22 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
         let host = f.host.trim().to_string();
         if !host.is_empty() {
             if host.contains(':') {
-                return Err(Error::invalid(format!("Enter only the address in “{host}”. The port has its own field. IPv6 addresses don't work.")));
+                return Err(Error::invalid(format!(
+                    "Enter only the address in “{host}”. The port has its own field. IPv6 addresses don't work."
+                )));
             }
             if !valid_host(&host) {
                 return Err(Error::invalid(format!("“{host}” is not a valid address. Expected an IP like 10.20.30.40 or a host name.")));
             }
             if ForwardTarget::parse(&target).is_none() {
-                return Err(Error::invalid(format!("Say which pod the connection to {host} goes through, for example deploy/payment-api.")));
+                return Err(Error::invalid(format!(
+                    "Say which pod the connection to {host} goes through, for example deploy/payment-api."
+                )));
             }
         } else if ForwardTarget::parse(&target).is_none() {
-            return Err(Error::invalid(format!("“{target}” is not a valid target. Expected something like svc/postgres or deploy/payment-api.")));
+            return Err(Error::invalid(format!(
+                "“{target}” is not a valid target. Expected something like svc/postgres or deploy/payment-api."
+            )));
         }
         let target_label = if host.is_empty() { &target } else { &host };
         if f.remote_port == 0 || f.local_port == 0 {
@@ -377,5 +383,29 @@ mod tests {
         fs::write(dir.join("profiles.json"), "{ broken").unwrap();
         assert!(Store::load(&dir).err().unwrap().message.contains("is damaged"));
         assert_eq!(fs::read_to_string(dir.join("profiles.json")).unwrap(), "{ broken");
+    }
+
+    #[test]
+    fn profiles_from_past_releases_still_load_and_save() {
+        for (name, content) in [
+            ("compat-profiles-v05", include_str!("../tests/fixtures/v0.5/profiles.json")),
+            ("compat-profiles-v09", include_str!("../tests/fixtures/v0.9/profiles.json")),
+        ] {
+            let dir = TempDir::new(name);
+            fs::write(dir.join("profiles.json"), content).unwrap();
+            let store = Store::load(&dir).unwrap();
+            let list = store.list();
+            assert_eq!(list.len(), 2, "{name}");
+            assert_eq!(list[0].properties_file, "~/dev/application-local.properties");
+            assert!(list[0].forwards[0].host.is_empty());
+            assert_eq!(list[1].forwards[0].host, "10.20.30.40");
+
+            // Force a save round-trip and check that ordinary forwards omit empty `host`.
+            let tmp = store.create(input(vec![])).unwrap();
+            store.delete(&tmp.id).unwrap();
+            let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("profiles.json")).unwrap()).unwrap();
+            assert!(saved["profiles"][0]["forwards"][0].get("host").is_none(), "{name}");
+            assert_eq!(Store::load(&dir).unwrap().list(), list, "{name}");
+        }
     }
 }

@@ -156,7 +156,10 @@ mod tests {
         write_private(&dir.join("application.yml"), b"yml").unwrap();
         write_private(&dir.join("application.properties"), b"properties").unwrap();
         let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
-        assert_eq!((read("application.tmp"), read("application.yml"), read("application.properties")), ("tmp".into(), "yml".into(), "properties".into()));
+        assert_eq!(
+            (read("application.tmp"), read("application.yml"), read("application.properties")),
+            ("tmp".into(), "yml".into(), "properties".into())
+        );
         assert_eq!(dir.read_dir().unwrap().count(), 3);
     }
 

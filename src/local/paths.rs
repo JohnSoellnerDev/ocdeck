@@ -116,7 +116,10 @@ impl Copies {
                 .then(|| {
                     self.mounts.iter().find(|m| {
                         s[i..].starts_with(m.path.as_str())
-                            && s[i + m.path.len()..].chars().next().is_none_or(|n| n == '/' || !(n.is_ascii_alphanumeric() || "._-".contains(n)))
+                            && s[i + m.path.len()..]
+                                .chars()
+                                .next()
+                                .is_none_or(|n| n == '/' || !(n.is_ascii_alphanumeric() || "._-".contains(n)))
                     })
                 })
                 .flatten();
@@ -176,11 +179,19 @@ impl Draft<'_> {
             }
             // The note doesn't name the paths from a file that comes from a secret.
             if f.secret && !missing.is_empty() {
-                let note = if config { "lines with files missing on this machine are commented out" } else { "points to files missing on this machine" };
+                let note = if config {
+                    "lines with files missing on this machine are commented out"
+                } else {
+                    "points to files missing on this machine"
+                };
                 self.report.note(f.pod_path.clone(), note);
             } else {
                 for path in &missing {
-                    let note = if config { format!("line with {path} commented out because the file is missing on this machine") } else { format!("points to {path}, which is missing on this machine") };
+                    let note = if config {
+                        format!("line with {path} commented out because the file is missing on this machine")
+                    } else {
+                        format!("points to {path}, which is missing on this machine")
+                    };
                     self.report.note(f.pod_path.clone(), note);
                 }
             }
@@ -222,7 +233,10 @@ pub(super) fn missing_file(path: &str, secret: bool) -> String {
 /// An absolute path in the pod that stays under the files folder, also on Windows. It has no `..`,
 /// no empty parts, no `\\` and no `:`.
 pub(super) fn safe_path(path: &str) -> bool {
-    path.starts_with('/') && path.len() > 1 && !path.contains(['\\', ':']) && path[1..].split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+    path.starts_with('/')
+        && path.len() > 1
+        && !path.contains(['\\', ':'])
+        && path[1..].split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 fn extension(path: &str) -> &str {
@@ -292,7 +306,8 @@ mod tests {
 
     /// Copies under `dir` of the files `copied`, mounted in the folders `mounts`.
     fn copies(dir: &str, mounts: &[&str], copied: &[&str]) -> Copies {
-        let files: Vec<LocalFile> = copied.iter().map(|p| LocalFile { pod_path: p.to_string(), secret: false, content: Vec::new() }).collect();
+        let files: Vec<LocalFile> =
+            copied.iter().map(|p| LocalFile { pod_path: p.to_string(), secret: false, content: Vec::new() }).collect();
         Copies::new(dir, mounts.iter().map(|m| Mount { path: m.to_string(), dir: true }).collect(), &files)
     }
 
@@ -300,7 +315,10 @@ mod tests {
     fn files_from_the_pod_get_local_paths() {
         let p = run(&fixture(), &BTreeMap::new());
         let paths: Vec<&str> = p.files.iter().map(|f| f.pod_path.as_str()).collect();
-        assert_eq!(paths, vec!["/config/application.yml", "/config/extra.properties", "/etc/certs/truststore.jks", "/app/extra.properties"]);
+        assert_eq!(
+            paths,
+            vec!["/config/application.yml", "/config/extra.properties", "/etc/certs/truststore.jks", "/app/extra.properties"]
+        );
         assert!(p.files.iter().find(|f| f.pod_path.ends_with("truststore.jks")).unwrap().secret);
         assert_eq!(value(&p, "TRUSTSTORE"), format!("{FILES}/etc/certs/truststore.jks"));
         let yml = p.files.iter().find(|f| f.pod_path == "/config/application.yml").unwrap();
@@ -352,7 +370,11 @@ mod tests {
         assert_eq!(skipped(&p, "-Dkeystore"), missing);
         assert_eq!(skipped(&p, "server.ssl.key-store"), missing);
         assert_eq!(skipped(&p, "a.store"), missing);
-        assert!(p.notes.iter().any(|n| n.about == "/etc/tls" && n.text == "Secret tls-unreadable is missing or can't be read"), "{:?}", p.notes);
+        assert!(
+            p.notes.iter().any(|n| n.about == "/etc/tls" && n.text == "Secret tls-unreadable is missing or can't be read"),
+            "{:?}",
+            p.notes
+        );
         assert_eq!(value(&p, "TRUST"), "/l/files/etc/certs/trust.jks");
         assert_eq!(value(&p, "CERT_DIR"), "/l/files/etc/certs/");
         assert_eq!(value(&p, "SSL_RELATIVE"), "file:ssl/certificate.p12", "relative paths stay as they are");

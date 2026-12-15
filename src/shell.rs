@@ -15,10 +15,10 @@ use serde::Deserialize;
 
 use crate::{kube::PodContainer, oc::Oc};
 
-#[cfg(unix)]
-use unix_pty as pty;
 #[cfg(windows)]
 use threaded_pty as pty;
+#[cfg(unix)]
+use unix_pty as pty;
 
 /// Starts bash if the container has it, otherwise sh.
 const LOGIN: &str = "TERM=xterm-256color; export TERM; if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi";

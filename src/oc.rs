@@ -76,10 +76,7 @@ pub fn classify(stderr: &str) -> ErrorKind {
 pub fn tidy_line(line: &str) -> String {
     let line = line.trim();
     let b = line.as_bytes();
-    let is_log_line = b.len() > 6
-        && matches!(b[0], b'E' | b'W' | b'I' | b'F')
-        && b[1..5].iter().all(u8::is_ascii_digit)
-        && b[5] == b' ';
+    let is_log_line = b.len() > 6 && matches!(b[0], b'E' | b'W' | b'I' | b'F') && b[1..5].iter().all(u8::is_ascii_digit) && b[5] == b' ';
     if !is_log_line {
         return line.to_string();
     }
@@ -108,8 +105,7 @@ pub fn now_ms() -> u64 {
 
 /// Shows an argument the way you would type it into a shell.
 fn shell_quote(arg: &str) -> String {
-    let plain = !arg.is_empty()
-        && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=,@%+{}".contains(c));
+    let plain = !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=,@%+{}".contains(c));
     if plain {
         arg.to_string()
     } else {
@@ -497,15 +493,9 @@ mod tests {
     #[test]
     fn classifies_common_failures() {
         assert_eq!(classify("error: You must be logged in to the server (Unauthorized)"), ErrorKind::Unauthorized);
-        assert_eq!(
-            classify("Error from server (Forbidden): pods is forbidden: User \"x\" cannot list resource"),
-            ErrorKind::Forbidden
-        );
+        assert_eq!(classify("Error from server (Forbidden): pods is forbidden: User \"x\" cannot list resource"), ErrorKind::Forbidden);
         assert_eq!(classify("error: the server doesn't have a resource type \"projects\""), ErrorKind::UnknownResource);
-        assert_eq!(
-            classify("Unable to connect to the server: dial tcp: lookup api.dev.example: no such host"),
-            ErrorKind::Unreachable
-        );
+        assert_eq!(classify("Unable to connect to the server: dial tcp: lookup api.dev.example: no such host"), ErrorKind::Unreachable);
         assert_eq!(classify("Error from server (NotFound): services \"x\" not found"), ErrorKind::NotFound);
         assert_eq!(classify("something else"), ErrorKind::Other);
     }
@@ -517,7 +507,9 @@ mod tests {
         let crun = "executable file `sh` not found in $PATH: No such file or directory\ncommand terminated with exit code 255";
         assert!(missing_shell(containerd) && missing_shell(cri_o) && missing_shell(crun));
         // A script that itself can't find something does have a shell.
-        assert!(!missing_shell("mkdir: can't create directory '/opt/executor/neu': No such file or directory\ncommand terminated with exit code 1"));
+        assert!(!missing_shell(
+            "mkdir: can't create directory '/opt/executor/neu': No such file or directory\ncommand terminated with exit code 1"
+        ));
         assert!(!missing_shell("sh: 1: exec: tar: not found"));
     }
 
@@ -530,7 +522,10 @@ mod tests {
 
         let login = "E1113 09:17:54.753752  281055 memcache.go:265] \"Unhandled Error\" err=\"couldn't get current server API group list\"\nerror: You must be logged in to the server (Unauthorized)\n";
         assert_eq!(tidy_stderr(login), "error: You must be logged in to the server (Unauthorized)");
-        assert_eq!(tidy_stderr("Unable to connect to the server: dial tcp: i/o timeout\n"), "Unable to connect to the server: dial tcp: i/o timeout");
+        assert_eq!(
+            tidy_stderr("Unable to connect to the server: dial tcp: i/o timeout\n"),
+            "Unable to connect to the server: dial tcp: i/o timeout"
+        );
         assert_eq!(tidy_stderr(""), "");
     }
 
@@ -621,7 +616,10 @@ mod tests {
         let e = oc.start(&Oc::args(None, &["port-forward", "pod/x", ":8080"]), |_| {}).err().unwrap();
         assert_eq!(e.kind, ErrorKind::NotInstalled);
         let history = oc.history();
-        assert_eq!((history[0].command.as_str(), history[0].error.as_deref()), ("oc port-forward pod/x :8080", Some("fake oc starts no processes")));
+        assert_eq!(
+            (history[0].command.as_str(), history[0].error.as_deref()),
+            ("oc port-forward pod/x :8080", Some("fake oc starts no processes"))
+        );
     }
 
     #[test]

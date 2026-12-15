@@ -291,7 +291,8 @@ impl Routers {
             let listener = match std::net::TcpListener::bind(addr).and_then(|l| l.set_nonblocking(true).map(|_| l)) {
                 Ok(l) => l,
                 Err(e) => {
-                    problems.push(format!("Can't open {addr} on this machine ({e}). Is something already running there, like a local Kafka?"));
+                    problems
+                        .push(format!("Can't open {addr} on this machine ({e}). Is something already running there, like a local Kafka?"));
                     continue;
                 }
             };

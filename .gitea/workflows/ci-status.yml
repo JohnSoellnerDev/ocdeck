@@ -1,0 +1,58 @@
+name: GitHub CI
+
+# Waits for .github/workflows/ci.yml on the mirrored commit and reports its result to Gitea.
+# Requires the Gitea push mirror to have sync_on_commit enabled. Optional secret GH_STATUS_TOKEN
+# raises the GitHub API rate limit from 60 to 5000 requests/hour (Gitea forbids GITHUB_* names).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+concurrency:
+  group: github-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: GitHub CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Wait for GitHub CI
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_API_TOKEN: ${{ secrets.GH_STATUS_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Filter by head_sha in jq: GitHub's ?head_sha= query parameter can miss runs after a force-push.
+          url="https://api.github.com/repos/JohnSoellnerDev/ocdeck/actions/workflows/ci.yml/runs?per_page=20"
+          auth=()
+          [ -n "$GH_API_TOKEN" ] && auth=(-H "Authorization: Bearer ${GH_API_TOKEN}")
+
+          sleep 15
+          while true; do
+            body=$(curl -fsS --max-time 20 -H "Accept: application/vnd.github+json" -H "User-Agent: ocdeck-ci-bridge" "${auth[@]}" "$url") || {
+              sleep 60
+              continue
+            }
+            info=$(jq -r --arg sha "$TARGET_SHA" '
+              (.workflow_runs // [])
+              | map(select(.head_sha == $sha))
+              | sort_by(.created_at, .id)
+              | last
+              | if . == null then "" else "\(.status)|\(.conclusion // "")|\(.html_url)" end
+            ' <<< "$body")
+            if [ -z "$info" ]; then
+              sleep 25
+              continue
+            fi
+            IFS='|' read -r status conclusion html_url <<< "$info"
+            echo "${status} (${conclusion:-running}): ${html_url}"
+            if [ "$status" = "completed" ]; then
+              [ "$conclusion" = "success" ] && exit 0
+              echo "::error::GitHub CI failed (${conclusion}): ${html_url}"
+              exit 1
+            fi
+            sleep 30
+          done

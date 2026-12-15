@@ -392,7 +392,8 @@ pub async fn save(app: &App, w: &WorkloadRef, choice: Choice) -> Result<Saved, E
             }
         }
         let prepare = intellij::prepare_command(&app.config_dir, app.oc.bin(), &id)?;
-        let config = intellij::RunConfig { id: &id, main_class: &setup.main_class, module: &setup.module, env_file: &env_file, prepare: &prepare };
+        let config =
+            intellij::RunConfig { id: &id, main_class: &setup.main_class, module: &setup.module, env_file: &env_file, prepare: &prepare };
         let paths = intellij::write(&project, &config).map_err(|e| Error::io(format!("The run configuration can't be written: {e}")))?;
         written = paths.iter().map(|p| disk::slash_path(p)).collect();
     }

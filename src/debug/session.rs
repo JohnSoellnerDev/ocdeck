@@ -172,13 +172,7 @@ impl Sessions {
         }
         // Another program may have taken the port since `prepare`, so look again shortly before the start.
         let tunnel = ports::free().unwrap_or(prepared.tunnel);
-        let session = Session {
-            workload: w.clone(),
-            port: prepared.port,
-            forward_id: id.clone(),
-            ide: Ide::Waiting,
-            tunnel,
-        };
+        let session = Session { workload: w.clone(), port: prepared.port, forward_id: id.clone(), ide: Ide::Waiting, tunnel };
         forwards.launch(to_agent(w, &key, tunnel));
         let bridge = self.spawn_bridge(key, &session, forwards.states());
         open.insert(id, Entry { session: session.clone(), bridge });

@@ -56,11 +56,7 @@ fn parse_routes(v: &Value) -> Vec<RouteInfo> {
             let host = str_at(r, "/spec/host").filter(|h| !h.is_empty())?;
             let scheme = if r.pointer("/spec/tls").is_some_and(|t| !t.is_null()) { "https" } else { "http" };
             let path = str_at(r, "/spec/path").unwrap_or_default();
-            Some(RouteInfo {
-                name: text(r, "/metadata/name")?,
-                url: format!("{scheme}://{host}{path}"),
-                service: text(r, "/spec/to/name"),
-            })
+            Some(RouteInfo { name: text(r, "/metadata/name")?, url: format!("{scheme}://{host}{path}"), service: text(r, "/spec/to/name") })
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));

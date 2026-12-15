@@ -1,17 +1,33 @@
 [package]
 name = "ocdeck"
-version = "0.9.0"
-edition = "2021"
-authors = ["John Söllner"]
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Local UI for oc with namespaces, pods and saved port forward profiles"
 publish = false
+
+[lints]
+workspace = true
 
 # The desktop app (app/) needs extra system libraries on Linux and is only built on request:
 #   cargo build --release -p ocdeck-app
 [workspace]
 members = ["app"]
 default-members = ["."]
+
+[workspace.package]
+version = "0.9.0"
+edition = "2021"
+rust-version = "1.90"
+authors = ["John Söllner"]
+license = "MIT"
+repository = "https://github.com/JohnSoellnerDev/ocdeck"
+
+[workspace.lints.clippy]
+type_complexity = "allow"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }

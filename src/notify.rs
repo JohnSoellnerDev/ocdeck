@@ -45,16 +45,7 @@ pub fn send(title: &str, body: &str) {
 fn system_command(title: &str, body: &str) -> Command {
     // Title and text arrive as arguments, not as part of the script, so no text can change the script.
     let mut c = Command::new("osascript");
-    c.args([
-        "-e",
-        "on run argv",
-        "-e",
-        "display notification (item 2 of argv) with title (item 1 of argv)",
-        "-e",
-        "end run",
-        title,
-        body,
-    ]);
+    c.args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, body]);
     c
 }
 

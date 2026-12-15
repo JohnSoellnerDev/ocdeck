@@ -69,12 +69,18 @@ impl Var {
 pub enum Origin {
     /// `env` of the container in the workload.
     Workload,
-    ConfigMap { name: String },
-    Secret { name: String },
+    ConfigMap {
+        name: String,
+    },
+    Secret {
+        name: String,
+    },
     /// Facts about the pod, from `fieldRef` or `resourceFieldRef`.
     Pod,
     /// ocdeck creates the variable. `why` says what for, to show in the UI.
-    Ocdeck { why: &'static str },
+    Ocdeck {
+        why: &'static str,
+    },
 }
 
 /// A file that comes from a ConfigMap or a Secret in the pod.
@@ -339,7 +345,15 @@ impl<'a> Draft<'a> {
                 v
             })
             .collect();
-        Plan { vars, files, links: forwards.links, hosts: forwards.hosts, skipped: report.skipped, notes: report.notes, missing: report.missing }
+        Plan {
+            vars,
+            files,
+            links: forwards.links,
+            hosts: forwards.hosts,
+            skipped: report.skipped,
+            notes: report.notes,
+            missing: report.missing,
+        }
     }
 }
 
@@ -481,7 +495,8 @@ mod tests {
     pub(super) fn plan_of(workload: &Value, secrets: &HashMap<String, Value>) -> Plan {
         let (configmaps, services) = (HashMap::new(), HashMap::new());
         let container = &workload["spec"]["template"]["spec"]["containers"][0];
-        let inputs = Inputs { namespace: "shop", workload, container, configmaps: &configmaps, secrets, services: &services, pods: &HashMap::new() };
+        let inputs =
+            Inputs { namespace: "shop", workload, container, configmaps: &configmaps, secrets, services: &services, pods: &HashMap::new() };
         plan(&inputs, &at_l(), &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1)
     }
 
@@ -586,7 +601,11 @@ mod tests {
         assert!(secret(&p, "URL") && secret(&p, "COPY") && !secret(&p, "PLAIN"));
 
         // A -D option from a secret whose path ocdeck rewrote.
-        let p = plan_for(json!([{"name": "JAVA_OPTS", "valueFrom": {"secretKeyRef": {"name": "db", "key": "java-opts"}}}]), java.clone(), json!([]));
+        let p = plan_for(
+            json!([{"name": "JAVA_OPTS", "valueFrom": {"secretKeyRef": {"name": "db", "key": "java-opts"}}}]),
+            java.clone(),
+            json!([]),
+        );
         assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dtrust=/l/files/etc/certs/trust.jks -Dplain=1");
         assert!(secret(&p, "JAVA_TOOL_OPTIONS"));
 
@@ -608,8 +627,10 @@ mod tests {
         ]));
         let spec = &mut workload["spec"]["template"]["spec"];
         spec["containers"][0]["args"] = json!(["--server.ssl.key-store=$(STORE)"]);
-        spec["containers"][0]["volumeMounts"] = json!([{"name": "config", "mountPath": "/config"}, {"name": "tls", "mountPath": "/etc/tls"}]);
-        spec["volumes"] = json!([{"name": "config", "secret": {"secretName": "files"}}, {"name": "tls", "secret": {"secretName": "unreadable"}}]);
+        spec["containers"][0]["volumeMounts"] =
+            json!([{"name": "config", "mountPath": "/config"}, {"name": "tls", "mountPath": "/etc/tls"}]);
+        spec["volumes"] =
+            json!([{"name": "config", "secret": {"secretName": "files"}}, {"name": "tls", "secret": {"secretName": "unreadable"}}]);
         let secrets = HashMap::from([
             ("env".to_string(), json!({"data": {"store": b64("/etc/tls/hidden.jks"), "opts": b64("-Dtrust=/etc/tls/hidden.jks")}})),
             ("files".to_string(), json!({"data": {"application.yml": b64("store: /etc/tls/hidden.jks\n")}})),
@@ -634,8 +655,10 @@ mod tests {
         let mut workload = with_env(json!([]));
         let spec = &mut workload["spec"]["template"]["spec"];
         spec["containers"][0]["envFrom"] = json!([{"secretRef": {"name": "env"}}]);
-        spec["containers"][0]["volumeMounts"] = json!([{"name": "config", "mountPath": "/config"}, {"name": "tls", "mountPath": "/etc/tls"}]);
-        spec["volumes"] = json!([{"name": "config", "secret": {"secretName": "files"}}, {"name": "tls", "secret": {"secretName": "unreadable"}}]);
+        spec["containers"][0]["volumeMounts"] =
+            json!([{"name": "config", "mountPath": "/config"}, {"name": "tls", "mountPath": "/etc/tls"}]);
+        spec["volumes"] =
+            json!([{"name": "config", "secret": {"secretName": "files"}}, {"name": "tls", "secret": {"secretName": "unreadable"}}]);
         let secrets = HashMap::from([
             ("env".to_string(), json!({"data": {"SPRING_CONFIG_ADDITIONAL_LOCATION": b64("file:/etc/tls/extra.yml")}})),
             ("files".to_string(), json!({"data": {"application.yml": b64("x: 1")}})),

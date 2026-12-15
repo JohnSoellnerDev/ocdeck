@@ -189,10 +189,20 @@ impl Relay {
         // The relay should be up fast and cost the pod little. So it gets a small heap, a small stack
         // per thread (it has one thread per connection), a simple GC and only the fast JIT. Without
         // PerfData the JVM writes nothing to /tmp.
-        let mut command: Vec<String> = [java_of(container), "-XX:+UseSerialGC", "-Xmx32m", "-Xss512k", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData", "-cp", MOUNT, CLASS_NAME]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let mut command: Vec<String> = [
+            java_of(container),
+            "-XX:+UseSerialGC",
+            "-Xmx32m",
+            "-Xss512k",
+            "-XX:TieredStopAtLevel=1",
+            "-XX:-UsePerfData",
+            "-cp",
+            MOUNT,
+            CLASS_NAME,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         command.extend([self.tunnel, self.health, self.ready].iter().chain(&self.ports).map(u16::to_string));
         // Not ready only after three failures. A single slow answer (when the node is busy or tunnels
         // break off, for example, see `notReady` in `OcdeckRelay`) should not interrupt the service
@@ -245,7 +255,8 @@ impl Relay {
 /// The patch (strategic merge) for the redirect, and the old state. `Ok(None)` as the patch means this
 /// user has redirected it already.
 fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Value>, Before), Error> {
-    let active = rework::Active { debug: crate::debug::is_active(workload), redirect: rework::redirect_owner(workload), ..Default::default() };
+    let active =
+        rework::Active { debug: crate::debug::is_active(workload), redirect: rework::redirect_owner(workload), ..Default::default() };
     rework::allow(&active, rework::Action::Redirect { user })?;
     if let Some(b) = Before::of(workload) {
         return Ok((None, b));
@@ -377,7 +388,9 @@ async fn put_configmap(oc: &Oc, w: &WorkloadRef, workload: &Value, scratch: &Pat
 
 async fn delete_configmap(oc: &Oc, w: &WorkloadRef) {
     let name = configmap_name(w.name());
-    let _ = oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["delete", "configmap", &name], &["--ignore-not-found", "--wait=false"])).await;
+    let _ = oc
+        .run(&Oc::in_namespace(w.context(), w.namespace(), &["delete", "configmap", &name], &["--ignore-not-found", "--wait=false"]))
+        .await;
 }
 
 /// Brings a workload back into the cluster, with patch and ConfigMap. With `expected` (user, time)
@@ -412,7 +425,8 @@ async fn delete_relay_pods(oc: &Oc, w: &WorkloadRef, workload: &Value) -> Result
     let pods = w.pods(oc, workload).await?;
     let mut result = Ok(());
     for name in pods.iter().filter(|p| carries_relay(p)).filter_map(|p| str_at(p, "/metadata/name")) {
-        let deleted = oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["delete", "pod", name], &["--ignore-not-found", "--wait=false"])).await;
+        let deleted =
+            oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["delete", "pod", name], &["--ignore-not-found", "--wait=false"])).await;
         result = result.and(deleted.map(|_| ()));
     }
     result
@@ -552,7 +566,8 @@ mod tests {
         assert_eq!(stop_patch(&w2).unwrap(), json!({"metadata": {"annotations": {rework::REDIRECT: null}}, "spec": {"replicas": 2}}));
         assert!(mark(&w2).unwrap().stopped_only);
         // This is how it looks when another version of ocdeck stopped the pods.
-        w2["metadata"]["annotations"][rework::REDIRECT] = json!(r#"{"container":"w","user":"ben","since":1,"replicas":2,"ports":[],"ready":0,"tunnel":0,"health":0}"#);
+        w2["metadata"]["annotations"][rework::REDIRECT] =
+            json!(r#"{"container":"w","user":"ben","since":1,"replicas":2,"ports":[],"ready":0,"tunnel":0,"health":0}"#);
         assert_eq!(Before::of(&w2).unwrap().relay, None);
     }
 
@@ -570,7 +585,8 @@ mod tests {
         let c = &mut w["spec"]["template"]["spec"]["containers"][0];
         c["command"] = patch.unwrap()["spec"]["template"]["spec"]["containers"][0]["command"].clone();
         c["volumeMounts"] = json!([{"name": "data", "mountPath": "/data"}, {"name": VOLUME, "mountPath": MOUNT}]);
-        c["env"] = json!([{"name": "A", "value": "1"}, {"name": "JAVA_TOOL_OPTIONS", "value": ""}, {"name": "JDK_JAVA_OPTIONS", "value": ""}]);
+        c["env"] =
+            json!([{"name": "A", "value": "1"}, {"name": "JAVA_TOOL_OPTIONS", "value": ""}, {"name": "JDK_JAVA_OPTIONS", "value": ""}]);
         w["metadata"]["annotations"][rework::REDIRECT] = json!(serde_json::to_string(&old).unwrap());
         let original = original_container(&w).unwrap();
         assert_eq!(original["command"], json!(["/opt/java/bin/java", "-jar", "/app.jar"]));
@@ -692,7 +708,8 @@ mod tests {
     #[tokio::test]
     async fn redirecting_refuses_what_the_fresh_workload_forbids() {
         let mut debugging = workload();
-        debugging["spec"]["template"]["spec"]["containers"][0]["env"] = json!([{"name": "JAVA_TOOL_OPTIONS", "value": crate::debug::AGENT}]);
+        debugging["spec"]["template"]["spec"]["containers"][0]["env"] =
+            json!([{"name": "JAVA_TOOL_OPTIONS", "value": crate::debug::AGENT}]);
         let mut taken = workload();
         let (patch, _) = start_patch(&taken, "ben", 1).unwrap();
         taken["metadata"]["annotations"] = patch.unwrap()["metadata"]["annotations"].clone();

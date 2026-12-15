@@ -276,7 +276,7 @@ fn reason(text: &str) -> String {
         return known.to_string();
     }
     // Unknown message. Take the last line, without socat's prefix ("2026/11/17 07:56:45 socat[50] E ").
-    let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).next_back().unwrap_or_default();
+    let last = text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default();
     match last.split_once("] ") {
         Some((head, rest)) if head.contains("socat[") => rest.trim_start_matches(['E', 'W', ' ']).to_string(),
         _ => last.to_string(),
@@ -419,7 +419,10 @@ mod tests {
         let timed_out = "2026/11/17 07:56:45 socat[50] W connecting to AF=2 10.96.211.102:7999: Operation timed out\n\
                          2026/11/17 07:56:45 socat[50] E TCP:10.96.211.102:7999: Operation in progress";
         assert_eq!(reason(timed_out), "no answer");
-        assert_eq!(reason("2026/11/17 07:56:45 socat[56] E _xioopen_ipapp_prepare(node=\"x.invalid\"): Name does not resolve"), "name can't be resolved");
+        assert_eq!(
+            reason("2026/11/17 07:56:45 socat[56] E _xioopen_ipapp_prepare(node=\"x.invalid\"): Name does not resolve"),
+            "name can't be resolved"
+        );
         assert_eq!(reason("nc: can't connect to remote host (10.0.0.9): Connection refused"), "connection refused");
         assert_eq!(reason("nc: bad address 'x.invalid'"), "name can't be resolved");
         assert_eq!(reason("bash: connect: No route to host"), "no route to host");

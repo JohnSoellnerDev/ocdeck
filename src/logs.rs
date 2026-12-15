@@ -40,7 +40,10 @@ pub struct LogLine {
 pub enum LogMessage {
     Line(LogLine),
     /// A pod's stream ended (pod gone or error).
-    End { pod: String, error: Option<String> },
+    End {
+        pod: String,
+        error: Option<String>,
+    },
 }
 
 /// Splits a line of `oc logs --prefix --timestamps`:
@@ -200,7 +203,10 @@ mod tests {
 
     #[test]
     fn prefixed_lines_are_split_into_their_parts() {
-        let l = parse_line("[pod/ledger-service-7db947f5b4-qqx4t/app] 2026-11-13T11:40:57.392192312Z 2026/11/13 [INFO] server is listening", "x");
+        let l = parse_line(
+            "[pod/ledger-service-7db947f5b4-qqx4t/app] 2026-11-13T11:40:57.392192312Z 2026/11/13 [INFO] server is listening",
+            "x",
+        );
         assert_eq!(l.pod, "ledger-service-7db947f5b4-qqx4t");
         assert_eq!(l.container, "app");
         assert_eq!(l.time.as_deref(), Some("2026-11-13T11:40:57.392192312Z"));
@@ -210,7 +216,7 @@ mod tests {
     #[test]
     fn a_previous_run_that_is_gone_is_recognised() {
         let gone = parse_line("unable to retrieve container logs for containerd://88ff08310a9d", "worker-1");
-        assert!(previous_is_gone(&[gone.clone()]));
+        assert!(previous_is_gone(std::slice::from_ref(&gone)));
         let real = parse_line("[pod/worker-1/worker] 2026-12-01T21:39:33.1Z SMTP_HOST is not set", "worker-1");
         assert!(!previous_is_gone(&[gone, real]));
         assert!(!previous_is_gone(&[]));

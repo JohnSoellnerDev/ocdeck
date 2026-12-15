@@ -81,7 +81,14 @@ impl<'a> Forwards<'a> {
 
     /// The forward to `service` or, with `pod`, to a single pod behind it, for the variables
     /// `vars`. It goes into the plan.
-    fn forward<'v>(&mut self, namespace: &str, service: &str, port: u16, pod: Option<&str>, vars: impl IntoIterator<Item = &'v str>) -> Link {
+    fn forward<'v>(
+        &mut self,
+        namespace: &str,
+        service: &str,
+        port: u16,
+        pod: Option<&str>,
+        vars: impl IntoIterator<Item = &'v str>,
+    ) -> Link {
         let local_port = (self.local_port)(namespace, &Link::target_of(service, pod), port);
         let link = Link { namespace: namespace.to_string(), service: service.to_string(), port, local_port, pod: pod.map(str::to_string) };
         self.links.entry(link.clone()).or_default().extend(vars.into_iter().map(str::to_string));
@@ -144,7 +151,12 @@ impl<'a> Forwards<'a> {
         };
         let wanted = port.or(default).filter(|p| ports.contains(p))?;
         if port.is_some_and(|p| p >= FIRST_UNPRIVILEGED_PORT) && is_kafka(var.unwrap_or_default(), before, &service.name) {
-            self.kafka.insert(KafkaUse { namespace: service.namespace, service: service.name, port: wanted, host: host.to_ascii_lowercase() });
+            self.kafka.insert(KafkaUse {
+                namespace: service.namespace,
+                service: service.name,
+                port: wanted,
+                host: host.to_ascii_lowercase(),
+            });
             return None;
         }
         Some(self.forward(&service.namespace, &service.name, wanted, None, var).local_port)
@@ -168,13 +180,20 @@ impl<'a> Forwards<'a> {
             };
             let service = services.get(&key);
             for pod in pods {
-                let (Some(name), Some(hostname), Some(sub)) = (text(pod, "/metadata/name"), text(pod, "/spec/hostname"), text(pod, "/spec/subdomain")) else {
+                let (Some(name), Some(hostname), Some(sub)) =
+                    (text(pod, "/metadata/name"), text(pod, "/spec/hostname"), text(pod, "/spec/subdomain"))
+                else {
                     continue;
                 };
                 let port = broker_port(service, u.port, pod);
                 let link = self.forward(&u.namespace, &sub, port, Some(&name), []);
                 let ns = &u.namespace;
-                for host in [format!("{hostname}.{sub}"), format!("{hostname}.{sub}.{ns}"), format!("{hostname}.{sub}.{ns}.svc"), format!("{hostname}.{sub}.{ns}.svc.cluster.local")] {
+                for host in [
+                    format!("{hostname}.{sub}"),
+                    format!("{hostname}.{sub}.{ns}"),
+                    format!("{hostname}.{sub}.{ns}.svc"),
+                    format!("{hostname}.{sub}.{ns}.svc.cluster.local"),
+                ] {
                     routes.insert(HostRoute { host: host.to_ascii_lowercase(), port, link: link.clone() });
                 }
             }
@@ -349,7 +368,15 @@ mod tests {
 
     fn kafka_plan(workload: &Value, services: &HashMap<(String, String), Value>, pods: &HashMap<(String, String), Vec<Value>>) -> Plan {
         let empty = HashMap::new();
-        let inputs = Inputs { namespace: "shop", workload, container: &workload["spec"]["template"]["spec"]["containers"][0], configmaps: &empty, secrets: &empty, services, pods };
+        let inputs = Inputs {
+            namespace: "shop",
+            workload,
+            container: &workload["spec"]["template"]["spec"]["containers"][0],
+            configmaps: &empty,
+            secrets: &empty,
+            services,
+            pods,
+        };
         let mut next = 15000;
         plan(&inputs, &at_l(), &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| {
             next += 1;
@@ -395,7 +422,9 @@ mod tests {
         // The variables that name the host and port of a forward's route use that forward. This holds
         // for the forward to the service and for the one to a broker.
         assert_eq!(users(&p, "kafka-bootstrap"), BTreeSet::from(["OTHER_BROKERS", "SPRING_KAFKA_BOOTSTRAP_SERVERS"]));
-        let broker = |pod: &str| p.links.iter().find(|(l, _)| l.pod.as_deref() == Some(pod)).map(|(_, vars)| vars.iter().map(String::as_str).collect::<Vec<_>>());
+        let broker = |pod: &str| {
+            p.links.iter().find(|(l, _)| l.pod.as_deref() == Some(pod)).map(|(_, vars)| vars.iter().map(String::as_str).collect::<Vec<_>>())
+        };
         assert_eq!(broker("kafka-0"), Some(vec!["KAFKA_DIRECT"]));
         assert_eq!(broker("kafka-1"), Some(vec![]));
         assert_eq!(users(&p, "postgres"), BTreeSet::from(["JAVA_TOOL_OPTIONS"]));
@@ -420,7 +449,15 @@ mod tests {
         ]));
         let secrets = HashMap::from([("store".to_string(), json!({"data": {"host": b64("postgres")}}))]);
         let container = &workload["spec"]["template"]["spec"]["containers"][0];
-        let inputs = Inputs { namespace: "shop", workload: &workload, container, configmaps: &HashMap::new(), secrets: &secrets, services: &services, pods: &pods };
+        let inputs = Inputs {
+            namespace: "shop",
+            workload: &workload,
+            container,
+            configmaps: &HashMap::new(),
+            secrets: &secrets,
+            services: &services,
+            pods: &pods,
+        };
         let p = plan(&inputs, &at_l(), &BTreeMap::new(), &mut |_: &str, _: &str, _: u16| 1);
         let note = |name: &str| p.notes.iter().find(|n| n.about == name).map(|n| n.text.as_str());
         assert_eq!(note("DB_HOST"), Some("points to the service postgres, but its port is unclear, so it is not rewritten"));

@@ -1,6 +1,6 @@
 name: Release
 
-# A tag like v0.5.0 builds ocdeck for all targets and creates a GitHub release for it, if the checks
+# A tag like v0.10.0 builds ocdeck for all targets and creates a GitHub release for it, if the checks
 # from ci.yml pass for exactly this commit.
 on:
   push:
@@ -99,7 +99,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: archive-*
@@ -110,12 +115,26 @@ jobs:
         run: |
           sha256sum -- ocdeck-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: archives/ocdeck-*
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          # A version like 1.0.0-rc.1 is published as a pre-release.
+          # Extract this version's section from CHANGELOG.md, falling back to GitHub notes if absent.
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[" v "\\]" { show=1; next }
+            show && /^## \[/ { exit }
+            show { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+
+          notes_args=(--generate-notes)
+          if [ -s "$RUNNER_TEMP/release-notes.md" ]; then
+            notes_args=(--notes-file "$RUNNER_TEMP/release-notes.md")
+          fi
           prerelease=()
           if [[ "$VERSION" == *-* ]]; then
             prerelease=(--prerelease)
@@ -123,6 +142,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" archives/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "ocdeck $VERSION" \
-            --generate-notes \
+            "${notes_args[@]}" \
             --verify-tag \
             "${prerelease[@]}"

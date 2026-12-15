@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ocdeck",
-  "version": "0.9.0",
   "identifier": "local.ocdeck.app",
   "build": {
     "frontendDist": "../ui/dist"
@@ -17,7 +16,7 @@
     "publisher": "John Söllner",
     "copyright": "© 2026 John Söllner",
     "targets": ["app"],
-    "icon": ["icons/icon.png"],
+    "icon": ["icons/icon.png", "icons/icon.ico"],
     "macOS": {
       "signingIdentity": "-"
     }

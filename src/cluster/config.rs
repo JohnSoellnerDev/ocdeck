@@ -68,7 +68,9 @@ fn parse_secrets(v: &Value) -> Vec<SecretInfo> {
 
 /// A single value from `oc get secret NAME -o json`.
 fn secret_value(secret: &Value, key: &str) -> Result<SecretValue, Error> {
-    let bytes = kube::secret_data(secret).remove(key).ok_or_else(|| Error::other(format!("The key “{key}” is missing from this Secret or is not encoded in a readable way.")))?;
+    let bytes = kube::secret_data(secret)
+        .remove(key)
+        .ok_or_else(|| Error::other(format!("The key “{key}” is missing from this Secret or is not encoded in a readable way.")))?;
     Ok(SecretValue { bytes: bytes.len(), text: String::from_utf8(bytes).ok() })
 }
 

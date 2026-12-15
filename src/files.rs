@@ -299,10 +299,7 @@ fn explain(stderr: &str, status: ExitStatus) -> Error {
                     "This container has no shell (sh), for example because its image is distroless. Without a shell ocdeck can't show its files.",
                 )
             } else if s.contains("read-only file system") {
-                (
-                    ErrorKind::Forbidden,
-                    "The file system is read-only here. Mounted ConfigMaps and Secrets can't be changed in the pod.",
-                )
+                (ErrorKind::Forbidden, "The file system is read-only here. Mounted ConfigMaps and Secrets can't be changed in the pod.")
             } else if s.contains("permission denied") || s.contains("operation not permitted") {
                 (ErrorKind::Forbidden, "The user in the container may not do that here.")
             } else if s.contains("no space left on device") || s.contains("disk quota exceeded") {
@@ -387,14 +384,7 @@ pub struct Written {
 
 /// Writes `body` to the file. `expect` is the modification time the file had when it was loaded.
 /// If it changed since then, nothing is written. `new` requires a new file.
-pub async fn write<S, E>(
-    oc: &Oc,
-    target: &PodContainer,
-    path: &str,
-    expect: Option<u64>,
-    new: bool,
-    body: S,
-) -> Result<Written, Error>
+pub async fn write<S, E>(oc: &Oc, target: &PodContainer, path: &str, expect: Option<u64>, new: bool, body: S) -> Result<Written, Error>
 where
     S: Stream<Item = Result<Bytes, E>> + Send + Unpin + 'static,
     E: std::fmt::Display + Send + 'static,
@@ -549,10 +539,7 @@ impl Drop for Pump {
 
 /// Starts the download and returns the content as a stream. If the command fails before the
 /// first byte comes, returns the error instead.
-pub async fn download(
-    oc: &Oc,
-    download: &Download,
-) -> Result<impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static, Error> {
+pub async fn download(oc: &Oc, download: &Download) -> Result<impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static, Error> {
     let (mut child, entry) = oc.start(&download.target.exec(&[], &sh(OUT, &download.out_args(false))), |_| {})?;
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let stderr = Stderr::drain(child.stderr.take().expect("stderr is piped"));
@@ -582,8 +569,7 @@ pub async fn download(
 
 /// `Content-Disposition` for a file name with any characters (RFC 6266 and 5987).
 pub fn content_disposition(name: &str) -> String {
-    let plain: String =
-        name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
+    let plain: String = name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
     let mut encoded = String::new();
     for byte in name.bytes() {
         if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
@@ -622,7 +608,20 @@ mod tests {
         let args = target.exec(&["--stdin"], &sh("cat > \"$1\"", &["/tmp/$(rm -rf /)"]));
         assert_eq!(
             args,
-            ["--context=dev", "exec", "--stdin", "--namespace=ns", "pod/api-1", "--container=app", "--", "sh", "-c", "cat > \"$1\"", "sh", "/tmp/$(rm -rf /)"]
+            [
+                "--context=dev",
+                "exec",
+                "--stdin",
+                "--namespace=ns",
+                "pod/api-1",
+                "--container=app",
+                "--",
+                "sh",
+                "-c",
+                "cat > \"$1\"",
+                "sh",
+                "/tmp/$(rm -rf /)"
+            ]
         );
     }
 
@@ -693,7 +692,10 @@ mod tests {
     fn content_is_text_binary_or_too_large() {
         let text = parse_content("/a", b"11 1796158495 1\nhello\nworld");
         assert_eq!(text.text.as_deref(), Some("hello\nworld"));
-        assert_eq!((text.size, text.modified, text.writable, text.binary, text.too_large), (Some(11), Some(1796158495), true, false, false));
+        assert_eq!(
+            (text.size, text.modified, text.writable, text.binary, text.too_large),
+            (Some(11), Some(1796158495), true, false, false)
+        );
 
         let proc = parse_content("/proc/self/status", b"0 1796158495 0\nName:\thead\n");
         assert_eq!((proc.size, proc.writable), (Some(11), false));
@@ -721,7 +723,9 @@ mod tests {
         let ro = msg("sh: 1: cannot create /app/config/application.yaml: Read-only file system\ncommand terminated with exit code 2");
         assert!(ro.message.contains("read-only"));
         assert_eq!(msg("sh: can't create /app/x: Permission denied").kind, ErrorKind::Forbidden);
-        let shell = msg(r#"error: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec "7a": OCI runtime exec failed: exec failed: unable to start container process: exec: "sh": executable file not found in $PATH"#);
+        let shell = msg(
+            r#"error: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec "7a": OCI runtime exec failed: exec failed: unable to start container process: exec: "sh": executable file not found in $PATH"#,
+        );
         assert!(shell.message.contains("no shell"));
         assert!(msg(r#"error: unable to upgrade connection: container not found ("worker")"#).message.contains("not running right now"));
         assert_eq!(msg("error: You must be logged in to the server (Unauthorized)").kind, ErrorKind::Unauthorized);

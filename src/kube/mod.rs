@@ -14,8 +14,8 @@ use serde_json::Value;
 use crate::{oc::Oc, Error};
 
 pub use names::{
-    check_context, check_name, check_namespace, valid_context, valid_namespace, valid_resource_name, ForwardTarget, PodContainer, WorkloadKind,
-    WorkloadRef,
+    check_context, check_name, check_namespace, valid_context, valid_namespace, valid_resource_name, ForwardTarget, PodContainer,
+    WorkloadKind, WorkloadRef,
 };
 
 /// Reads the JSON output of `oc`.
@@ -155,7 +155,11 @@ pub fn condition<'a>(v: &'a Value, kind: &str, status: &str) -> Option<&'a Value
 /// StatefulSet, otherwise the selector itself (Service, DeploymentConfig).
 pub fn selector(object: &Value) -> Vec<(String, String)> {
     let matched = text_pairs(object, "/spec/selector/matchLabels");
-    if matched.is_empty() { text_pairs(object, "/spec/selector") } else { matched }
+    if matched.is_empty() {
+        text_pairs(object, "/spec/selector")
+    } else {
+        matched
+    }
 }
 
 /// The first container in a workload's pod template (`oc get deployment/NAME -o json`). The app
@@ -348,8 +352,7 @@ fn outside_paths(pod: &Value, port: u16, services: &Value, routes: &Value, ingre
 /// counts as empty.
 pub async fn outside(oc: &Oc, context: &str, namespace: &str, pod: &Value, port: u16) -> Vec<String> {
     let get = |kind: &'static str| async move { get_json(oc, context, namespace, &[kind]).await.unwrap_or(Value::Null) };
-    let (services, routes, ingresses) =
-        tokio::join!(get("services"), get("routes.route.openshift.io"), get("ingresses.networking.k8s.io"));
+    let (services, routes, ingresses) = tokio::join!(get("services"), get("routes.route.openshift.io"), get("ingresses.networking.k8s.io"));
     outside_paths(pod, port, &services, &routes, &ingresses)
 }
 
@@ -429,10 +432,12 @@ mod tests {
 
     #[test]
     fn the_newest_ready_pod_comes_first() {
-        let ready = |name: &str, created: &str| json!({
-            "metadata": {"name": name, "creationTimestamp": created},
-            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
-        });
+        let ready = |name: &str, created: &str| {
+            json!({
+                "metadata": {"name": name, "creationTimestamp": created},
+                "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+            })
+        };
         let mut terminating = ready("new-but-ending", "2026-11-13T12:00:00Z");
         terminating["metadata"]["deletionTimestamp"] = json!("2026-11-13T12:05:00Z");
         let mut starting = ready("still-starting", "2026-11-13T12:10:00Z");
