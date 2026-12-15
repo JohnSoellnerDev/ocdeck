@@ -1,4 +1,4 @@
-//! ConfigMaps und Secrets eines Namespace.
+//! ConfigMaps and Secrets of a namespace.
 
 use std::collections::BTreeMap;
 
@@ -25,12 +25,12 @@ pub struct SecretInfo {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct SecretValue {
-    /// Der Wert als Text; `None`, wenn er binär ist.
+    /// The value as text. `None` if it is binary.
     pub text: Option<String>,
     pub bytes: usize,
 }
 
-/// ConfigMaps ohne die vom Cluster selbst eingespielten Zertifikatsbündel.
+/// ConfigMaps without the certificate bundles the cluster adds by itself.
 fn parse_configmaps(v: &Value) -> Vec<ConfigMapInfo> {
     let mut out: Vec<ConfigMapInfo> = items(v)
         .filter_map(|c| {
@@ -40,7 +40,7 @@ fn parse_configmaps(v: &Value) -> Vec<ConfigMapInfo> {
             }
             let mut data: BTreeMap<String, String> = kube::text_pairs(c, "/data").into_iter().collect();
             for key in c.get("binaryData").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k) {
-                data.insert(key.clone(), "(binär)".into());
+                data.insert(key.clone(), "(binary)".into());
             }
             Some(ConfigMapInfo { name, data })
         })
@@ -49,7 +49,7 @@ fn parse_configmaps(v: &Value) -> Vec<ConfigMapInfo> {
     out
 }
 
-/// Secrets nur mit Namen und Schlüsseln, ohne Werte. Vom Cluster erzeugte Konto-Tokens bleiben draußen.
+/// Secrets with names and keys only, without values. Account tokens the cluster created are left out.
 fn parse_secrets(v: &Value) -> Vec<SecretInfo> {
     let mut out: Vec<SecretInfo> = items(v)
         .filter_map(|s| {
@@ -66,9 +66,9 @@ fn parse_secrets(v: &Value) -> Vec<SecretInfo> {
     out
 }
 
-/// Einzelner Wert aus `oc get secret NAME -o json`.
+/// A single value from `oc get secret NAME -o json`.
 fn secret_value(secret: &Value, key: &str) -> Result<SecretValue, Error> {
-    let bytes = kube::secret_data(secret).remove(key).ok_or_else(|| Error::other(format!("Der Schlüssel „{key}“ fehlt in diesem Secret oder ist nicht lesbar kodiert.")))?;
+    let bytes = kube::secret_data(secret).remove(key).ok_or_else(|| Error::other(format!("The key “{key}” is missing from this Secret or is not encoded in a readable way.")))?;
     Ok(SecretValue { bytes: bytes.len(), text: String::from_utf8(bytes).ok() })
 }
 
@@ -98,7 +98,7 @@ mod tests {
         let c = parse_configmaps(&cms);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].data["LOG_LEVEL"], "INFO");
-        assert_eq!(c[0].data["logo.png"], "(binär)");
+        assert_eq!(c[0].data["logo.png"], "(binary)");
 
         let secrets = json!({"items": [
             {"metadata": {"name": "default-token-abc"}, "type": "kubernetes.io/service-account-token", "data": {"token": "eA=="}},
@@ -112,6 +112,6 @@ mod tests {
         let one = json!({"data": {"password": "czNjcjN0", "keystore": "//79/A=="}});
         assert_eq!(secret_value(&one, "password").unwrap(), SecretValue { text: Some("s3cr3t".into()), bytes: 6 });
         assert_eq!(secret_value(&one, "keystore").unwrap(), SecretValue { text: None, bytes: 4 });
-        assert!(secret_value(&one, "fehlt").is_err());
+        assert!(secret_value(&one, "missing").is_err());
     }
 }

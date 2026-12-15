@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Details zu einem Pod: oben die wahrscheinliche Ursache, wenn er nicht läuft, darunter die Container mit
-  // Zustand und dem Ende des vorherigen Laufs, zuletzt die Ereignisse.
+  // Details of a pod. At the top the likely cause if it is not running, below that the containers with
+  // their state and the end of the previous run, and the events last.
   import { api, ApiError } from './api';
   import ConfirmButton from './ConfirmButton.svelte';
   import { attempt, errorText, notify } from './feedback.svelte';
@@ -16,7 +16,7 @@
   let detail = $state<PodDetail | null>(null);
   let events = $state<EventInfo[]>([]);
   let diagnosis = $state<Diagnosis | null>(null);
-  /** Letzte Log-Zeilen des Containers, den die Diagnose nennt. */
+  /** Last log lines of the container the diagnosis names. */
   let tail = $state<string[]>([]);
   let problem = $state<string | null>(null);
   let now = $state(Date.now());
@@ -28,14 +28,14 @@
     const pod = name;
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // Die Zeilen eines beendeten Laufs ändern sich nicht mehr; sie kommen nur neu, wenn sich der Lauf ändert.
+    // The lines of an ended run don't change any more. They are only fetched again when the run changes.
     let tailFor = '';
     const loadTail = async (want: NonNullable<Diagnosis['logs']>, key: string) => {
       try {
         const r = await api.logTail(context, namespace, pod, want.container, want.previous);
         if (current && tailFor === key) tail = r.lines;
       } catch {
-        // Ohne Zeilen bleibt die Ursache stehen; die Logs gibt es weiter über den Knopf.
+        // Without lines the cause stays. The logs are still available through the button.
       }
     };
     const load = async () => {
@@ -54,15 +54,15 @@
           tail = [];
           if (want) await loadTail(want, key);
         } else if (want && !want.previous) {
-          // Der Container läuft noch und schreibt weiter.
+          // The container is still running and keeps writing.
           await loadTail(want, key);
         }
       } catch (e) {
         if (!current) return;
-        problem = e instanceof ApiError && e.kind === 'not_found' ? 'Diesen Pod gibt es nicht mehr.' : errorText(e);
+        problem = e instanceof ApiError && e.kind === 'not_found' ? 'This pod no longer exists.' : errorText(e);
       }
     };
-    // Erst nach der Antwort wieder fragen; bei einem langsamen Cluster überholten sich die Anfragen sonst.
+    // Only ask again after the response. On a slow cluster the requests would overtake each other otherwise.
     const poll = async () => {
       await load();
       if (current) timer = setTimeout(poll, REFRESH_MS);
@@ -82,24 +82,24 @@
 
   async function remove() {
     if (await attempt(() => api.deletePod(context, namespace, name))) {
-      notify('Pod wird gelöscht');
+      notify('Deleting pod');
       ui.pod = null;
       reload();
     }
   }
 </script>
 
-<aside class="panel" aria-label="Pod-Details">
+<aside class="panel" aria-label="Pod details">
   <header class="row">
     <code class="grow wrap">{name}</code>
-    <button class="icon" aria-label="Details schließen" onclick={() => (ui.pod = null)}><Icon name="x" /></button>
+    <button class="icon" aria-label="Close details" onclick={() => (ui.pod = null)}><Icon name="x" /></button>
   </header>
 
   {#if problem}<div class="banner err">{problem}</div>{/if}
 
   {#if detail}
     <div class="sub">
-      <span class={tone}>{detail.status}</span> · {detail.ready} bereit · {age(detail.created, now)} alt
+      <span class={tone}>{detail.status}</span> · {detail.ready} ready · {age(detail.created, now)} old
     </div>
     {#if diagnosis}
       <div class="why {tone}" data-why>
@@ -107,7 +107,7 @@
         {#if diagnosis.hint}<div class="mut">{diagnosis.hint}</div>{/if}
         {#if diagnosis.detail}<pre class="code">{diagnosis.detail}</pre>{/if}
         {#if tail.length > 0}
-          <div class="faint">Letzte Log-Zeilen</div>
+          <div class="faint">Last log lines</div>
           <pre class="code">{tail.join('\n')}</pre>
         {/if}
       </div>
@@ -115,13 +115,13 @@
     <div class="row actions">
       <button class="btn sm" onclick={() => showLogs(name)}>Logs</button>
       {#if detail.restarts > 0}
-        <button class="btn sm" onclick={() => showLogs(name, name)}>Vorheriger Lauf</button>
+        <button class="btn sm" onclick={() => showLogs(name, name)}>Previous run</button>
       {/if}
-      <button class="btn sm" onclick={() => open('files')}>Dateien</button>
+      <button class="btn sm" onclick={() => open('files')}>Files</button>
       {#if !locked}
         <button class="btn sm" onclick={() => open('shell')}>Shell</button>
         <span class="sp"></span>
-        <ConfirmButton icon="trash" label="Pod löschen" confirm="Wirklich löschen?" danger onconfirm={remove} />
+        <ConfirmButton icon="trash" label="Delete pod" confirm="Confirm delete" danger onconfirm={remove} />
       {/if}
     </div>
 
@@ -137,9 +137,9 @@
         {#if c.last}
           <div class="last">
             <span class="err">
-              Zuletzt: {c.last.reason}{c.last.exit_code !== null ? `, Exit-Code ${c.last.exit_code}` : ''}
+              Last: {c.last.reason}{c.last.exit_code !== null ? `, exit code ${c.last.exit_code}` : ''}
             </span>
-            <span class="faint">vor {age(c.last.finished, now)}</span>
+            <span class="faint">{age(c.last.finished, now)} ago</span>
           </div>
           {#if c.last.message}<pre class="code">{c.last.message}</pre>{/if}
         {/if}
@@ -147,7 +147,7 @@
     {/each}
 
     {#if events.length > 0}
-      <div class="label">Ereignisse</div>
+      <div class="label">Events</div>
       {#each events as e, i (i)}
         <div class="ev">
           <span class={e.warning ? 'warn' : 'mut'}>{e.reason}</span>

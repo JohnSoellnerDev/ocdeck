@@ -1,5 +1,5 @@
 <script lang="ts">
-  // ConfigMaps und Secrets eines Namespace. Secret-Werte holt erst ein Klick auf das Auge.
+  // ConfigMaps and Secrets of a namespace. Secret values are only fetched on a click on the eye.
   import { api } from './api';
   import { attempt, copyText, errorText } from './feedback.svelte';
   import Icon from './Icon.svelte';
@@ -17,8 +17,8 @@
 
   $effect(() => {
     const [c, n] = [context, namespace];
-    // Steigt bei jedem Neuladen des Namespace (`reload` im Explorer); gelesen, damit dann auch die
-    // Konfiguration neu kommt.
+    // Goes up on every reload of the namespace (`reload` in Explorer). Read here so the config
+    // is fetched again too.
     void refresh;
     revealed = {};
     return latest(
@@ -43,7 +43,7 @@
     }
     await attempt(async () => {
       const value = await api.secret(context, namespace, name, key);
-      revealed[id] = value.text ?? `(binär, ${value.bytes} Bytes)`;
+      revealed[id] = value.text ?? `(binary, ${value.bytes} bytes)`;
     });
   }
 </script>
@@ -64,13 +64,13 @@
         {#each Object.entries(c.data) as [key, value] (key)}
           <div class="kv">
             <code class="k">{key}</code>
-            <button class="v" title="Wert kopieren" onclick={() => copyText(value)}>{value}</button>
+            <button class="v" title="Copy value" onclick={() => copyText(value)}>{value}</button>
           </div>
         {/each}
       {/if}
     </div>
   {:else}
-    <p class="faint">Keine ConfigMaps</p>
+    <p class="faint">No ConfigMaps</p>
   {/each}
 
   <div class="label">Secrets</div>
@@ -88,13 +88,13 @@
           <div class="kv">
             <code class="k">{key}</code>
             {#if value !== undefined}
-              <button class="v" title="Wert kopieren" onclick={() => copyText(value)}>{value}</button>
+              <button class="v" title="Copy value" onclick={() => copyText(value)}>{value}</button>
             {:else}
               <span class="v faint">••••••••</span>
             {/if}
             <button
               class="icon"
-              aria-label={value !== undefined ? `${key} verbergen` : `${key} anzeigen`}
+              aria-label={value !== undefined ? `Hide ${key}` : `Show ${key}`}
               onclick={() => reveal(s.name, key)}
             >
               <Icon name="eye" size={14} />
@@ -104,6 +104,6 @@
       {/if}
     </div>
   {:else}
-    <p class="faint">Keine Secrets</p>
+    <p class="faint">No Secrets</p>
   {/each}
 {/if}

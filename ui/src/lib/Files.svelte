@@ -1,7 +1,7 @@
 <script lang="ts">
-  // Dateien in einem Container: links der Baum, rechts der gewählte Ordner oder die gewählte Datei.
-  // Lesen und Herunterladen geht immer, Ändern, Hochladen und Löschen nur außerhalb
-  // schreibgeschützter Cluster.
+  // Files in a container. The tree on the left, the selected folder or file on the right.
+  // Reading and downloading always work. Changing, uploading and deleting only work outside
+  // read-only clusters.
   import { onMount, untrack } from 'svelte';
   import { api, files, inApp, type FileTarget } from './api';
   import { attempt, notify } from './feedback.svelte';
@@ -18,7 +18,7 @@
 
   let { session, onclose }: { session: PodSession; onclose: () => void } = $props();
 
-  // Der Pod bleibt, solange der Dialog offen ist; gewechselt wird nur der Container.
+  // The pod stays the same while the dialog is open. Only the container changes.
   let container = $state(untrack(() => session.containers[0] ?? ''));
   const target = $derived<FileTarget>({ context: session.context, namespace: session.namespace, name: session.pod, container });
   const locked = $derived(isProtected(session.context));
@@ -29,20 +29,20 @@
     onError: (msg) => notify(msg, 'err'),
   });
   let editor = $state<ReturnType<typeof FileEditor>>();
-  /** Was nach einer Rückfrage zu ungespeicherten Änderungen geschehen soll. */
+  /** What should happen after the question about unsaved changes. */
   let pending = $state<(() => void) | null>(null);
   let jump = $state('');
 
   const uploads = new Uploads((at, dir) => {
-    // Ein Upload in einen Container, der nicht mehr gezeigt wird, ändert am Baum nichts.
+    // An upload into a container that is no longer shown doesn't change the tree.
     if (at.container === container) void tree.reload([dir]);
   });
 
   void tree.begin();
-  // Nach dem Schließen ändert kein Abruf mehr etwas.
+  // After closing, no fetch changes anything any more.
   onMount(() => () => tree.cancel());
 
-  /** Fragt nach, bevor ungespeicherte Änderungen verloren gingen. */
+  /** Asks before unsaved changes would be lost. */
   function guard(action: () => void) {
     if (editor?.hasChanges()) pending = action;
     else action();
@@ -53,7 +53,7 @@
     else guard(() => tree.openFile(path));
   }
 
-  /** Springt zu einem eingetippten Pfad, Ordner oder Datei. */
+  /** Jumps to a typed path, folder or file. */
   async function go(e: SubmitEvent) {
     e.preventDefault();
     const res = await tree.resolve(jump);
@@ -82,7 +82,7 @@
     await attempt(async () => {
       const { url } = await files.link(target, path, dir);
       if (inApp) {
-        // Die Fenster-Hülle speichert keine Downloads; der Standardbrowser übernimmt.
+        // The desktop app doesn't save downloads. The default browser takes over.
         await api.openUrl(location.origin + url);
         return;
       }
@@ -92,13 +92,13 @@
       document.body.append(a);
       a.click();
       a.remove();
-      notify('Download gestartet');
+      notify('Download started');
     });
   }
 
   async function remove(path: string, dir: boolean) {
     if (!(await attempt(() => files.remove(target, path, dir)))) return;
-    notify(dir ? 'Ordner gelöscht' : 'Datei gelöscht');
+    notify(dir ? 'Folder deleted' : 'File deleted');
     await tree.afterRemove(path);
   }
 
@@ -121,7 +121,7 @@
   function changeContainer(e: Event) {
     const select = e.currentTarget as HTMLSelectElement;
     const next = select.value;
-    // Erst nach der Rückfrage wechseln.
+    // Only switch after the question.
     select.value = container;
     guard(() => {
       container = next;
@@ -141,7 +141,7 @@
       {@const p = join(dir, e.name)}
       <div class="node" class:on={tree.selection.path === p} style:padding-left="{depth * 14}px">
         {#if e.kind === 'dir'}
-          <button class="toggle" class:open={tree.open[p]} tabindex="-1" aria-label={tree.open[p] ? 'Zuklappen' : 'Aufklappen'} onclick={() => tree.toggle(p)}>
+          <button class="toggle" class:open={tree.open[p]} tabindex="-1" aria-label={tree.open[p] ? 'Collapse' : 'Expand'} onclick={() => tree.toggle(p)}>
             <Icon name="chevron" size={12} />
           </button>
         {:else}
@@ -152,15 +152,15 @@
       {#if e.kind === 'dir' && tree.open[p]}{@render branch(p, depth + 1)}{/if}
     {/each}
     {#if l.entries.length === 0}
-      <div class="hint faint" style:padding-left="{depth * 14 + 24}px">leer</div>
+      <div class="hint faint" style:padding-left="{depth * 14 + 24}px">empty</div>
     {/if}
   {:else if tree.loading[dir]}
-    <div class="hint faint" style:padding-left="{depth * 14 + 24}px">lädt …</div>
+    <div class="hint faint" style:padding-left="{depth * 14 + 24}px">loading …</div>
   {/if}
 {/snippet}
 
 {#snippet crumbs(path: string)}
-  <nav class="crumbs" aria-label="Pfad">
+  <nav class="crumbs" aria-label="Path">
     {#each ancestors(path) as p, i (p)}
       {#if i > 1}<span class="faint">/</span>{/if}
       <button onclick={() => guard(() => tree.openDir(p))}>{i === 0 ? '/' : baseName(p)}</button>
@@ -168,49 +168,49 @@
   </nav>
 {/snippet}
 
-<!-- Escape und Schließen regelt `onKey`: erst Rückfragen schließen, und Ungespeichertes nicht verwerfen. -->
+<!-- `onKey` handles Escape and closing. It closes questions first and doesn't discard unsaved changes. -->
 <Modal top="5vh">
-  <div class="win filewin" role="dialog" aria-label="Dateien" tabindex="-1">
+  <div class="win filewin" role="dialog" aria-label="Files" tabindex="-1">
     <header class="row">
       <Icon name="folder" />
       <code class="grow ell">{session.pod}</code>
-      {#if locked}<span class="lock" title="Schreibgeschützter Cluster: nur lesen"><Icon name="lock" size={13} /></span>{/if}
+      {#if locked}<span class="lock" title="Read-only cluster, view only"><Icon name="lock" size={13} /></span>{/if}
       {#if session.containers.length > 1}
         <select class="in sm fit" aria-label="Container" value={container} onchange={changeContainer}>
           {#each session.containers as c (c)}<option value={c}>{c}</option>{/each}
         </select>
       {/if}
-      <button class="icon" class:spin={tree.refreshing} aria-label="Aktualisieren" title="Aktualisieren" onclick={refresh}>
+      <button class="icon" class:spin={tree.refreshing} aria-label="Refresh" title="Refresh" onclick={refresh}>
         <Icon name="refresh" />
       </button>
-      <button class="icon" aria-label="Dateien schließen" onclick={() => guard(onclose)}><Icon name="x" /></button>
+      <button class="icon" aria-label="Close files" onclick={() => guard(onclose)}><Icon name="x" /></button>
     </header>
 
     {#if pending}
       <div class="bar">
-        <span class="grow">Änderungen an <code>{baseName(tree.selection.path)}</code> sind nicht gespeichert.</span>
-        <button class="btn sm pri" disabled={editor?.isSaving()} onclick={saveAndContinue}>Speichern</button>
-        <button class="btn sm" onclick={discardAndContinue}>Verwerfen</button>
-        <button class="lnk" onclick={() => (pending = null)}>Abbrechen</button>
+        <span class="grow">Changes to <code>{baseName(tree.selection.path)}</code> are not saved.</span>
+        <button class="btn sm pri" disabled={editor?.isSaving()} onclick={saveAndContinue}>Save</button>
+        <button class="btn sm" onclick={discardAndContinue}>Discard</button>
+        <button class="lnk" onclick={() => (pending = null)}>Cancel</button>
       </div>
     {/if}
 
     {#if tree.problem}
       <div class="empty fempty">
         <span class="err">{tree.problem}</span>
-        <button class="btn sm" onclick={() => void tree.begin()}>Erneut versuchen</button>
+        <button class="btn sm" onclick={() => void tree.begin()}>Try again</button>
       </div>
     {:else if tree.starting}
-      <div class="empty fempty">lädt …</div>
+      <div class="empty fempty">loading …</div>
     {:else}
       <div class="body">
         <div class="treepane">
           <form class="jump" onsubmit={go}>
-            <input class="in" bind:value={jump} placeholder="Gehe zu /pfad" aria-label="Pfad öffnen" spellcheck="false" />
+            <input class="in" bind:value={jump} placeholder="Go to /path" aria-label="Open path" spellcheck="false" />
           </form>
-          <div class="tree" role="tree" aria-label="Ordner">
+          <div class="tree" role="tree" aria-label="Folders">
             <div class="node" class:on={tree.selection.path === '/'}>
-              <button class="toggle" class:open={tree.open['/']} tabindex="-1" aria-label="Wurzel aufklappen" onclick={() => tree.toggle('/')}>
+              <button class="toggle" class:open={tree.open['/']} tabindex="-1" aria-label="Expand root" onclick={() => tree.toggle('/')}>
                 <Icon name="chevron" size={12} />
               </button>
               <button class="name" data-path="/" onclick={() => guard(() => tree.openDir('/', true))}>

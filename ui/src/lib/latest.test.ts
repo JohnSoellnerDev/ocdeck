@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { latest, Newest } from './latest';
 
-/** Ein Versprechen, das der Test von außen erfüllt oder scheitern lässt. */
+/** A promise that the test resolves or rejects from outside. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (e: unknown) => void;
@@ -12,7 +12,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** Lässt alle anstehenden Mikroaufgaben laufen. */
+/** Runs all pending microtasks. */
 const settle = () => new Promise<void>((r) => setTimeout(r, 0));
 
 describe('latest', () => {
@@ -20,14 +20,14 @@ describe('latest', () => {
     vi.useRealTimers();
   });
 
-  it('wendet die Antwort an', async () => {
+  it('applies the response', async () => {
     const apply = vi.fn();
     latest(() => Promise.resolve(42), apply);
     await settle();
     expect(apply).toHaveBeenCalledWith(42);
   });
 
-  it('verwirft eine Antwort, die nach der Absage kommt', async () => {
+  it('drops a response that arrives after cancelling', async () => {
     const d = deferred<number>();
     const apply = vi.fn();
     const cancel = latest(() => d.promise, apply);
@@ -37,22 +37,22 @@ describe('latest', () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
-  it('meldet einen Fehler an `fail`, aber nicht mehr nach der Absage', async () => {
+  it('reports an error to `fail`, but not after cancelling', async () => {
     const fail = vi.fn();
-    latest(() => Promise.reject(new Error('kaputt')), vi.fn(), { fail });
+    latest(() => Promise.reject(new Error('broken')), vi.fn(), { fail });
     await settle();
-    expect(fail).toHaveBeenCalledWith(new Error('kaputt'));
+    expect(fail).toHaveBeenCalledWith(new Error('broken'));
 
     const d = deferred<number>();
     const lateFail = vi.fn();
     const cancel = latest(() => d.promise, vi.fn(), { fail: lateFail });
     cancel();
-    d.reject(new Error('zu spät'));
+    d.reject(new Error('too late'));
     await settle();
     expect(lateFail).not.toHaveBeenCalled();
   });
 
-  it('fragt mit `delay` erst nach der Wartezeit, und nach einer Absage gar nicht', async () => {
+  it('with `delay`, asks only after the wait, and not at all after cancelling', async () => {
     vi.useFakeTimers();
     const request = vi.fn(() => Promise.resolve('x'));
     const apply = vi.fn();
@@ -74,7 +74,7 @@ describe('latest', () => {
 });
 
 describe('Newest', () => {
-  it('erfüllt sich, sobald die Antwort angewandt ist', async () => {
+  it('resolves as soon as the response is applied', async () => {
     const newest = new Newest();
     const seen: number[] = [];
     await newest.run(
@@ -85,14 +85,14 @@ describe('Newest', () => {
     expect(seen).toEqual([7]);
   });
 
-  it('erfüllt sich auch, wenn der Abruf scheitert', async () => {
+  it('also resolves when the fetch fails', async () => {
     const newest = new Newest();
     const fail = vi.fn();
-    await newest.run(() => Promise.reject(new Error('kaputt')), vi.fn(), { fail });
-    expect(fail).toHaveBeenCalledWith(new Error('kaputt'));
+    await newest.run(() => Promise.reject(new Error('broken')), vi.fn(), { fail });
+    expect(fail).toHaveBeenCalledWith(new Error('broken'));
   });
 
-  it('lässt nur den neuesten Abruf gelten, auch wenn der ältere später antwortet', async () => {
+  it('only lets the newest fetch count, even if the older one answers later', async () => {
     const newest = new Newest();
     const first = deferred<string>();
     const second = deferred<string>();
@@ -100,30 +100,30 @@ describe('Newest', () => {
     const fail = vi.fn();
     const a = newest.run(() => first.promise, (v) => seen.push(v), { fail });
     const b = newest.run(() => second.promise, (v) => seen.push(v), { fail });
-    // Der abgesagte Abruf ist erledigt, ohne dass etwas angewandt wurde.
+    // The cancelled fetch is settled without anything being applied.
     await a;
     expect(seen).toEqual([]);
-    second.resolve('neu');
+    second.resolve('new');
     await b;
-    first.resolve('alt');
+    first.resolve('old');
     await settle();
-    expect(seen).toEqual(['neu']);
+    expect(seen).toEqual(['new']);
     expect(fail).not.toHaveBeenCalled();
   });
 
-  it('meldet den Fehler eines abgesagten Abrufs nicht', async () => {
+  it('does not report the error of a cancelled fetch', async () => {
     const newest = new Newest();
     const first = deferred<string>();
     const fail = vi.fn();
     const a = newest.run(() => first.promise, vi.fn(), { fail });
-    const b = newest.run(() => Promise.resolve('neu'), vi.fn(), { fail });
+    const b = newest.run(() => Promise.resolve('new'), vi.fn(), { fail });
     await Promise.all([a, b]);
-    first.reject(new Error('zu spät'));
+    first.reject(new Error('too late'));
     await settle();
     expect(fail).not.toHaveBeenCalled();
   });
 
-  it('`cancel` erledigt den laufenden Abruf, ohne etwas anzuwenden', async () => {
+  it('`cancel` settles the running fetch without applying anything', async () => {
     const newest = new Newest();
     const d = deferred<number>();
     const apply = vi.fn();

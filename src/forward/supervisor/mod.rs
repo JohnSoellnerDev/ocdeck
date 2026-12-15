@@ -1,4 +1,4 @@
-//! Der Aufpasser eines Forwards (siehe `forward`).
+//! The supervisor of a forward (see `forward`).
 
 mod outside;
 
@@ -21,20 +21,20 @@ use outside::PodListener;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
 const PORT_BUSY_RETRY: Duration = Duration::from_secs(3);
-/// Wartet ein Forward nur darauf, dass ein Pod bereit wird, lohnt häufiges Nachsehen.
+/// When a forward only waits for a pod to become ready, checking often is worth it.
 const NO_POD_RETRY: Duration = Duration::from_secs(1);
 
-/// Wohin der nächste `oc port-forward` zeigt.
+/// Where the next `oc port-forward` points.
 enum Plan {
-    /// Auf einen ausgesuchten Pod, der dann beobachtet wird.
+    /// To a chosen pod, which is then watched.
     Pod { pod: PodContainer, port: u16 },
-    /// Auf das Ziel selbst, wie angegeben; `oc` sucht den Pod dann selbst aus.
+    /// To the target itself, as given. `oc` then picks the pod itself.
     AsGiven,
-    /// Hinter dem Ziel ist gerade kein Pod bereit.
+    /// No pod is ready behind the target right now.
     NoPod,
 }
 
-/// Kehrt zurück, sobald gestoppt wurde.
+/// Returns as soon as it was stopped.
 async fn stopped(stop: &mut watch::Receiver<bool>) {
     while !*stop.borrow() {
         if stop.changed().await.is_err() {
@@ -47,12 +47,12 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.saturating_sub(1).min(4)).min(MAX_BACKOFF)
 }
 
-/// Fehler, bei denen ein neuer Versuch nichts ändert, solange der Nutzer nicht eingreift.
+/// Errors where a new attempt changes nothing until the user steps in.
 fn is_hopeless(kind: ErrorKind) -> bool {
     matches!(kind, ErrorKind::Unauthorized | ErrorKind::Forbidden | ErrorKind::NotInstalled)
 }
 
-/// Sucht den Pod aus, auf den weitergeleitet wird.
+/// Picks the pod to forward to.
 async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
     let Some(target) = ForwardTarget::parse(&spec.target) else { return Ok(Plan::AsGiven) };
     let pod_named = |name: &str| PodContainer::new(&spec.context, &spec.namespace, name, None);
@@ -60,12 +60,12 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
         return Ok(Plan::Pod { pod: pod_named(name)?, port: spec.remote_port });
     }
     let object = kube::get_json(oc, &spec.context, &spec.namespace, &[&spec.target]).await?;
-    // Ohne Selector kann nur `oc` selbst sagen, wohin es geht, oder warum nicht.
+    // Without a selector, only `oc` itself can say where it goes, or why not.
     if kube::selector(&object).is_empty() {
         return Ok(Plan::AsGiven);
     }
-    // Ein Service gibt seinen Port an einen Port der Pods weiter. Geht es über den Pod nach außen,
-    // dient er nur dazu, einen seiner Pods zu finden.
+    // A Service passes its port on to a port of the pods. If the forward goes through the pod to an
+    // external address, the Service only serves to find one of its pods.
     let service_port = if matches!(target, ForwardTarget::Service(_)) && spec.host.is_none() {
         let Some(port) = kube::target_port(&object, spec.remote_port) else { return Ok(Plan::AsGiven) };
         Some(port)
@@ -79,21 +79,21 @@ async fn plan(oc: &Oc, spec: &Spec) -> Result<Plan, Error> {
         None => spec.remote_port,
         Some(target) => match target.resolve(kube::pod_ports(&pod)) {
             Some(port) => port,
-            // Den benannten Port kann nur `oc` selbst auflösen.
+            // Only `oc` itself can resolve the named port.
             None => return Ok(Plan::AsGiven),
         },
     };
     Ok(Plan::Pod { pod: pod_named(name)?, port })
 }
 
-/// Der Beobachter eines Pods; er schreibt je Änderung eine Zeile "TYP|Löschzeitpunkt|Phase".
+/// The watcher of a pod. It writes one line "TYPE|deletion time|phase" per change.
 fn watch_args(pod: &PodContainer) -> Vec<String> {
     let template = r#"jsonpath={.type}|{.object.metadata.deletionTimestamp}|{.object.status.phase}{"\n"}"#;
     Oc::in_namespace(pod.context(), pod.namespace(), &["get", "pod", pod.pod()], &["--watch", "--output-watch-events", "-o", template])
 }
 
-/// Eine Zeile des Beobachters (siehe `watch_args`). Mit `drain` zählt erst das Ende, nicht schon
-/// der Beginn des Beendens.
+/// A line of the watcher (see `watch_args`). With `drain`, only the end counts, not the start of
+/// terminating.
 fn pod_is_gone(line: &str, drain: bool) -> bool {
     let mut parts = line.trim().split('|');
     let kind = parts.next().unwrap_or_default();
@@ -102,7 +102,7 @@ fn pod_is_gone(line: &str, drain: bool) -> bool {
     kind == "DELETED" || (!drain && !deletion.is_empty()) || phase == "Failed" || phase == "Succeeded"
 }
 
-/// Lässt den Beobachter `args` laufen und meldet über `gone`, sobald er den Pod beendet sieht.
+/// Runs the watcher `args` and reports through `gone` as soon as it sees the pod ending.
 async fn watch_pod(oc: Arc<Oc>, args: Vec<String>, drain: bool, gone: Arc<Notify>) {
     let mut silent_runs = 0;
     loop {
@@ -110,7 +110,7 @@ async fn watch_pod(oc: Arc<Oc>, args: Vec<String>, drain: bool, gone: Arc<Notify
             cmd.stderr(Stdio::null());
         };
         let Ok((mut child, mut entry)) = oc.start(&args, quiet) else { return };
-        let mut lines = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
+        let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
         let mut saw_output = false;
         while let Ok(Some(line)) = lines.next_line().await {
             saw_output = true;
@@ -122,8 +122,8 @@ async fn watch_pod(oc: Arc<Oc>, args: Vec<String>, drain: bool, gone: Arc<Notify
         }
         let code = child.wait().await.ok().and_then(|s| s.code());
         entry.finish(code, None);
-        // Der Cluster beendet Beobachtungen von Zeit zu Zeit; dann neu aufsetzen.
-        // Kommt dagegen gar nichts, fehlt wohl das Recht dazu, und der Forward läuft ohne Beobachter weiter.
+        // The cluster ends watches from time to time. Then start a new one.
+        // If nothing comes at all, the right to watch is probably missing, and the forward goes on without a watcher.
         if !saw_output {
             silent_runs += 1;
             if silent_runs >= 3 {
@@ -134,16 +134,16 @@ async fn watch_pod(oc: Arc<Oc>, args: Vec<String>, drain: bool, gone: Arc<Notify
     }
 }
 
-/// Wie ein Versuch endete.
+/// How an attempt ended.
 enum Ended {
     Stopped,
-    /// Der beobachtete Pod wurde beendet.
+    /// The watched pod was terminated.
     PodGone,
-    /// Hinter dem Ziel war kein Pod bereit.
+    /// No pod was ready behind the target.
     NoPod,
-    /// Aufgeben: Wiederholen ändert nichts, solange der Nutzer nicht eingreift.
+    /// Give up. Trying again changes nothing until the user steps in.
     Hopeless(String),
-    /// Nach einer Pause neu versuchen.
+    /// Try again after a pause.
     Broken(String),
 }
 
@@ -157,16 +157,16 @@ impl From<Error> for Ended {
     }
 }
 
-/// Was einen Versuch von außen beendet: Der Forward wird gestoppt, oder sein Pod wird beendet.
+/// What ends an attempt from outside. The forward is stopped, or its pod is terminated.
 struct Halt {
     stop: watch::Receiver<bool>,
-    /// Löst `watch_pod` aus. Jeder Versuch bekommt ein neues, damit ein Signal aus einem früheren
-    /// nicht nachwirkt.
+    /// `watch_pod` triggers it. Every attempt gets a new one, so a signal from an earlier attempt
+    /// has no effect.
     gone: Arc<Notify>,
 }
 
 impl Halt {
-    /// Kehrt zurück, sobald der Versuch von außen endet.
+    /// Returns as soon as the attempt ends from outside.
     async fn interrupted(&mut self) -> Ended {
         tokio::select! {
             _ = stopped(&mut self.stop) => Ended::Stopped,
@@ -174,7 +174,7 @@ impl Halt {
         }
     }
 
-    /// Wartet auf `work`, außer der Versuch endet vorher von außen.
+    /// Waits for `work`, unless the attempt ends from outside first.
     async fn interruptible<T>(&mut self, work: impl Future<Output = T>) -> Result<T, Ended> {
         tokio::select! {
             out = work => Ok(out),
@@ -182,7 +182,7 @@ impl Halt {
         }
     }
 
-    /// Wartet `delay` ab. Liefert `true`, wenn währenddessen gestoppt wurde.
+    /// Waits for `delay`. Returns `true` if it was stopped in the meantime.
     async fn stopped_during(&mut self, delay: Duration) -> bool {
         tokio::select! {
             _ = tokio::time::sleep(delay) => *self.stop.borrow(),
@@ -191,18 +191,18 @@ impl Halt {
     }
 }
 
-/// Der Aufpasser eines Forwards. Er baut ihn in Versuchen auf: Jeder sucht einen Pod aus, leitet auf
-/// ihn weiter und hält den Forward, bis etwas ihn beendet.
+/// The supervisor of a forward. It builds the forward in attempts. Each one picks a pod, forwards to
+/// it and holds the forward until something ends it.
 pub(super) struct Supervisor {
     shared: Shared,
     spec: Spec,
     halt: Halt,
-    /// Fehlschläge in Folge, seit der Forward zuletzt stand; danach richtet sich die Pause.
+    /// Failures in a row since the forward was last up. The pause depends on it.
     attempt: u32,
     restarts: u32,
-    /// Der Pod des laufenden Versuchs.
+    /// The pod of the current attempt.
     pod: Option<PodContainer>,
-    /// Stand der Forward im laufenden Versuch?
+    /// Was the forward up in the current attempt?
     stood: bool,
 }
 
@@ -213,7 +213,7 @@ impl Supervisor {
     }
 
     pub(super) async fn run(mut self) {
-        // Warum der Forward (neu) aufgebaut wird; steht dabei als Meldung da.
+        // Why the forward is being built (again). Shows as the message meanwhile.
         let mut reason: Option<String> = None;
         loop {
             if *self.halt.stop.borrow() {
@@ -237,15 +237,15 @@ impl Supervisor {
                     return;
                 }
                 Ended::PodGone => {
-                    // Kein Zurückhalten: Der Wechsel auf einen anderen Pod soll sofort geschehen.
+                    // No holding back. The switch to another pod should happen right away.
                     self.attempt = 0;
                     self.restarts += 1;
-                    reason = Some(format!("Pod {} wurde beendet", pod.as_ref().map_or("", PodContainer::pod)));
+                    reason = Some(format!("Pod {} was terminated", pod.as_ref().map_or("", PodContainer::pod)));
                     continue;
                 }
                 Ended::NoPod => {
                     self.attempt += 1;
-                    reason = Some(format!("Hinter {} ist gerade kein Pod bereit", self.spec.target));
+                    reason = Some(format!("No pod is ready behind {} right now", self.spec.target));
                     NO_POD_RETRY
                 }
                 Ended::Broken(message) => {
@@ -264,7 +264,7 @@ impl Supervisor {
         }
     }
 
-    /// Ein Versuch: Pod aussuchen, auf ihn weiterleiten und den Forward halten, bis er endet.
+    /// One attempt. Picks a pod, forwards to it and holds the forward until it ends.
     async fn try_once(&mut self) -> Ended {
         self.stood = false;
         self.halt.gone = Arc::default();
@@ -293,29 +293,29 @@ impl Supervisor {
         ended
     }
 
-    /// Beobachtet `pod` im Hintergrund und meldet über `halt.gone`, sobald er beendet wird (mit
-    /// `drain`: sobald er weg ist).
+    /// Watches `pod` in the background and reports through `halt.gone` as soon as it is being
+    /// terminated (with `drain`, as soon as it is gone).
     fn watch(&self, pod: &PodContainer) -> JoinHandle<()> {
         let args = watch_args(pod);
         tokio::spawn(watch_pod(self.shared.oc.clone(), args, self.spec.drain, self.halt.gone.clone()))
     }
 
-    /// Meldet den Zustand, mit dem Pod des laufenden Versuchs.
+    /// Reports the state, with the pod of the current attempt.
     fn report(&self, state: FwState, detail: Option<String>) {
         let pod = self.pod.as_ref().map(|p| p.pod().to_string());
         let status = ForwardStatus { detail, pod, restarts: self.restarts, ..ForwardStatus::new(self.spec.key.clone(), state) };
         self.shared.publish(status);
     }
 
-    /// Der Forward steht. `detail` ist ein Problem, mit dem er weiterläuft.
+    /// The forward is up. `detail` is a problem it keeps running with.
     fn active(&mut self, detail: Option<String>) {
         self.attempt = 0;
         self.stood = true;
         self.report(FwState::Active, detail);
     }
 
-    /// Lässt `oc port-forward` laufen, bis es endet oder der Versuch von außen endet.
-    /// Mit `listener` läuft der Forward auf ein `socat` im Pod; dessen Ende beendet auch den Forward.
+    /// Runs `oc port-forward` until it ends or the attempt ends from outside.
+    /// With `listener` the forward goes to a `socat` in the pod. When that ends, the forward ends too.
     async fn port_forward(&mut self, target: &str, remote: u16, mut listener: Option<&mut PodListener>) -> Ended {
         let ports = format!("{}:{remote}", self.spec.local_port);
         let args = Oc::in_namespace(&self.spec.context, &self.spec.namespace, &["port-forward"], &[target, &ports]);
@@ -323,8 +323,8 @@ impl Supervisor {
             Ok(started) => started,
             Err(e) => return Ended::Hopeless(e.message),
         };
-        let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
-        let mut err = BufReader::new(child.stderr.take().expect("stderr ist umgeleitet")).lines();
+        let mut out = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
+        let mut err = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
         let (mut out_open, mut err_open) = (true, true);
         let mut last_error: Option<String> = None;
         let exit = loop {
@@ -342,7 +342,7 @@ impl Supervisor {
                     Ok(Some(l)) if !l.trim().is_empty() => {
                         let message = tidy_line(&l);
                         if self.stood {
-                            // Der Prozess läuft weiter, aber oc meldet ein Problem (z. B. Zielport im Pod geschlossen).
+                            // The process keeps running, but oc reports a problem (for example the target port in the pod is closed).
                             self.active(Some(message.clone()));
                         }
                         last_error = Some(message);
@@ -356,7 +356,7 @@ impl Supervisor {
                             self.active(Some(problem));
                         }
                     }
-                    None => break Err(Ended::Broken("socat im Pod wurde beendet".to_string())),
+                    None => break Err(Ended::Broken("socat in the pod ended".to_string())),
                 },
                 status = child.wait() => break Ok(status.ok().and_then(|s| s.code())),
             }
@@ -368,13 +368,13 @@ impl Supervisor {
                 return ended;
             }
         };
-        // Die eigentliche Fehlermeldung kommt oft erst unmittelbar vor dem Ende.
+        // The real error message often comes right before the end.
         while let Ok(Some(l)) = err.next_line().await {
             if !l.trim().is_empty() {
                 last_error = Some(tidy_line(&l));
             }
         }
-        let message = last_error.unwrap_or_else(|| "oc port-forward wurde beendet".to_string());
+        let message = last_error.unwrap_or_else(|| "oc port-forward ended".to_string());
         entry.fail(code, Error::new(classify(&message), message)).into()
     }
 }
@@ -404,7 +404,7 @@ mod tests {
         assert!(pod_is_gone("DELETED|2026-11-13T11:41:29Z|Failed", false));
         assert!(pod_is_gone("MODIFIED||Failed", false));
         assert!(pod_is_gone("MODIFIED||Succeeded", false));
-        // Bis zuletzt: Ein Pod, der beendet wird, bekommt noch Anfragen.
+        // To the end. A pod that is being terminated still gets requests.
         assert!(!pod_is_gone("MODIFIED|2026-11-13T11:41:29Z|Running", true));
         assert!(pod_is_gone("DELETED|2026-11-13T11:41:29Z|Running", true));
     }

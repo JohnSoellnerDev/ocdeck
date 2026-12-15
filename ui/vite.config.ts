@@ -1,9 +1,9 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
-// Im Entwicklungsmodus (npm run dev) leitet Vite die API an ein laufendes ocdeck weiter.
-// In den Tests (npm test, Modus `test`) gilt die Browser-Fassung von Svelte: Unter Node nähme Vitest
-// sonst die des Servers, und dort reagieren `$state`-Felder auf nichts.
+// In dev mode (npm run dev) Vite forwards the API to a running ocdeck.
+// The tests (npm test, mode `test`) use the browser build of Svelte. Under Node, Vitest would
+// otherwise pick the server build, where `$state` fields don't react to anything.
 export default defineConfig(({ mode }) => ({
   plugins: [svelte()],
   server: { proxy: { '/api': 'http://127.0.0.1:4780' } },

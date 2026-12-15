@@ -1,12 +1,11 @@
-//! Überwacht `oc port-forward`-Prozesse.
+//! Watches `oc port-forward` processes.
 //!
-//! Jeder Forward bekommt einen eigenen Aufpasser (`supervisor`). Der sucht hinter dem Ziel (Service,
-//! Deployment ...) einen bereiten Pod, leitet auf genau diesen weiter und beobachtet ihn.
-//! Wird der Pod beendet, baut der Aufpasser den Forward sofort zu einem anderen Pod neu auf,
-//! statt erst beim nächsten fehlgeschlagenen Zugriff. Ist der lokale Port belegt, wartet er,
-//! bis er frei wird.
+//! Every forward gets its own supervisor (`supervisor`). It looks for a ready pod behind the target
+//! (Service, Deployment ...), forwards to exactly that pod and watches it. When the pod ends, the
+//! supervisor rebuilds the forward to another pod right away, instead of waiting for the next failed
+//! access. If the local port is in use, it waits until the port is free.
 //!
-//! Zeigt ein Forward auf eine Adresse außerhalb, läuft er über den ausgesuchten Pod; wie, steht in
+//! A forward that points to an external address goes through the chosen pod. How is described in
 //! `supervisor::outside`.
 
 mod supervisor;
@@ -37,11 +36,11 @@ pub enum FwState {
     Stopped,
     Starting,
     Active,
-    /// Abgebrochen, wird gerade neu aufgebaut.
+    /// Broke off, is being rebuilt right now.
     Reconnecting,
-    /// Der lokale Port gehört einem anderen Programm; wird regelmäßig neu versucht.
+    /// The local port belongs to another program. Retried at regular intervals.
     PortBusy,
-    /// Aufgegeben, weil Wiederholen nichts ändert (z. B. Anmeldung abgelaufen).
+    /// Given up, because trying again changes nothing (for example login expired).
     Failed,
 }
 
@@ -50,12 +49,12 @@ pub struct ForwardStatus {
     #[serde(flatten)]
     pub key: Key,
     pub state: FwState,
-    /// Letzte Meldung von `oc` oder der Grund für den Zustand.
+    /// Last message from `oc` or the reason for the state.
     pub detail: Option<String>,
-    /// Der Pod, auf den gerade weitergeleitet wird.
+    /// The pod being forwarded to right now.
     pub pod: Option<String>,
     pub since_ms: u64,
-    /// Wie oft der Forward neu aufgebaut wurde, nachdem er stand oder sein Pod beendet wurde.
+    /// How often the forward was rebuilt after it was up or its pod ended.
     pub restarts: u32,
 }
 
@@ -65,19 +64,19 @@ impl ForwardStatus {
     }
 }
 
-/// Wem ein Forward gehört.
+/// Who owns a forward.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Owner {
-    /// Ein Profil, mit seiner Kennung.
+    /// A profile, with its ID.
     Profile(String),
-    /// Eine Debug-Sitzung (`debug`).
+    /// A debug session (`debug`).
     Debug,
-    /// Ein lokaler Start (`localrun`).
+    /// A local run (`localrun`).
     Local,
 }
 
 impl Owner {
-    /// Die Kennung des Profils, falls der Forward zu einem gehört.
+    /// The profile's ID, if the forward belongs to one.
     pub fn profile(&self) -> Option<&str> {
         match self {
             Owner::Profile(id) => Some(id),
@@ -86,7 +85,7 @@ impl Owner {
     }
 }
 
-/// Als `profile_id`: Daran erkennen Oberfläche und `ocdeck local` die Forwards außerhalb der Profile.
+/// As `profile_id`. The UI and `ocdeck local` use it to tell the forwards outside the profiles.
 impl Serialize for Owner {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(match self {
@@ -97,7 +96,7 @@ impl Serialize for Owner {
     }
 }
 
-/// Eindeutig, weil ocdeck Profilen hexadezimale Kennungen gibt (`profiles::new_id`).
+/// Unambiguous, because ocdeck gives profiles hexadecimal IDs (`profiles::new_id`).
 impl<'de> Deserialize<'de> for Owner {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let id = String::deserialize(deserializer)?;
@@ -109,7 +108,7 @@ impl<'de> Deserialize<'de> for Owner {
     }
 }
 
-/// Ein Forward: sein Besitzer und die Kennung, unter der der Besitzer ihn führt.
+/// A forward. Its owner and the ID the owner keeps it under.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Key {
     #[serde(rename = "profile_id")]
@@ -123,7 +122,7 @@ impl Key {
         Self { owner, forward: forward.into() }
     }
 
-    /// Ein Forward eines Profils.
+    /// A forward of a profile.
     pub fn of(profile: &Profile, forward: &Forward) -> Self {
         Self::new(Owner::Profile(profile.id.clone()), &forward.id)
     }
@@ -142,8 +141,8 @@ struct Shared {
 }
 
 impl Shared {
-    /// Trägt den Zustand eines Forwards ein und meldet ihn der Oberfläche. Solange sich der Zustand
-    /// nicht ändert, bleibt `since_ms`.
+    /// Records the state of a forward and reports it to the UI. As long as the state doesn't change,
+    /// `since_ms` stays.
     fn publish(&self, mut status: ForwardStatus) {
         let mut map = self.states.0.lock().unwrap();
         if let Some(old) = map.get(&status.key).filter(|old| old.state == status.state) {
@@ -155,21 +154,21 @@ impl Shared {
     }
 }
 
-/// Ein Forward, wie ihn sein Aufpasser aufbaut.
+/// A forward as its supervisor builds it.
 pub struct Spec {
     pub key: Key,
     pub context: String,
     pub namespace: String,
-    /// Wie `oc port-forward` es nimmt: `svc/name`, `deployment/name`, `pod/name` ...
+    /// As `oc port-forward` takes it, like `svc/name`, `deployment/name`, `pod/name` ...
     pub target: String,
     pub remote_port: u16,
     pub local_port: u16,
-    /// Adresse außerhalb; dann ist `target` der Pod, über den es läuft.
+    /// External address. Then `target` is the pod the connection goes through.
     pub host: Option<String>,
-    /// Welche Pods in Frage kommen; der jüngste davon wird genommen. Meist `kube::is_ready`.
+    /// Which pods qualify. The newest of them is taken. Mostly `kube::is_ready`.
     pub choose: fn(&Value) -> bool,
-    /// Bis zuletzt beim Pod bleiben, auch wenn er schon beendet wird: Solange ihn noch Anfragen
-    /// erreichen, braucht er den Forward (der Tunnel zum Weiterleiter).
+    /// Stay with the pod to the end, even while it is being terminated. As long as requests still
+    /// reach it, it needs the forward (the tunnel to the relay).
     pub drain: bool,
 }
 
@@ -179,17 +178,17 @@ pub struct ForwardManager {
     running: Arc<Mutex<HashMap<Key, Running>>>,
 }
 
-/// Liest die Zustände der Forwards, auch aus einer eigenen Aufgabe heraus.
+/// Reads the states of the forwards, also from a task of its own.
 #[derive(Clone, Default)]
 pub struct States(Arc<Mutex<HashMap<Key, ForwardStatus>>>);
 
 impl States {
-    /// Steht der Forward gerade?
+    /// Is the forward up right now?
     pub fn active(&self, key: &Key) -> bool {
         self.0.lock().unwrap().get(key).is_some_and(|s| s.state == FwState::Active)
     }
 
-    /// Für Tests: Zustände ohne Manager, `active` steht.
+    /// For tests. States without a manager, with `active` up.
     #[cfg(test)]
     pub fn with_active(key: &Key) -> Self {
         let status = ForwardStatus::new(key.clone(), FwState::Active);
@@ -214,12 +213,12 @@ impl ForwardManager {
         self.shared.states.clone()
     }
 
-    /// Läuft für dieses Profil gerade mindestens ein Aufpasser?
+    /// Is at least one supervisor running for this profile right now?
     pub fn is_profile_running(&self, profile_id: &str) -> bool {
         self.running.lock().unwrap().iter().any(|(k, r)| k.owner.profile() == Some(profile_id) && !r.task.is_finished())
     }
 
-    /// Alle eingeschalteten Forwards.
+    /// All forwards that are on.
     pub fn switched_on(&self) -> Vec<Key> {
         let mut keys: Vec<Key> =
             self.running.lock().unwrap().iter().filter(|(_, r)| !r.task.is_finished()).map(|(k, _)| k.clone()).collect();
@@ -247,7 +246,7 @@ impl ForwardManager {
         });
     }
 
-    /// Startet einen Forward, falls er nicht schon läuft.
+    /// Starts a forward if it isn't running already.
     pub fn launch(&self, spec: Spec) {
         let mut running = self.running.lock().unwrap();
         if running.get(&spec.key).is_some_and(|r| !r.task.is_finished()) {
@@ -259,8 +258,8 @@ impl ForwardManager {
         running.insert(key, Running { stop, task });
     }
 
-    /// Stoppt einen einzelnen Forward; die übrigen des Profils laufen weiter. Einer aus einem Profil
-    /// bleibt als „gestoppt“ stehen, einer außerhalb der Profile verschwindet.
+    /// Stops a single forward. The others of the profile keep running. One from a profile stays as
+    /// “stopped”, one outside the profiles goes away.
     pub async fn stop(&self, key: &Key) {
         let stopped: Vec<(Key, Running)> = self.running.lock().unwrap().remove(key).map(|r| (key.clone(), r)).into_iter().collect();
         self.finish(stopped).await;
@@ -286,8 +285,8 @@ impl ForwardManager {
         }
         for (key, r) in stopped {
             let _ = r.task.await;
-            // Läuft der Forward inzwischen wieder, gehört der Zustand dem neuen Lauf. Unter der
-            // Sperre, damit kein Start zwischen Prüfen und Setzen fällt.
+            // If the forward runs again by now, the state belongs to the new run. Under the lock,
+            // so no start falls between checking and setting.
             let running = self.running.lock().unwrap();
             if !running.contains_key(&key) {
                 self.shared.publish(ForwardStatus::new(key.clone(), FwState::Stopped));
@@ -298,14 +297,14 @@ impl ForwardManager {
         }
     }
 
-    /// Vergisst die Zustände eines gelöschten Profils.
+    /// Forgets the states of a deleted profile.
     pub fn forget_profile(&self, profile_id: &str) {
         self.shared.states.0.lock().unwrap().retain(|k, _| k.owner.profile() != Some(profile_id));
     }
 
-    /// Übernimmt ein geändertes Profil: Liefen seine Forwards, baut ocdeck sie mit den neuen
-    /// Einstellungen neu auf. Die alten Zustände fallen auch sonst weg, damit Forwards, die aus dem
-    /// Profil gelöscht wurden, nicht als „gestoppt“ stehen bleiben.
+    /// Takes over a changed profile. If its forwards were running, ocdeck rebuilds them with the new
+    /// settings. The old states are dropped in any case, so forwards that were deleted from the
+    /// profile don't stay as “stopped”.
     pub async fn reload_profile(&self, profile: &Profile) {
         let was_running = self.is_profile_running(&profile.id);
         if was_running {
@@ -328,11 +327,11 @@ mod tests {
     async fn a_forward_started_again_while_it_stops_keeps_its_new_state() {
         let (events, _) = broadcast::channel(16);
         let manager = ForwardManager::new(Arc::new(Oc::new("oc".into(), events.clone())), events);
-        let key = Key::new(Owner::Profile("profil".into()), "forward");
+        let key = Key::new(Owner::Profile("profile".into()), "forward");
         let (release, released) = tokio::sync::oneshot::channel::<()>();
         let old = Running { stop: watch::channel(false).0, task: tokio::spawn(async { _ = released.await }) };
         let stopping = manager.finish(vec![(key.clone(), old)]);
-        // Neu gestartet, während der alte Lauf noch endet.
+        // Started again while the old run is still ending.
         let restart = async {
             let new = Running { stop: watch::channel(false).0, task: tokio::spawn(std::future::pending()) };
             manager.running.lock().unwrap().insert(key.clone(), new);

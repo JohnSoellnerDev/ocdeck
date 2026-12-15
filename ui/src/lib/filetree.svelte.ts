@@ -1,20 +1,20 @@
-// Der Ordnerbaum einer Dateiansicht: was gelesen ist, was aufgeklappt, was gewählt. Abrufe können sich
-// überholen (Container gewechselt, Ordner neu gelesen); es gilt immer nur der neueste, ein älterer ändert
-// nichts mehr und meldet auch keinen Fehler.
+// The folder tree of a file view. What is read, what is expanded, what is selected. Fetches can overtake
+// each other (container switched, folder read again). Only the newest one counts. An older one changes
+// nothing any more and reports no error either.
 import type { FileTarget } from './api';
 import { errorText } from './feedback.svelte';
 import { ancestors, baseName, parent } from './filepath';
 import { Newest } from './latest';
 import type { FileEntry, Listing } from './types';
 
-/** Gewählter Ordner oder gewählte Datei. */
+/** Selected folder or selected file. */
 export type Selection = { path: string; dir: boolean };
 
-/** Wohin „Gehe zu“ führt: zur Wurzel oder zu einem Eintrag, den es im Ordner darüber gibt. */
+/** Where “Go to” leads. To the root, or to an entry that exists in the folder above. */
 export type JumpResult = { kind: 'root' } | { kind: 'entry'; path: string; entry: FileEntry };
 
 export type FileTreeDeps = {
-  /** Der Container, der gerade gezeigt wird. */
+  /** The container shown right now. */
   target: () => FileTarget;
   list: (target: FileTarget, paths: string[]) => Promise<{ listings: Listing[] }>;
   onError: (message: string) => void;
@@ -23,20 +23,20 @@ export type FileTreeDeps = {
 export class FileTree {
   dirs = $state<Record<string, Listing>>({});
   open = $state<Record<string, boolean>>({});
-  /** Ordner, die gerade gelesen werden, mit dem Abruf, auf den man warten kann. Er sagt, ob er geklappt hat. */
+  /** Folders being read right now, with the fetch you can wait for. It says whether it worked. */
   loading = $state<Record<string, Promise<boolean> | undefined>>({});
   problem = $state<string | null>(null);
   starting = $state(true);
   refreshing = $state(false);
   /**
-   * Jede Wahl ist ein neues Objekt; die Ansicht rechts entsteht dafür neu (`{#key}`), auch wenn dieselbe
-   * Datei noch einmal gewählt wird.
+   * Each selection is a new object. The view on the right is created anew for it (`{#key}`), even when
+   * the same file is selected again.
    */
   selection = $state.raw<Selection>({ path: '/', dir: true });
 
-  // Jeder Neubeginn (anderer Container, erneuter Versuch) sagt den vorigen ab.
+  // Each fresh start (another container, another attempt) cancels the previous one.
   #beginRequest = new Newest();
-  // Nur das letzte Aktualisieren nimmt die Anzeige zurück, dass es läuft.
+  // Only the last refresh turns off the indicator that it is running.
   #refreshToken = 0;
   #deps: FileTreeDeps;
 
@@ -44,7 +44,7 @@ export class FileTree {
     this.#deps = deps;
   }
 
-  /** Liest Ordner ein, alle in einem Aufruf; wird einer schon gelesen, gilt dieser Abruf. */
+  /** Reads folders, all in one call. If one is already being read, that fetch applies. */
   load(paths: string[]): Promise<boolean> {
     return this.#read(
       paths.filter((p) => !this.loading[p]),
@@ -52,14 +52,14 @@ export class FileTree {
     );
   }
 
-  /** Liest Ordner auf jeden Fall neu, etwa nach einer Änderung, die ein laufender Abruf nicht mehr sieht. */
+  /** Reads folders again in any case, for example after a change that a running fetch no longer sees. */
   reload(paths: string[]): Promise<boolean> {
     return this.#read(paths, paths);
   }
 
   /**
-   * Fragt `wanted` ab und wartet, bis alle `paths` gelesen sind; sagt, ob dabei kein Abruf scheiterte.
-   * Für jeden Ordner gilt nur der letzte Abruf; nach einem Neubeginn (`loading = {}`) keiner der alten mehr.
+   * Fetches `wanted` and waits until all `paths` are read. Says whether no fetch failed along the way.
+   * For each folder only the last fetch counts. After a fresh start (`loading = {}`), none of the old ones do.
    */
   async #read(wanted: string[], paths: string[]): Promise<boolean> {
     if (wanted.length > 0) {
@@ -84,7 +84,7 @@ export class FileTree {
     return !done.includes(false);
   }
 
-  /** Beginnt im Arbeitsverzeichnis des Containers, mit dem Weg dorthin aufgeklappt. */
+  /** Starts in the container's working directory, with the path to it expanded. */
   begin(): Promise<void> {
     this.dirs = {};
     this.open = {};
@@ -92,7 +92,7 @@ export class FileTree {
     this.problem = null;
     this.starting = true;
     this.selection = { path: '/', dir: true };
-    // Abgesagt wird nur das Anwenden. Bis dahin fragt der Abruf nur, und zwar den Container, mit dem er begann.
+    // Only applying the result is cancelled. Until then the fetch only asks, and it asks the container it started with.
     const at = this.#deps.target();
     return this.#beginRequest.run(
       async () => {
@@ -100,7 +100,7 @@ export class FileTree {
         const between = ancestors(work.path).filter((p) => p !== '/' && p !== work.path);
         let rest: Listing[] = [];
         let failed: string | null = null;
-        // Scheitert der Weg dorthin, beginnt die Ansicht trotzdem; der Baum bleibt dort leer.
+        // If the path to it fails, the view starts anyway. The tree stays empty there.
         if (between.length > 0) {
           try {
             rest = (await this.#deps.list(at, between)).listings;
@@ -126,7 +126,7 @@ export class FileTree {
     );
   }
 
-  /** Wählt einen Ordner; ist er schon gewählt, klappt `toggle` ihn stattdessen auf oder zu. */
+  /** Selects a folder. If it is already selected, `toggle` expands or collapses it instead. */
   openDir(path: string, toggle = false): void {
     if (toggle && this.selection.dir && this.selection.path === path) {
       this.open[path] = !this.open[path];
@@ -134,7 +134,7 @@ export class FileTree {
     }
     this.selection = { path, dir: true };
     for (const p of ancestors(path)) this.open[p] = true;
-    // Der gewählte Ordner kommt immer frisch, der Weg dorthin aus dem, was schon geladen ist.
+    // The selected folder is always fetched fresh. The path to it comes from what is already loaded.
     void this.load([...ancestors(path).filter((p) => !this.dirs[p]), path]);
   }
 
@@ -150,31 +150,31 @@ export class FileTree {
     if (this.open[path] && !this.dirs[path]) void this.load([path]);
   }
 
-  /** Findet einen eingetippten Pfad, Ordner oder Datei; `null`, wenn es ihn nicht gibt (das ist dann gemeldet). */
+  /** Finds a typed path, folder or file. `null` if it does not exist (which has been reported then). */
   async resolve(raw: string): Promise<JumpResult | null> {
     let path = raw.trim();
     if (!path.startsWith('/')) {
-      this.#deps.onError('Bitte einen Pfad ab „/“ angeben');
+      this.#deps.onError('Enter a path that starts with “/”');
       return null;
     }
     if (path.length > 1) path = path.replace(/\/+$/, '');
     if (path === '/') return { kind: 'root' };
     const dir = parent(path);
-    // Den Fehler hat `#read` schon gemeldet; eine Meldung hier verdrängte ihn. Eine ältere Liste des Ordners
-    // gilt dann nicht mehr.
+    // `#read` has already reported the error. A message here would push it out. An older listing of the
+    // folder no longer counts then.
     if (!(await this.load([dir]))) return null;
     const listing = this.dirs[dir];
-    // Fehlt sie trotzdem, hat die Ansicht inzwischen neu begonnen oder ein neuerer Abruf den Ordner übernommen.
+    // If it is still missing, the view has started over in the meantime, or a newer fetch has taken over the folder.
     if (!listing) return null;
     const entry = listing.entries.find((x) => x.name === baseName(path));
     if (!entry) {
-      this.#deps.onError(listing.error ?? `${path} gibt es nicht`);
+      this.#deps.onError(listing.error ?? `${path} does not exist`);
       return null;
     }
     return { kind: 'entry', path, entry };
   }
 
-  /** Nach dem Löschen: Was darunter gelesen war, gilt nicht mehr, und gewählt ist dann der Ordner darüber. */
+  /** After deleting. What was read below it no longer counts, and the folder above becomes the selection. */
   afterRemove(path: string): Promise<boolean> {
     for (const p of Object.keys(this.dirs)) if (p === path || p.startsWith(path + '/')) delete this.dirs[p];
     if (this.selection.path === path || this.selection.path.startsWith(path + '/')) {
@@ -183,14 +183,14 @@ export class FileTree {
     return this.reload([parent(path)]);
   }
 
-  /** Liest alles Sichtbare neu; `after` kommt danach dran, etwa die geöffnete Datei. */
+  /** Reads everything visible again. `after` runs next, for example for the open file. */
   async refresh(after?: () => Promise<void>): Promise<void> {
     const token = ++this.#refreshToken;
     this.refreshing = true;
     try {
       const folder = this.selection.dir ? this.selection.path : parent(this.selection.path);
       const visible = Object.keys(this.dirs).filter((p) => this.open[p] || p === folder);
-      // Zugeklappte Ordner werden beim nächsten Aufklappen frisch gelesen.
+      // Collapsed folders are read fresh the next time they are expanded.
       for (const p of Object.keys(this.dirs)) if (!visible.includes(p)) delete this.dirs[p];
       await this.reload(visible);
       await after?.();
@@ -199,7 +199,7 @@ export class FileTree {
     }
   }
 
-  /** Beim Schließen: Kein laufender Abruf ändert danach noch etwas. */
+  /** On close. No running fetch changes anything after this. */
   cancel(): void {
     this.#beginRequest.cancel();
     this.loading = {};

@@ -1,4 +1,4 @@
-//! ocdeck: lokale Oberfläche für `oc`, dazu Befehle für den Aufruf aus Skripten und der IDE.
+//! ocdeck, a local UI for `oc`, plus commands to call from scripts and the IDE.
 
 use std::{
     path::{Path, PathBuf},
@@ -15,20 +15,20 @@ use ocdeck::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "Lokale Oberfläche für oc: Namespaces, Pods und Port-Forward-Profile",
-    after_help = "© 2026 John Söllner · MIT-Lizenz"
+    about = "Local UI for oc with namespaces, pods and port-forward profiles",
+    after_help = "© 2026 John Söllner · MIT license"
 )]
 struct Cli {
-    /// Port der lokalen Oberfläche (0 wählt einen freien).
+    /// Port of the local UI (0 picks a free one).
     #[arg(long, global = true, env = Options::PORT_VAR, default_value_t = Options::DEFAULT_PORT)]
     port: u16,
-    /// Den Browser nicht automatisch öffnen.
+    /// Don't open the browser automatically.
     #[arg(long, global = true)]
     no_open: bool,
-    /// Pfad zu `oc`, falls es nicht im PATH liegt.
+    /// Path to `oc` if it isn't on the PATH.
     #[arg(long, global = true, env = Options::OC_VAR, default_value = Options::DEFAULT_OC)]
     oc: String,
-    /// Ordner für Profile und Einstellungen.
+    /// Folder for profiles and settings.
     #[arg(long, global = true, env = Options::CONFIG_DIR_VAR)]
     config_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -37,35 +37,35 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Startet ocdeck im Vordergrund (das geschieht auch ohne Unterbefehl).
+    /// Starts ocdeck in the foreground (also what happens without a subcommand).
     Serve,
-    /// Startet ein Profil und wartet, bis alle Forwards stehen. Läuft ocdeck noch nicht, startet es im Hintergrund.
+    /// Starts a profile and waits until all forwards are up. If ocdeck isn't running yet, starts it in the background.
     Up {
-        /// Name oder Kennung des Profils.
+        /// Name or ID of the profile.
         profile: String,
-        /// Wie viele Sekunden höchstens gewartet wird.
+        /// The most seconds to wait.
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
-    /// Stoppt ein Profil.
+    /// Stops a profile.
     Down { profile: String },
-    /// Bereitet den lokalen Start eines Dienstes vor; IntelliJ ruft das vor dem Start auf. Holt die
-    /// Werte aus dem Cluster in die Env-Datei, öffnet die Forwards und leitet auf Wunsch um.
+    /// Prepares a local run of a service. IntelliJ calls this before the start. Fetches the
+    /// values from the cluster into the env file, opens the forwards and redirects if asked.
     Local {
-        /// Kennung des lokalen Starts, z. B. `orders-api`.
+        /// ID of the local run, like `orders-api`.
         id: String,
-        /// Beendet den lokalen Start: Umleitung zurück in den Cluster, Forwards zu.
+        /// Ends the local run. Brings the redirect back to the cluster and closes the forwards.
         #[arg(long)]
         stop: bool,
-        /// Wie viele Sekunden höchstens auf die Forwards gewartet wird.
+        /// The most seconds to wait for the forwards.
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
-    /// Zeigt Profile und den Zustand ihrer Forwards.
+    /// Shows profiles and the state of their forwards.
     Status,
-    /// Öffnet die Oberfläche des laufenden ocdeck im Browser.
+    /// Opens the UI of the running ocdeck in the browser.
     Open,
-    /// Beendet das laufende ocdeck samt seinen Forwards.
+    /// Quits the running ocdeck along with its forwards.
     Quit,
 }
 
@@ -91,8 +91,8 @@ async fn run(cli: Cli) -> Result<(), Error> {
         Some(Cmd::Local { id, stop, timeout }) => local(&options, &id, stop, Duration::from_secs(timeout)).await,
         Some(Cmd::Status) => status(dir).await,
         Some(Cmd::Open) => {
-            let rt = runtime::running(dir).await.ok_or_else(|| Error::invalid("ocdeck läuft nicht."))?;
-            open::that_detached(rt.url()).map_err(|e| Error::io(format!("Der Browser ließ sich nicht öffnen: {e}")))
+            let rt = runtime::running(dir).await.ok_or_else(|| Error::invalid("ocdeck isn't running."))?;
+            open::that_detached(rt.url()).map_err(|e| Error::io(format!("The browser would not open: {e}")))
         }
         Some(Cmd::Quit) => quit(dir).await,
     }
@@ -101,36 +101,36 @@ async fn run(cli: Cli) -> Result<(), Error> {
 fn show(url: &str, open_browser: bool) {
     if open_browser {
         if let Err(e) = open::that_detached(url) {
-            eprintln!("Der Browser ließ sich nicht öffnen ({e}). Bitte den Link oben selbst öffnen.");
+            eprintln!("The browser would not open ({e}). Open the link above yourself.");
         }
     }
 }
 
 async fn serve(options: &Options, open_browser: bool) -> Result<(), Error> {
     if let Some(rt) = runtime::running(&options.config_dir).await {
-        println!("ocdeck läuft schon: {}", rt.url());
+        println!("ocdeck is already running at {}", rt.url());
         show(&rt.url(), open_browser);
         return Ok(());
     }
     let mut instance = ocdeck::launch(options).await?;
     let url = instance.runtime.url();
-    println!("ocdeck läuft: {url}");
-    println!("Profile liegen in {}", options.config_dir.display());
+    println!("ocdeck is running at {url}");
+    println!("Profiles are in {}", options.config_dir.display());
     show(&url, open_browser);
     let result = instance.until_shutdown().await;
     instance.shutdown().await;
     result
 }
 
-/// Liefert das laufende ocdeck oder startet eines im Hintergrund. Ein ocdeck anderer Version lehnt
-/// es ab: `up` und `local` lösen etwas aus und lesen die Antwort erst danach.
+/// Returns the running ocdeck or starts one in the background. It refuses an ocdeck of another
+/// version, because `up` and `local` trigger something and only read the answer afterwards.
 async fn ensure_running(options: &Options) -> Result<Runtime, Error> {
     let dir = &options.config_dir;
     if let Some(rt) = runtime::running(dir).await {
         rt.same_version()?;
         return Ok(rt);
     }
-    let exe = std::env::current_exe().map_err(|e| Error::io(format!("Eigener Programmpfad unbekannt: {e}")))?;
+    let exe = std::env::current_exe().map_err(|e| Error::io(format!("Can't find the path of this program: {e}")))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--no-open")
         .args(["--port", &options.port.to_string(), "--oc", &options.oc])
@@ -142,20 +142,20 @@ async fn ensure_running(options: &Options) -> Result<Runtime, Error> {
         .stderr(Stdio::null());
     #[cfg(unix)]
     {
-        // Eigene Prozessgruppe: Das Hintergrund-ocdeck soll weiterlaufen, wenn der Aufrufer endet.
+        // Its own process group, so the ocdeck in the background keeps running when the caller ends.
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
     #[cfg(windows)]
     let spawned = {
-        // Eigene Prozessgruppe und eine eigene, unsichtbare Konsole: Das Hintergrund-ocdeck soll
-        // weiterlaufen, wenn der Aufrufer endet oder sein Fenster geschlossen wird. Mit
-        // DETACHED_PROCESS hätte es gar keine Konsole, dann öffnete jedes `oc`, das es startet, ein Fenster.
+        // Its own process group and its own hidden console, so the ocdeck in the background keeps
+        // running when the caller ends or its window closes. With DETACHED_PROCESS it would have
+        // no console at all, and then every `oc` it starts would open a window.
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
         let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
-        // Manche Aufrufer (IDEs, CI-Dienste) beenden mit sich alle Prozesse ihres Jobs. Aus dem Job
-        // heraus geht es nur, wenn er das erlaubt; sonst Start im Job.
+        // Some callers (IDEs, CI services) end all processes of their job when they end. Leaving the
+        // job only works if the job allows it. Otherwise it starts inside the job.
         match cmd.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => cmd.creation_flags(flags).spawn(),
             other => other,
@@ -163,7 +163,7 @@ async fn ensure_running(options: &Options) -> Result<Runtime, Error> {
     };
     #[cfg(not(windows))]
     let spawned = cmd.spawn();
-    spawned.map_err(|e| Error::io(format!("ocdeck ließ sich nicht im Hintergrund starten: {e}")))?;
+    spawned.map_err(|e| Error::io(format!("ocdeck would not start in the background: {e}")))?;
     let started = async {
         loop {
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -174,10 +174,10 @@ async fn ensure_running(options: &Options) -> Result<Runtime, Error> {
     };
     tokio::time::timeout(Duration::from_secs(15), started)
         .await
-        .map_err(|_| Error::io(format!("ocdeck ist im Hintergrund nicht gestartet. Ist Port {} belegt?", options.port)))
+        .map_err(|_| Error::io(format!("ocdeck did not start in the background. Is port {} in use?", options.port)))
 }
 
-/// Sucht ein Profil nach Kennung oder Name (Groß- und Kleinschreibung egal).
+/// Finds a profile by ID or name (case doesn't matter).
 async fn find_profile(rt: &Runtime, wanted: &str) -> Result<Profile, Error> {
     let profiles = rt.profiles().await?;
     if let Some(profile) = profiles.iter().find(|p| p.id == wanted || p.name.to_lowercase() == wanted.to_lowercase()) {
@@ -185,14 +185,14 @@ async fn find_profile(rt: &Runtime, wanted: &str) -> Result<Profile, Error> {
     }
     let known: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
     Err(Error::missing(if known.is_empty() {
-        format!("Es gibt kein Profil „{wanted}“; es ist noch keines angelegt.")
+        format!("There is no profile “{wanted}”. None has been created yet.")
     } else {
-        format!("Es gibt kein Profil „{wanted}“. Vorhanden: {}", known.join(", "))
+        format!("There is no profile “{wanted}”. Available: {}", known.join(", "))
     }))
 }
 
-/// Fragt nach, bis die Forwards `keys` stehen, einer aufgibt oder `timeout` um ist; liefert die
-/// Zustände, die zuletzt gemeldet wurden.
+/// Polls until the forwards `keys` are up, one gives up or `timeout` has passed. Returns the
+/// states reported last.
 async fn wait_for_forwards(rt: &Runtime, keys: &[Key], timeout: Duration) -> Result<Vec<ForwardStatus>, Error> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -213,27 +213,27 @@ fn all_active(states: &[ForwardStatus], keys: &[Key]) -> bool {
     keys.iter().all(|k| state_of(states, k).is_some_and(|s| s.state == FwState::Active))
 }
 
-/// Nach der Ausgabe: Ein Befehl, der auf Forwards gewartet hat, scheitert, wenn nicht alle stehen.
+/// After the output, a command that waited for forwards fails if not all of them are up.
 fn ensure_active(states: &[ForwardStatus], keys: &[Key]) -> Result<(), Error> {
     if all_active(states, keys) {
         Ok(())
     } else {
-        Err(Error::other("Nicht alle Forwards stehen."))
+        Err(Error::other("Not all forwards are up."))
     }
 }
 
 fn label(state: FwState) -> &'static str {
     match state {
-        FwState::Active => "aktiv",
-        FwState::Starting => "verbindet",
-        FwState::Reconnecting => "verbindet neu",
-        FwState::PortBusy => "Port belegt",
-        FwState::Failed => "fehlgeschlagen",
-        FwState::Stopped => "aus",
+        FwState::Active => "active",
+        FwState::Starting => "connecting",
+        FwState::Reconnecting => "reconnecting",
+        FwState::PortBusy => "port in use",
+        FwState::Failed => "failed",
+        FwState::Stopped => "off",
     }
 }
 
-/// Zustand eines Forwards als Text; steht er nicht, mit der Meldung dazu.
+/// A forward's state as text. If it isn't up, with its message.
 fn state_text(states: &[ForwardStatus], key: &Key) -> String {
     let Some(status) = state_of(states, key) else { return label(FwState::Stopped).to_string() };
     match status.detail.as_deref() {
@@ -244,10 +244,10 @@ fn state_text(states: &[ForwardStatus], key: &Key) -> String {
 
 fn print_forwards(profile: &Profile, states: &[ForwardStatus]) {
     for f in &profile.forwards {
-        // Bei einer Adresse außerhalb steht dabei, über welchen Pod es läuft.
+        // For an address outside the cluster, this shows which pod it goes through.
         let from = match f.host.as_str() {
             "" => format!("{}:{}", f.target, f.remote_port),
-            host => format!("{host}:{} über {}", f.remote_port, f.target),
+            host => format!("{host}:{} via {}", f.remote_port, f.target),
         };
         println!("  {from} -> localhost:{}  {}", f.local_port, state_text(states, &Key::of(profile, f)));
     }
@@ -274,22 +274,22 @@ async fn up(options: &Options, wanted: &str, timeout: Duration) -> Result<(), Er
 async fn local(options: &Options, id: &str, stop: bool, timeout: Duration) -> Result<(), Error> {
     if stop {
         let Some(rt) = runtime::running(&options.config_dir).await else {
-            println!("ocdeck läuft nicht, es gibt nichts zu beenden.");
+            println!("ocdeck isn't running, so there is nothing to end.");
             return Ok(());
         };
         rt.stop_local(id).await?;
-        println!("{id}: beendet, der Dienst läuft wieder im Cluster.");
+        println!("{id}: ended, the service runs in the cluster again.");
         return Ok(());
     }
     let rt = ensure_running(options).await?;
     let run = rt.prepare_local(id).await?;
     let keys: Vec<Key> = run.links.iter().map(LinkState::key).collect();
     let states = wait_for_forwards(&rt, &keys, timeout).await?;
-    println!("{} in {}: Start auf diesem Rechner", run.workload.target(), run.workload.namespace());
-    println!("  Env-Datei: {}", run.env_file);
+    println!("{} in {}: run on this machine", run.workload.target(), run.workload.namespace());
+    println!("  Env file: {}", run.env_file);
     for state in &run.links {
         let link = &state.link;
-        // Ein Broker von Kafka: der Pod mit seinem Headless-Service.
+        // A Kafka broker, named by the pod and its headless Service.
         let service = match &link.pod {
             Some(pod) => format!("{pod}.{}", link.service),
             None => link.service.clone(),
@@ -297,13 +297,13 @@ async fn local(options: &Options, id: &str, stop: bool, timeout: Duration) -> Re
         println!("  {service}:{} -> localhost:{}  {}", link.port, link.local_port, state_text(&states, &state.key()));
     }
     if !run.hosts.is_empty() {
-        println!("  Kafka behält seine Namen ({}); der Agent in JAVA_TOOL_OPTIONS lässt sie auf ocdeck zeigen.", run.hosts.len());
+        println!("  Kafka keeps its names ({}). The agent in JAVA_TOOL_OPTIONS points them to ocdeck.", run.hosts.len());
     }
     match &run.redirect {
-        Some(r) if r.stopped_only => println!("  Die Pods im Cluster sind gestoppt. Zurück mit: ocdeck local {id} --stop"),
+        Some(r) if r.stopped_only => println!("  The pods in the cluster are stopped. Bring them back with: ocdeck local {id} --stop"),
         Some(r) => {
             let ports: Vec<String> = r.ports.iter().map(|(pod, local)| format!("{pod} -> localhost:{local}")).collect();
-            println!("  Anfragen aus dem Cluster kommen zu dir, sobald die App antwortet (Port {}).", ports.join(", "));
+            println!("  Requests from the cluster come to you once the app answers (port {}).", ports.join(", "));
         }
         None => {}
     }
@@ -312,23 +312,23 @@ async fn local(options: &Options, id: &str, stop: bool, timeout: Duration) -> Re
 
 async fn down(dir: &Path, wanted: &str) -> Result<(), Error> {
     let Some(rt) = runtime::running(dir).await else {
-        println!("ocdeck läuft nicht, es gibt nichts zu stoppen.");
+        println!("ocdeck isn't running, so there is nothing to stop.");
         return Ok(());
     };
     let profile = find_profile(&rt, wanted).await?;
     rt.stop_profile(&profile.id).await?;
-    println!("{} gestoppt.", profile.name);
+    println!("{} stopped.", profile.name);
     Ok(())
 }
 
 async fn status(dir: &Path) -> Result<(), Error> {
     let Some(rt) = runtime::running(dir).await else {
-        println!("ocdeck läuft nicht.");
+        println!("ocdeck isn't running.");
         return Ok(());
     };
     let profiles = rt.profiles().await?;
     if profiles.is_empty() {
-        println!("Noch kein Profil angelegt.");
+        println!("No profile created yet.");
     }
     let states = rt.forwards().await?;
     for profile in &profiles {
@@ -340,7 +340,7 @@ async fn status(dir: &Path) -> Result<(), Error> {
 
 async fn quit(dir: &Path) -> Result<(), Error> {
     let Some(rt) = runtime::running(dir).await else {
-        println!("ocdeck läuft nicht.");
+        println!("ocdeck isn't running.");
         return Ok(());
     };
     rt.quit().await?;
@@ -349,7 +349,7 @@ async fn quit(dir: &Path) -> Result<(), Error> {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), ended).await.map_err(|_| Error::other("ocdeck hat sich nicht beendet."))?;
-    println!("ocdeck beendet.");
+    tokio::time::timeout(Duration::from_secs(10), ended).await.map_err(|_| Error::other("ocdeck did not quit."))?;
+    println!("ocdeck has quit.");
     Ok(())
 }

@@ -1,10 +1,10 @@
 <script lang="ts">
-  // Ein kleines ⓘ mit einer Erklärung, die beim Überfahren, beim Fokus oder per Klick erscheint.
+  // A small ⓘ with an explanation that appears on hover, on focus or on click.
   import type { Snippet } from 'svelte';
   import { dismiss } from './dismiss';
   import Icon from './Icon.svelte';
 
-  let { label = 'Mehr dazu', children }: { label?: string; children: Snippet } = $props();
+  let { label = 'Learn more', children }: { label?: string; children: Snippet } = $props();
 
   let button = $state<HTMLButtonElement>();
   let tip = $state<HTMLDivElement>();
@@ -15,7 +15,7 @@
   const id = `info-${Math.random().toString(36).slice(2, 9)}`;
   const open = $derived(hover || pinned);
 
-  /** Unter dem Icon, sonst darüber; nie über den Rand des Fensters. */
+  /** Below the icon, otherwise above it. Never past the edge of the window. */
   function place() {
     if (!button || !tip) return;
     const b = button.getBoundingClientRect();
@@ -106,8 +106,8 @@
     color: var(--accent);
     background: var(--hover);
   }
-  /* Die Erklärung hängt im DOM bei ihrem ⓘ, etwa im Gruppenkopf der Variablen in Großbuchstaben;
-     deshalb setzt sie Schrift und Umbruch zurück. */
+  /* The explanation sits in the DOM next to its ⓘ, for example in the upper-case group header of the
+     variables. That's why it resets font and wrapping. */
   .infotip {
     position: fixed;
     z-index: 60;
@@ -130,7 +130,7 @@
     letter-spacing: 0;
     white-space: normal;
   }
-  /* Der Inhalt kommt vom Aufrufer und trägt dessen Klasse. */
+  /* The content comes from the caller and carries the caller's class. */
   .infotip :global(code) {
     font-size: var(--fs-xs);
     overflow-wrap: anywhere;

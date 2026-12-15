@@ -1,5 +1,5 @@
-//! Debug-Sitzungen: der Forward zum Agenten im Pod und die Brücke zur IDE, die auf localhost wartet
-//! (siehe `debug`).
+//! Debug sessions. Each has the forward to the agent in the pod and the bridge to the IDE, which
+//! waits on localhost (see `debug`).
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -26,44 +26,44 @@ use crate::{
     Error,
 };
 
-/// Port der IDE für den ersten Dienst, jeder weitere bekommt den nächsten; 5005 ist der übliche in IntelliJ.
+/// IDE port for the first service. Each further one gets the next port. 5005 is the usual one in IntelliJ.
 const FIRST_IDE_PORT: u16 = 5005;
 const IDE_PORTS: u16 = 100;
-/// Damit beginnt der Debugger jede Verbindung, und der Agent antwortet dasselbe.
+/// The debugger starts every connection with this, and the agent answers the same.
 const HANDSHAKE: &[u8; 14] = b"JDWP-Handshake";
-/// So oft schaut ocdeck nach, ob die IDE wartet.
+/// How often ocdeck checks whether the IDE is waiting.
 const POLL: Duration = Duration::from_secs(1);
-/// So lange darf der Debugger mit seinem Gruß brauchen.
+/// How long the debugger may take with its greeting.
 const GREETING: Duration = Duration::from_secs(3);
-/// Antwortet auf dem Port etwas anderes als ein Debugger, schaut ocdeck seltener nach.
+/// If something other than a debugger answers on the port, ocdeck checks less often.
 const FOREIGN_RETRY: Duration = Duration::from_secs(15);
-/// Antwortet der Agent nicht (die JVM startet gerade neu), wartet ocdeck etwas länger, bevor es
-/// die IDE wieder anruft; jeder Versuch erscheint dort als abgebrochene Verbindung.
+/// If the agent doesn't answer (the JVM is restarting), ocdeck waits a bit longer before it calls the
+/// IDE again. Every attempt shows up there as a dropped connection.
 const AGENT_RETRY: Duration = Duration::from_secs(5);
 
-/// Wie weit die IDE ist.
+/// How far along the IDE is.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ide {
-    /// Auf dem Port wartet noch kein Debugger, oder der Forward zum Pod steht noch nicht.
+    /// No debugger is waiting on the port yet, or the forward to the pod is not up yet.
     Waiting,
-    /// Die IDE ist mit dem Agenten im Pod verbunden.
+    /// The IDE is connected to the agent in the pod.
     Connected,
-    /// Auf dem Port lauscht ein Programm, das kein Debugger ist.
+    /// A program that is not a debugger listens on the port.
     Foreign,
 }
 
-/// Eine Debug-Sitzung: der Forward zum Agenten und die Verbindung zur IDE.
+/// A debug session, with the forward to the agent and the connection to the IDE.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Session {
     #[serde(flatten)]
     pub workload: WorkloadRef,
-    /// Hier lauscht die IDE.
+    /// The IDE listens here.
     pub port: u16,
-    /// Kennung des Forwards beim `ForwardManager` (`Owner::Debug`).
+    /// ID of the forward in the `ForwardManager` (`Owner::Debug`).
     pub forward_id: String,
     pub ide: Ide,
-    /// Lokaler Port des Forwards zum Agenten; die IDE braucht ihn nicht.
+    /// Local port of the forward to the agent. The IDE doesn't need it.
     #[serde(skip)]
     tunnel: u16,
 }
@@ -79,16 +79,16 @@ impl Drop for Entry {
     }
 }
 
-/// Die Ports einer Sitzung, bevor sie beginnt (siehe `Sessions::prepare`).
+/// The ports of a session before it begins (see `Sessions::prepare`).
 pub(super) struct Prepared {
     port: u16,
     tunnel: u16,
-    /// Der Port der IDE stand so noch nicht in den Einstellungen: Vorher stand dort dieser (`None`:
-    /// keiner). `None`: Die Einstellungen blieben unverändert.
+    /// `Some` means the IDE port was not in the settings like this yet, and this one was there before
+    /// (`None` for none). `None` means the settings stayed unchanged.
     previous_port: Option<Option<u16>>,
 }
 
-/// Die Debug-Sitzungen dieses Laufs von ocdeck.
+/// The debug sessions of this ocdeck run.
 pub struct Sessions {
     open: Arc<Mutex<HashMap<String, Entry>>>,
     events: broadcast::Sender<Event>,
@@ -105,24 +105,24 @@ impl Sessions {
         out
     }
 
-    /// Startet den Forward zum Agenten und die Brücke zur IDE, falls sie noch nicht laufen.
+    /// Starts the forward to the agent and the bridge to the IDE, if they are not running yet.
     pub fn connect(&self, forwards: &ForwardManager, settings: &SettingsStore, w: &WorkloadRef) -> Result<Session, Error> {
         let prepared = self.prepare(settings, w)?;
         Ok(self.attach(forwards, w, prepared))
     }
 
-    /// Alles, was an einer Sitzung scheitern kann, bevor sie beginnt: der Port der IDE (gemerkt in
-    /// den Einstellungen) und ein freier lokaler Port für den Forward (`attach` sucht ihn kurz vor
-    /// dem Start noch einmal). Läuft die Sitzung schon, gelten ihre Ports.
+    /// Everything about a session that can fail before it begins. That is the IDE port (remembered in
+    /// the settings) and a free local port for the forward (`attach` looks for one again shortly
+    /// before the start). If the session is running already, its ports count.
     pub(super) fn prepare(&self, settings: &SettingsStore, w: &WorkloadRef) -> Result<Prepared, Error> {
         let id = w.key();
-        // Die Sperre hält bis zum Merken des Ports, damit kein anderer Workload denselben bekommt.
+        // The lock holds until the port is remembered, so no other workload gets the same one.
         let open = self.open.lock().unwrap();
         if let Some(entry) = open.get(&id) {
             return Ok(Prepared { port: entry.session.port, tunnel: entry.session.tunnel, previous_port: None });
         }
         let in_use: Vec<u16> = open.values().map(|e| e.session.port).collect();
-        let port = ide_port(&id, &settings.get().debug_ports, &in_use).ok_or_else(|| Error::invalid("Zu viele Debug-Sitzungen."))?;
+        let port = ide_port(&id, &settings.get().debug_ports, &in_use).ok_or_else(|| Error::invalid("Too many debug sessions."))?;
         let tunnel = ports::free()?;
         let previous = settings.get().debug_ports.get(&id).copied();
         let previous_port = (previous != Some(port)).then_some(previous);
@@ -134,12 +134,12 @@ impl Sessions {
         Ok(Prepared { port, tunnel, previous_port })
     }
 
-    /// Nimmt zurück, was `prepare` gemerkt hat, wenn die Sitzung nicht zustande kam: Der Port der IDE
-    /// steht wieder wie vorher in den Einstellungen. Hat inzwischen ein anderer Start die Sitzung
-    /// geöffnet, gilt deren Port und bleibt.
+    /// Takes back what `prepare` remembered if the session could not be set up. The IDE port is back in
+    /// the settings as before. If another start has opened the session in the meantime, that
+    /// session's port counts and stays.
     pub(super) fn rollback(&self, settings: &SettingsStore, w: &WorkloadRef, prepared: Prepared) {
         let id = w.key();
-        // Die Sperre hält wie in `prepare` bis nach dem Schreiben der Einstellungen.
+        // As in `prepare`, the lock holds until after the settings are written.
         let open = self.open.lock().unwrap();
         if open.contains_key(&id) {
             return;
@@ -156,21 +156,21 @@ impl Sessions {
         }
     }
 
-    /// Startet Forward und Brücke mit den Ports aus `prepare`; scheitern kann das nicht mehr. Läuft
-    /// die Sitzung inzwischen schon, bleibt sie und wird nur neu angesetzt.
+    /// Starts the forward and the bridge with the ports from `prepare`. This can't fail anymore. If the
+    /// session is running by now, it stays and is only started again.
     pub(super) fn attach(&self, forwards: &ForwardManager, w: &WorkloadRef, prepared: Prepared) -> Session {
         let id = w.key();
         let key = Key::new(Owner::Debug, &id);
         let mut open = self.open.lock().unwrap();
         if let Some(entry) = open.get_mut(&id) {
-            // Läuft schon; nach einem Fehlschlag (z. B. abgelaufene Anmeldung) neu ansetzen.
+            // Running already. After a failure (an expired login, for example) start it again.
             forwards.launch(to_agent(w, &key, entry.session.tunnel));
             if entry.bridge.is_finished() {
                 entry.bridge = self.spawn_bridge(key, &entry.session, forwards.states());
             }
             return entry.session.clone();
         }
-        // Seit `prepare` kann ein anderes Programm den Port genommen haben: kurz vor dem Start neu.
+        // Another program may have taken the port since `prepare`, so look again shortly before the start.
         let tunnel = ports::free().unwrap_or(prepared.tunnel);
         let session = Session {
             workload: w.clone(),
@@ -196,7 +196,7 @@ impl Sessions {
         let id = w.key();
         let removed = self.open.lock().unwrap().remove(&id);
         if let Some(entry) = removed {
-            // Mit dem Eintrag endet auch die Brücke.
+            // The bridge ends with the entry.
             drop(entry);
             forwards.stop(&Key::new(Owner::Debug, id)).await;
             let _ = self.events.send(Event::Debug);
@@ -225,7 +225,7 @@ impl Link {
     }
 }
 
-/// Der Forward zum Agenten im Pod des Workloads, lokal auf `local_port`.
+/// The forward to the agent in the workload's pod, locally on `local_port`.
 fn to_agent(w: &WorkloadRef, key: &Key, local_port: u16) -> Spec {
     Spec {
         key: key.clone(),
@@ -235,15 +235,15 @@ fn to_agent(w: &WorkloadRef, key: &Key, local_port: u16) -> Spec {
         remote_port: REMOTE_PORT,
         local_port,
         host: None,
-        // Der Forward zeigt auf den jüngsten Pod, in dem der Agent läuft. Bereit muss er nicht sein:
-        // Mit `suspend=y` wird er das erst, wenn der Debugger verbunden ist.
+        // The forward points to the youngest pod the agent runs in. The pod doesn't have to be ready.
+        // With `suspend=y` it only becomes ready once the debugger is connected.
         choose: |pod| kube::runs_container(pod, has_agent),
         drain: false,
     }
 }
 
-/// Der Port der IDE für einen Workload: der gemerkte, sonst der erste, den kein anderer Workload
-/// hat. Die IDE hält ihren Port selbst; ob er gerade frei ist, sagt deshalb nichts.
+/// The IDE port for a workload. It is the remembered one, otherwise the first one no other workload
+/// has. The IDE holds its port itself, so whether it is free right now says nothing.
 fn ide_port(id: &str, remembered: &BTreeMap<String, u16>, in_use: &[u16]) -> Option<u16> {
     if let Some(&port) = remembered.get(id).filter(|p| !in_use.contains(p)) {
         return Some(port);
@@ -254,18 +254,18 @@ fn ide_port(id: &str, remembered: &BTreeMap<String, u16>, in_use: &[u16]) -> Opt
 
 #[derive(Debug)]
 enum Attach {
-    /// Der Forward steht noch nicht, oder die IDE wartet nicht.
+    /// The forward is not up yet, or the IDE is not waiting.
     NotReady,
-    /// Auf dem Port antwortet kein Debugger.
+    /// No debugger answers on the port.
     Foreign,
-    /// Die IDE hat gegrüßt, der Agent im Pod aber nicht geantwortet.
+    /// The IDE greeted, but the agent in the pod did not answer.
     AgentSilent,
-    /// IDE und Agent, nach dem Gruß in beide Richtungen.
+    /// IDE and agent, after the greeting in both directions.
     Linked(TcpStream, TcpStream),
 }
 
-/// Verbindet die wartende IDE mit dem Agenten im Pod, sobald beide da sind, und danach immer wieder.
-/// Läuft, bis die Sitzung endet.
+/// Joins the waiting IDE and the agent in the pod as soon as both are there, and again and again after
+/// that. Runs until the session ends.
 async fn bridge(link: Link) {
     loop {
         let pause = match attach(&link).await {
@@ -283,7 +283,7 @@ async fn bridge(link: Link) {
             }
             Attach::Linked(mut ide, mut agent) => {
                 link.report(Ide::Connected);
-                // Endet eine Richtung, ist die Sitzung vorbei; dann beide Verbindungen schließen.
+                // If one direction ends, the session is over. Then close both connections.
                 let (mut ide_in, mut ide_out) = ide.split();
                 let (mut agent_in, mut agent_out) = agent.split();
                 tokio::select! {
@@ -299,25 +299,25 @@ async fn bridge(link: Link) {
 }
 
 async fn attach(link: &Link) -> Attach {
-    // Erst den Forward abwarten: Die IDE nimmt den Ruf sonst an und verliert ihn gleich wieder.
+    // Wait for the forward first. Otherwise the IDE accepts the call and loses it again right away.
     if !link.forwards.active(&link.key) {
         return Attach::NotReady;
     }
     let Ok(Ok(mut ide)) = timeout(POLL, TcpStream::connect(("127.0.0.1", link.port))).await else {
         return Attach::NotReady;
     };
-    // Ein Debugger grüßt zuerst. Ein Programm, das selbst auf einen Debugger wartet, schweigt.
+    // A debugger greets first. A program that waits for a debugger itself stays silent.
     let mut hello = [0u8; HANDSHAKE.len()];
     match timeout(GREETING, ide.read_exact(&mut hello)).await {
         Ok(Ok(_)) if &hello == HANDSHAKE => {}
         _ => return Attach::Foreign,
     }
-    // Den Agenten erst jetzt ansprechen: Eine Verbindung ohne Gruß meldet er im Log des Pods.
+    // Only now talk to the agent. It reports a connection without a greeting in the pod's log.
     let Ok(Ok(mut agent)) = timeout(GREETING, TcpStream::connect(("127.0.0.1", link.tunnel))).await else {
         return Attach::AgentSilent;
     };
-    // `oc port-forward` nimmt die Verbindung auch an, wenn im Pod niemand lauscht; erst die Antwort
-    // des Agenten zeigt, dass die JVM da ist.
+    // `oc port-forward` accepts the connection even if nobody listens in the pod. Only the agent's
+    // answer shows that the JVM is there.
     let mut reply = [0u8; HANDSHAKE.len()];
     let answered = agent.write_all(HANDSHAKE).await.is_ok()
         && matches!(timeout(GREETING, agent.read_exact(&mut reply)).await, Ok(Ok(_)))
@@ -341,14 +341,14 @@ mod tests {
         let remembered = BTreeMap::from([("a".to_string(), 5005), ("b".to_string(), 5006)]);
         assert_eq!(ide_port("b", &remembered, &[]), Some(5006));
         assert_eq!(ide_port("a", &remembered, &[5006]), Some(5005));
-        // Ein neuer Workload nimmt keinen Port, den ein anderer hat, auch wenn der gerade nicht läuft.
+        // A new workload doesn't take a port another one has, even if that one isn't running right now.
         assert_eq!(ide_port("c", &remembered, &[]), Some(5007));
         assert_eq!(ide_port("c", &BTreeMap::new(), &[5005]), Some(5006));
         let full: BTreeMap<String, u16> = (0..IDE_PORTS).map(|i| (format!("w{i}"), FIRST_IDE_PORT + i)).collect();
-        assert_eq!(ide_port("neu", &full, &[]), None);
+        assert_eq!(ide_port("new", &full, &[]), None);
     }
 
-    /// Eine Brücke zu `ide` und `agent`, deren Forward steht.
+    /// A bridge to `ide` and `agent` whose forward is up.
     fn link(ide: u16, agent: u16) -> Link {
         let key = Key::new(Owner::Debug, "ctx|ns|deployment/app");
         let (events, _) = broadcast::channel(4);
@@ -371,7 +371,7 @@ mod tests {
             let mut reply = [0u8; 14];
             s.read_exact(&mut reply).await.unwrap();
             s.write_all(b"ping").await.unwrap();
-            // Die Verbindung bleibt offen, wie bei einer IDE in der Sitzung.
+            // The connection stays open, like with an IDE in the session.
             (reply, s)
         });
         let agent_side = tokio::spawn(async move {
@@ -383,10 +383,10 @@ mod tests {
             s.read_exact(&mut ping).await.unwrap();
             (hello, ping)
         });
-        let Attach::Linked(mut i, mut a) = attach(&link(ide_port, agent_port)).await else { panic!("nicht verbunden") };
+        let Attach::Linked(mut i, mut a) = attach(&link(ide_port, agent_port)).await else { panic!("not connected") };
         let (reply, _ide_stream) = ide_side.await.unwrap();
         assert_eq!(&reply, HANDSHAKE);
-        // Was die IDE nach dem Gruß schickt, kommt beim Agenten an.
+        // What the IDE sends after the greeting arrives at the agent.
         let pipe = tokio::spawn(async move {
             let (mut i_in, mut i_out) = i.split();
             let (mut a_in, mut a_out) = a.split();
@@ -416,24 +416,24 @@ mod tests {
         let ide_side = tokio::spawn(async move {
             let (mut s, _) = ide.accept().await.unwrap();
             s.write_all(HANDSHAKE).await.unwrap();
-            // ocdeck schließt die Verbindung, ohne zu antworten.
+            // ocdeck closes the connection without answering.
             let mut rest = Vec::new();
             s.read_to_end(&mut rest).await.unwrap();
             rest
         });
-        // Nimmt an wie `oc port-forward`, aber niemand antwortet.
+        // Accepts like `oc port-forward`, but nobody answers.
         let held = tokio::spawn(async move { agent.accept().await.map(|(s, _)| s) });
         assert!(matches!(attach(&link(ide_port, agent_port)).await, Attach::AgentSilent));
         assert!(ide_side.await.unwrap().is_empty());
         drop(held);
     }
 
-    /// Auch andere Fenster erfahren, wenn eine Sitzung beginnt oder endet.
+    /// Other windows also learn when a session begins or ends.
     #[tokio::test]
     async fn starting_and_ending_a_session_is_announced() {
         let (events, mut seen) = broadcast::channel(256);
-        // Ein `oc`, das es nicht gibt: Der Forward scheitert, die Sitzung besteht trotzdem.
-        let oc = Arc::new(Oc::new("/gibt/es/nicht/oc".into(), events.clone()));
+        // An `oc` that doesn't exist. The forward fails, but the session still exists.
+        let oc = Arc::new(Oc::new("/does/not/exist/oc".into(), events.clone()));
         let forwards = ForwardManager::new(oc, events.clone());
         let dir = crate::disk::TempDir::new("debug");
         let settings = SettingsStore::load(&dir).unwrap();
@@ -443,7 +443,7 @@ mod tests {
 
         sessions.connect(&forwards, &settings, &w).unwrap();
         assert_eq!(announced(), 1);
-        // Schon verbunden: Es ändert sich nichts.
+        // Connected already, so nothing changes.
         sessions.connect(&forwards, &settings, &w).unwrap();
         assert_eq!(announced(), 0);
         sessions.disconnect(&forwards, &w).await;
@@ -455,7 +455,7 @@ mod tests {
     async fn nothing_happens_before_the_forward_stands() {
         let (ide, ide_port) = listener().await;
         let mut l = link(ide_port, 1);
-        l.forwards = States::with_active(&Key::new(Owner::Debug, "anderer"));
+        l.forwards = States::with_active(&Key::new(Owner::Debug, "other"));
         assert!(matches!(attach(&l).await, Attach::NotReady));
         assert!(timeout(Duration::from_millis(100), ide.accept()).await.is_err());
     }

@@ -1,9 +1,9 @@
-//! Gespeicherte Port-Forward-Profile.
+//! Saved port forward profiles.
 //!
-//! Ein Profil gehört zu einem Kontext und einem Namespace und bündelt mehrere Forwards.
-//! Ziel eines Forwards ist ein Service oder Deployment, kein Pod-Name: Pods heißen nach
-//! jedem Rollout anders. Ein Forward kann stattdessen auf eine Adresse außerhalb zeigen,
-//! die nur vom Cluster aus erreichbar ist; dann nennt `target` den Pod, über den es läuft.
+//! A profile belongs to a context and a namespace and groups several forwards. The target of a
+//! forward is a Service or Deployment, not a pod name, because pods get a new name with every
+//! rollout. A forward can point to an external address instead, one that can only be reached from
+//! the cluster. Then `target` names the pod the connection goes through.
 
 use std::path::Path;
 
@@ -18,16 +18,16 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Forward {
     pub id: String,
-    /// z. B. `svc/postgres` oder `deploy/payment-api`.
+    /// For example `svc/postgres` or `deploy/payment-api`.
     pub target: String,
     pub remote_port: u16,
     pub local_port: u16,
-    /// Zeile für die application.properties. `{port}` wird durch den lokalen Port ersetzt,
-    /// `{secret:name/schlüssel}` und `{configmap:name/schlüssel}` durch Werte aus dem Namespace.
+    /// Line for the application.properties. `{port}` is replaced by the local port,
+    /// `{secret:name/key}` and `{configmap:name/key}` by values from the namespace.
     #[serde(default)]
     pub property: String,
-    /// Adresse außerhalb (IP oder Hostname, wie der Pod sie sieht). Leer bei einem gewöhnlichen Forward.
-    /// Gesetzt heißt: `target` ist der Pod, über den die Verbindung läuft, `remote_port` der Port an dieser Adresse.
+    /// External address (IP or host name, as the pod sees it). Empty for an ordinary forward.
+    /// When set, `target` is the pod the connection goes through and `remote_port` the port at this address.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host: String,
 }
@@ -39,7 +39,7 @@ pub struct Profile {
     pub context: String,
     pub namespace: String,
     pub forwards: Vec<Forward>,
-    /// Datei, in die der Properties-Block beim Start geschrieben wird (leer = keine).
+    /// File the properties block is written to on start (empty means none).
     #[serde(default)]
     pub properties_file: String,
 }
@@ -79,8 +79,8 @@ impl Default for FileFormat {
     }
 }
 
-/// IPv4-Adresse oder Hostname. Der Wert landet in einem Befehl, der im Pod läuft; erlaubt sind deshalb nur
-/// Buchstaben, Ziffern, Punkt und Bindestrich.
+/// IPv4 address or host name. The value ends up in a command that runs in the pod, so only letters,
+/// digits, dot and hyphen are allowed.
 pub fn valid_host(s: &str) -> bool {
     let edge = |c: char| c.is_ascii_alphanumeric();
     !s.is_empty()
@@ -92,7 +92,7 @@ pub fn valid_host(s: &str) -> bool {
 }
 
 impl Forward {
-    /// Wohin der Forward führt, so wie es der Nutzer liest: `svc/postgres` oder `10.20.30.40:1521`.
+    /// Where the forward leads, the way the user reads it, like `svc/postgres` or `10.20.30.40:1521`.
     pub fn label(&self) -> String {
         if self.host.is_empty() {
             self.target.clone()
@@ -101,7 +101,7 @@ impl Forward {
         }
     }
 
-    /// Die fertige Property-Zeile mit eingesetztem lokalem Port.
+    /// The finished property line with the local port filled in.
     pub fn rendered_property(&self) -> Option<String> {
         let line = self.property.trim();
         (!line.is_empty()).then(|| line.replace("{port}", &self.local_port.to_string()))
@@ -109,21 +109,21 @@ impl Forward {
 }
 
 impl Profile {
-    /// Block für die application.properties mit eingesetzten Ports.
-    /// Platzhalter für Secrets und ConfigMaps bleiben stehen; `props::resolve` füllt sie.
+    /// Block for the application.properties with the ports filled in.
+    /// Placeholders for Secrets and ConfigMaps stay. `props::resolve` fills them.
     pub fn properties(&self) -> String {
         self.forwards.iter().filter_map(Forward::rendered_property).collect::<Vec<_>>().join("\n")
     }
 }
 
-/// Ein Profil, wie die Oberfläche es zeigt.
+/// A profile as the UI shows it.
 #[derive(Serialize, Deserialize)]
 pub struct ProfileView {
     #[serde(flatten)]
     pub profile: Profile,
-    /// Der Block für die application.properties; Platzhalter für Secrets und ConfigMaps stehen noch darin.
+    /// The block for the application.properties. Placeholders for Secrets and ConfigMaps are still in it.
     pub properties: String,
-    /// Es gibt solche Platzhalter; erst der Cluster füllt sie.
+    /// There are such placeholders. Only the cluster can fill them.
     pub needs_cluster: bool,
 }
 
@@ -135,7 +135,7 @@ impl From<Profile> for ProfileView {
     }
 }
 
-/// Ein gestartetes Profil, dazu wohin die Properties-Datei geschrieben wurde oder warum nicht.
+/// A started profile, with where the properties file was written or why not.
 #[derive(Serialize, Deserialize)]
 pub struct Started {
     #[serde(flatten)]
@@ -149,16 +149,16 @@ pub struct Started {
 fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
     let name = input.name.trim().to_string();
     if name.is_empty() {
-        return Err(Error::invalid("Das Profil braucht einen Namen."));
+        return Err(Error::invalid("The profile needs a name."));
     }
     if name.chars().count() > 80 {
-        return Err(Error::invalid("Der Name ist zu lang (höchstens 80 Zeichen)."));
+        return Err(Error::invalid("The name is too long (at most 80 characters)."));
     }
     if !valid_context(&input.context) {
-        return Err(Error::invalid("Bitte einen Cluster-Kontext wählen."));
+        return Err(Error::invalid("Pick a cluster context."));
     }
     if !valid_namespace(&input.namespace) {
-        return Err(Error::invalid(format!("„{}“ ist kein gültiger Namespace.", input.namespace)));
+        return Err(Error::invalid(format!("“{}” is not a valid namespace.", input.namespace)));
     }
     let mut forwards = Vec::with_capacity(input.forwards.len());
     for f in input.forwards {
@@ -166,26 +166,26 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
         let host = f.host.trim().to_string();
         if !host.is_empty() {
             if host.contains(':') {
-                return Err(Error::invalid(format!("„{host}“: Bitte nur die Adresse eintragen, der Port steht daneben. IPv6-Adressen gehen nicht.")));
+                return Err(Error::invalid(format!("Enter only the address in “{host}”. The port has its own field. IPv6 addresses don't work.")));
             }
             if !valid_host(&host) {
-                return Err(Error::invalid(format!("„{host}“ ist keine gültige Adresse. Erwartet wird eine IP wie 10.20.30.40 oder ein Hostname.")));
+                return Err(Error::invalid(format!("“{host}” is not a valid address. Expected an IP like 10.20.30.40 or a host name.")));
             }
             if ForwardTarget::parse(&target).is_none() {
-                return Err(Error::invalid(format!("{host}: Bitte angeben, über welchen Pod es läuft, z. B. deploy/payment-api.")));
+                return Err(Error::invalid(format!("Say which pod the connection to {host} goes through, for example deploy/payment-api.")));
             }
         } else if ForwardTarget::parse(&target).is_none() {
-            return Err(Error::invalid(format!("„{target}“ ist kein gültiges Ziel. Erwartet wird z. B. svc/postgres oder deploy/payment-api.")));
+            return Err(Error::invalid(format!("“{target}” is not a valid target. Expected something like svc/postgres or deploy/payment-api.")));
         }
         let target_label = if host.is_empty() { &target } else { &host };
         if f.remote_port == 0 || f.local_port == 0 {
-            return Err(Error::invalid(format!("{target_label}: Ports müssen zwischen 1 und 65535 liegen.")));
+            return Err(Error::invalid(format!("The ports of {target_label} must be between 1 and 65535.")));
         }
         if forwards.iter().any(|o: &Forward| o.local_port == f.local_port) {
-            return Err(Error::invalid(format!("Der lokale Port {} kommt in diesem Profil doppelt vor.", f.local_port)));
+            return Err(Error::invalid(format!("The local port {} is used twice in this profile.", f.local_port)));
         }
         if f.property.contains('\n') {
-            return Err(Error::invalid(format!("{target_label}: Die Property muss in einer Zeile stehen.")));
+            return Err(Error::invalid(format!("The property of {target_label} must be a single line.")));
         }
         props::lookups(&f.property)?;
         forwards.push(Forward {
@@ -200,7 +200,7 @@ fn build(id: String, input: ProfileInput) -> Result<Profile, Error> {
     let properties_file = input.properties_file.trim().to_string();
     if !properties_file.is_empty() {
         if properties_file.chars().count() > 1024 || properties_file.chars().any(char::is_control) {
-            return Err(Error::invalid("Der Pfad der Properties-Datei ist ungültig."));
+            return Err(Error::invalid("The path of the properties file is invalid."));
         }
         props::expand_path(&properties_file)?;
     }
@@ -214,7 +214,7 @@ fn new_id() -> String {
 pub struct Store(JsonFile<FileFormat>);
 
 impl Store {
-    /// Lädt die Profile aus `dir`. Eine fehlende Datei bedeutet: noch keine Profile.
+    /// Loads the profiles from `dir`. A missing file means no profiles yet.
     pub fn load(dir: &Path) -> Result<Self, Error> {
         JsonFile::load(dir.join("profiles.json")).map(Self)
     }
@@ -256,7 +256,7 @@ impl Store {
 }
 
 fn missing() -> Error {
-    Error::missing("Dieses Profil gibt es nicht (mehr).")
+    Error::missing("This profile doesn't exist (any more).")
 }
 
 #[cfg(test)]
@@ -316,8 +316,8 @@ mod tests {
         assert!(build("p".into(), input(vec![fw("svc/a", 80, 0, "")])).is_err());
         let dup = build("p".into(), input(vec![fw("svc/a", 80, 8080, ""), fw("svc/b", 80, 8080, "")]));
         assert!(dup.unwrap_err().message.contains("8080"));
-        assert!(build("p".into(), input(vec![fw("svc/a", 80, 8080, "pw={secret:kaputt}")])).is_err());
-        assert!(build("p".into(), ProfileInput { properties_file: "relativ.properties".into(), ..input(vec![]) }).is_err());
+        assert!(build("p".into(), input(vec![fw("svc/a", 80, 8080, "pw={secret:broken}")])).is_err());
+        assert!(build("p".into(), ProfileInput { properties_file: "relative.properties".into(), ..input(vec![]) }).is_err());
         let with_file = build("p".into(), ProfileInput { properties_file: " ~/x/app.properties ".into(), ..input(vec![]) });
         assert_eq!(with_file.unwrap().properties_file, "~/x/app.properties");
     }
@@ -329,12 +329,12 @@ mod tests {
         assert_eq!(p.forwards[0].label(), "10.20.30.40:1521");
         assert_eq!(p.properties(), "db.url=jdbc:oracle:thin:@localhost:11521/X");
         assert!(build("p".into(), input(vec![ext("db.partner.example", "pod/toolbox-1", 5432, 15432)])).is_ok());
-        // Ohne Pod geht es nicht, und die Adresse darf nichts enthalten, was eine Shell anders lesen könnte.
-        assert!(build("p".into(), input(vec![ext("10.20.30.40", "", 1521, 11521)])).unwrap_err().message.contains("über welchen Pod"));
+        // It doesn't work without a pod, and the address must contain nothing a shell could read differently.
+        assert!(build("p".into(), input(vec![ext("10.20.30.40", "", 1521, 11521)])).unwrap_err().message.contains("which pod"));
         for bad in ["10.0.0.1;id", "a b", "$(id)", "-x", "x-", "a..b", "host:1521", "[::1]", "a/b", "a'b"] {
             assert!(build("p".into(), input(vec![ext(bad, "deploy/x", 80, 8080)])).is_err(), "{bad}");
         }
-        // Gewöhnliche Forwards behalten ihr Dateiformat: kein leeres Feld.
+        // Ordinary forwards keep their file format, with no empty field.
         let plain = build("p".into(), input(vec![fw("svc/a", 80, 8080, "")])).unwrap();
         assert_eq!(plain.forwards[0].label(), "svc/a");
         assert!(!serde_json::to_string(&plain).unwrap().contains("host"));
@@ -356,7 +356,7 @@ mod tests {
 
         let reloaded = Store::load(&dir).unwrap();
         assert_eq!(reloaded.list(), vec![updated]);
-        assert_eq!(reloaded.update("gibt-es-nicht", input(vec![])).unwrap_err().kind, ErrorKind::Missing);
+        assert_eq!(reloaded.update("does-not-exist", input(vec![])).unwrap_err().kind, ErrorKind::Missing);
         reloaded.delete(&created.id).unwrap();
         assert_eq!(reloaded.delete(&created.id).unwrap_err().kind, ErrorKind::Missing);
         assert!(Store::load(&dir).unwrap().list().is_empty());
@@ -367,15 +367,15 @@ mod tests {
         let dir = TempDir::new("profiles-reject");
         let store = Store::load(&dir).unwrap();
         let created = store.create(input(vec![fw("svc/postgres", 5432, 5432, "")])).unwrap();
-        assert!(store.update(&created.id, input(vec![fw("kaputt", 1, 1, "")])).is_err());
+        assert!(store.update(&created.id, input(vec![fw("broken", 1, 1, "")])).is_err());
         assert_eq!(Store::load(&dir).unwrap().list(), vec![created]);
     }
 
     #[test]
     fn a_damaged_file_is_reported_instead_of_overwritten() {
         let dir = TempDir::new("profiles-damaged");
-        fs::write(dir.join("profiles.json"), "{ kaputt").unwrap();
-        assert!(Store::load(&dir).err().unwrap().message.contains("beschädigt"));
-        assert_eq!(fs::read_to_string(dir.join("profiles.json")).unwrap(), "{ kaputt");
+        fs::write(dir.join("profiles.json"), "{ broken").unwrap();
+        assert!(Store::load(&dir).err().unwrap().message.contains("is damaged"));
+        assert_eq!(fs::read_to_string(dir.join("profiles.json")).unwrap(), "{ broken");
     }
 }

@@ -1,17 +1,16 @@
-//! Namen aus dem Cluster für die lokale App, etwa die Broker von Kafka.
+//! Names from the cluster for the local app, for example the Kafka brokers.
 //!
-//! Kafka nennt dem Client nach dem ersten Kontakt die Adressen seiner Broker
-//! (`kafka-0.kafka-brokers.ns.svc:9093`), und der Client verbindet sich direkt dorthin. Auf dem
-//! Rechner gibt es diese Namen nicht, und ein Umschreiben auf `localhost` scheitert bei TLS an der
-//! Prüfung des Namens. Deshalb behält die App die Namen: Ein kleiner Java-Agent
-//! (`agent/OcdeckHosts.java`) lässt ihre JVM genau diese Namen auf Adressen auf dem Rechner auflösen,
-//! alle anderen wie immer. Dort nimmt ocdeck am selben Port an und reicht die Verbindung
-//! unverändert an den Forward zum Service oder Pod weiter. TLS bleibt Ende zu Ende, mitsamt der
-//! Prüfung des Namens.
+//! After the first contact, Kafka tells the client the addresses of its brokers
+//! (`kafka-0.kafka-brokers.ns.svc:9093`), and the client connects to them directly. These names
+//! don't exist on the machine, and rewriting them to `localhost` fails the name check with TLS. So
+//! the app keeps the names. A small Java agent (`agent/OcdeckHosts.java`) makes its JVM resolve
+//! exactly these names to addresses on the machine, and all others as usual. ocdeck accepts there
+//! on the same port and passes the connection on unchanged to the forward to the Service or pod.
+//! TLS stays end to end, including the name check.
 //!
-//! Jedes Ziel bekommt eine eigene Adresse unter 127.0.0.0/8, abgeleitet aus dem lokalen Port seines
-//! Forwards. Wo das nicht geht (macOS kennt ohne Einrichtung nur 127.0.0.1), teilen sich alle
-//! 127.0.0.1, und ocdeck erkennt das Ziel am Namen im TLS-Handshake (SNI).
+//! Every target gets its own address under 127.0.0.0/8, derived from the local port of its
+//! forward. Where that doesn't work (macOS only knows 127.0.0.1 without setup), all share
+//! 127.0.0.1, and ocdeck tells the target by the name in the TLS handshake (SNI).
 
 use std::{
     collections::HashMap,
@@ -28,7 +27,7 @@ use tokio::{
 
 use crate::local::HostRoute;
 
-/// Die übersetzten Klassen des Agenten (siehe `agent/`), mit Pfad im Jar.
+/// The agent's compiled classes (see `agent/`), with their path in the jar.
 const CLASSES: &[(&str, &[u8])] = &[
     ("OcdeckHosts.class", include_bytes!("../agent/OcdeckHosts.class")),
     ("OcdeckHosts$1.class", include_bytes!("../agent/OcdeckHosts$1.class")),
@@ -37,24 +36,24 @@ const CLASSES: &[(&str, &[u8])] = &[
     ("OcdeckResolver$1.class", include_bytes!("../agent/OcdeckResolver$1.class")),
 ];
 const MANIFEST: &str = "Manifest-Version: 1.0\r\nPremain-Class: OcdeckHosts\r\n\r\n";
-/// Ab Java 18 findet der ServiceLoader die Auflösung hierüber.
+/// From Java 18 on, the ServiceLoader finds the resolver through this.
 const SERVICE: (&str, &str) = ("META-INF/services/java.net.spi.InetAddressResolverProvider", "OcdeckResolver\n");
 
-/// So lange wartet ocdeck auf den Anfang des TLS-Handshakes, um das Ziel zu erkennen.
+/// How long ocdeck waits for the start of the TLS handshake to tell the target.
 const HELLO_WAIT: Duration = Duration::from_secs(3);
-/// `sni` liest den ersten TLS-Record: 5 Bytes Kopf und höchstens 16 KB Inhalt (RFC 8446, 5.1).
+/// `sni` reads the first TLS record, which is a 5 byte header and at most 16 KB of content (RFC 8446, 5.1).
 const HELLO_MAX: usize = 5 + (1 << 14);
 
-/// Das Jar des Agenten.
+/// The agent's jar.
 pub fn agent_jar() -> Vec<u8> {
     let mut entries: Vec<(&str, &[u8])> = vec![("META-INF/MANIFEST.MF", MANIFEST.as_bytes()), (SERVICE.0, SERVICE.1.as_bytes())];
     entries.extend(CLASSES.iter().copied());
     zip(&entries)
 }
 
-/// Ein Zip ohne Kompression, mit festem Datum: Gleicher Inhalt gibt gleiche Bytes.
+/// A zip without compression, with a fixed date, so the same content gives the same bytes.
 fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    // 1.1.2000, 00:00
+    // 1 January 2000, 00:00
     const TIME: u16 = 0;
     const DATE: u16 = (20 << 9) | (1 << 5) | 1;
     let mut out = Vec::new();
@@ -65,23 +64,23 @@ fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let header = |out: &mut Vec<u8>, central: bool| {
             out.extend_from_slice(if central { &[0x50, 0x4b, 0x01, 0x02] } else { &[0x50, 0x4b, 0x03, 0x04] });
             if central {
-                out.extend_from_slice(&20u16.to_le_bytes()); // erstellt mit
+                out.extend_from_slice(&20u16.to_le_bytes()); // made by
             }
-            out.extend_from_slice(&20u16.to_le_bytes()); // braucht Version 2.0
-            out.extend_from_slice(&0x0800u16.to_le_bytes()); // Namen in UTF-8
-            out.extend_from_slice(&0u16.to_le_bytes()); // gespeichert, nicht komprimiert
+            out.extend_from_slice(&20u16.to_le_bytes()); // needs version 2.0
+            out.extend_from_slice(&0x0800u16.to_le_bytes()); // names in UTF-8
+            out.extend_from_slice(&0u16.to_le_bytes()); // stored, not compressed
             out.extend_from_slice(&TIME.to_le_bytes());
             out.extend_from_slice(&DATE.to_le_bytes());
             out.extend_from_slice(&crc.to_le_bytes());
             out.extend_from_slice(&(data.len() as u32).to_le_bytes());
             out.extend_from_slice(&(data.len() as u32).to_le_bytes());
             out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes()); // kein Zusatzfeld
+            out.extend_from_slice(&0u16.to_le_bytes()); // no extra field
             if central {
-                out.extend_from_slice(&0u16.to_le_bytes()); // kein Kommentar
-                out.extend_from_slice(&0u16.to_le_bytes()); // Datenträger
-                out.extend_from_slice(&0u16.to_le_bytes()); // interne Attribute
-                out.extend_from_slice(&0u32.to_le_bytes()); // externe Attribute
+                out.extend_from_slice(&0u16.to_le_bytes()); // no comment
+                out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+                out.extend_from_slice(&0u16.to_le_bytes()); // internal attributes
+                out.extend_from_slice(&0u32.to_le_bytes()); // external attributes
                 out.extend_from_slice(&offset.to_le_bytes());
             }
             out.extend_from_slice(name.as_bytes());
@@ -112,8 +111,8 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Lassen sich weitere Adressen unter 127.0.0.0/8 belegen? Linux und Windows ja, macOS nur nach
-/// Einrichtung. `OCDECK_SHARED_LOOPBACK` erzwingt das Verhalten von macOS (für die Tests).
+/// Can more addresses under 127.0.0.0/8 be used? Yes on Linux and Windows, on macOS only after
+/// setup. `OCDECK_SHARED_LOOPBACK` forces the macOS behavior (for the tests).
 pub fn distinct_loopback() -> bool {
     static ANSWER: OnceLock<bool> = OnceLock::new();
     *ANSWER.get_or_init(|| {
@@ -121,8 +120,8 @@ pub fn distinct_loopback() -> bool {
     })
 }
 
-/// Die Adresse auf dem Rechner für ein Ziel: aus dem lokalen Port seines Forwards, also eindeutig
-/// und über Neustarts gleich (die Ports merkt sich ocdeck).
+/// The address on the machine for a target. It comes from the local port of its forward, so it is
+/// unique and stays the same across restarts (ocdeck remembers the ports).
 fn ip_for(local_port: u16, distinct: bool) -> Ipv4Addr {
     let [hi, lo] = local_port.to_be_bytes();
     if !distinct || (hi == 0 && lo <= 1) {
@@ -131,9 +130,9 @@ fn ip_for(local_port: u16, distinct: bool) -> Ipv4Addr {
     Ipv4Addr::new(127, 0, hi, lo)
 }
 
-/// Die Adresse auf dem Rechner je Name, in der Reihenfolge von `routes`. Ein Name löst sich nur
-/// auf eine Adresse auf: Steht er mit mehreren Ports da (Kafka mit und ohne TLS), gilt für alle
-/// die des ersten.
+/// The address on the machine per name, in the order of `routes`. A name resolves to one address
+/// only. If it comes with several ports (Kafka with and without TLS), the first one's address
+/// applies to all.
 fn addresses(routes: &[HostRoute], distinct: bool) -> Vec<(&str, Ipv4Addr)> {
     let mut out: Vec<(&str, Ipv4Addr)> = Vec::new();
     for r in routes {
@@ -144,16 +143,16 @@ fn addresses(routes: &[HostRoute], distinct: bool) -> Vec<(&str, Ipv4Addr)> {
     out
 }
 
-/// Die Datei für den Agenten, Zeilen wie in /etc/hosts.
+/// The file for the agent, with lines as in /etc/hosts.
 pub fn hosts_file(routes: &[HostRoute], distinct: bool) -> String {
-    let mut out = String::from("# Von ocdeck geschrieben: Namen aus dem Cluster, die der Agent auf den Rechner zeigen lässt.\n");
+    let mut out = String::from("# Written by ocdeck. Names from the cluster that the agent points to this machine.\n");
     for (host, ip) in addresses(routes, distinct) {
         out.push_str(&format!("{ip} {host}\n"));
     }
     out
 }
 
-/// Wo ocdeck für diese Namen annimmt: je Name und Port die Adresse aus `hosts_file` mit dem Ziel.
+/// Where ocdeck accepts for these names. Per name and port, the address from `hosts_file` with the target.
 pub fn listeners(routes: &[HostRoute], distinct: bool) -> Vec<(SocketAddrV4, Target)> {
     let addresses = addresses(routes, distinct);
     routes
@@ -166,10 +165,10 @@ pub fn listeners(routes: &[HostRoute], distinct: bool) -> Vec<(SocketAddrV4, Tar
         .collect()
 }
 
-/// Der Name aus dem TLS-ClientHello (SNI), sobald er vollständig da ist. `Err(())`: Das ist kein
-/// TLS-Handshake oder er enthält keinen Namen; `Ok(None)`: Es fehlen noch Bytes.
+/// The name from the TLS ClientHello (SNI), once it is complete. `Err(())` means this is no TLS
+/// handshake or it contains no name. `Ok(None)` means bytes are still missing.
 fn sni(buf: &[u8]) -> Result<Option<String>, ()> {
-    // TLS-Record: Typ 22 (Handshake), Version, Länge.
+    // TLS record with type 22 (handshake), version, length.
     if buf.is_empty() {
         return Ok(None);
     }
@@ -184,7 +183,7 @@ fn sni(buf: &[u8]) -> Result<Option<String>, ()> {
         return Ok(None);
     }
     let mut r = Reader { buf: &buf[5..5 + len], pos: 0 };
-    // Handshake: Typ 1 (ClientHello), Länge (3 Bytes), Version, Zufall, Session, Cipher, Kompression.
+    // Handshake with type 1 (ClientHello), length (3 bytes), version, random, session, cipher, compression.
     if r.u8()? != 1 {
         return Err(());
     }
@@ -205,7 +204,7 @@ fn sni(buf: &[u8]) -> Result<Option<String>, ()> {
             r.skip(n)?;
             continue;
         }
-        // server_name: Listenlänge, dann Einträge (Typ 0 = Hostname, Länge, Name).
+        // server_name has the list length, then entries (type 0 = host name, length, name).
         let list_end = r.pos + 2 + usize::from(r.u16()?);
         while r.pos + 3 <= list_end {
             let name_type = r.u8()?;
@@ -243,9 +242,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Ein Ziel an einer Adresse: der Name, wie ihn die App benutzt, und der lokale Port des Forwards.
-/// `pod`: Das Ziel ist ein einzelner Pod (ein Broker). Ohne Namen im Handshake geht eine Verbindung
-/// an einen Service, denn der erste Kontakt (Bootstrap) kann jeden Broker treffen.
+/// A target at an address. The name as the app uses it, and the local port of the forward.
+/// `pod` means the target is a single pod (a broker). Without a name in the handshake, a connection
+/// goes to a Service, because the first contact (bootstrap) can hit any broker.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Target {
     pub pod: bool,
@@ -253,8 +252,8 @@ pub struct Target {
     pub forward_port: u16,
 }
 
-/// Welcher Forward eine Verbindung bekommt: der zum Namen aus dem Handshake, sonst ein Service,
-/// sonst der erste.
+/// Which forward gets a connection. The one for the name from the handshake, otherwise a Service,
+/// otherwise the first.
 fn pick(targets: &[Target], host: Option<&str>) -> Option<u16> {
     let host = host.map(|h| h.trim_end_matches('.').to_ascii_lowercase());
     host.and_then(|h| targets.iter().find(|t| t.host == h))
@@ -263,15 +262,15 @@ fn pick(targets: &[Target], host: Option<&str>) -> Option<u16> {
         .map(|t| t.forward_port)
 }
 
-/// Die Adressen, an denen ocdeck für die lokalen Starts annimmt.
+/// The addresses where ocdeck accepts for the local runs.
 #[derive(Default)]
 pub struct Routers {
     open: Mutex<HashMap<SocketAddrV4, (Arc<RwLock<Vec<Target>>>, JoinHandle<()>)>>,
 }
 
 impl Routers {
-    /// Bringt die Adressen auf den gewünschten Stand: neue öffnen, bestehende anpassen, übrige schließen.
-    /// Gibt zurück, welche sich nicht öffnen ließen.
+    /// Brings the addresses to the wanted state. Opens new ones, adjusts existing ones, closes the rest.
+    /// Returns those that could not be opened.
     pub fn sync(&self, wanted: HashMap<SocketAddrV4, Vec<Target>>) -> Vec<String> {
         let mut problems = Vec::new();
         let mut open = self.open.lock().unwrap();
@@ -292,7 +291,7 @@ impl Routers {
             let listener = match std::net::TcpListener::bind(addr).and_then(|l| l.set_nonblocking(true).map(|_| l)) {
                 Ok(l) => l,
                 Err(e) => {
-                    problems.push(format!("{addr} lässt sich auf dem Rechner nicht öffnen ({e}). Läuft dort schon etwas, etwa ein lokales Kafka?"));
+                    problems.push(format!("Can't open {addr} on this machine ({e}). Is something already running there, like a local Kafka?"));
                     continue;
                 }
             };
@@ -319,14 +318,14 @@ impl Drop for Routers {
     }
 }
 
-/// Nimmt an einer Adresse an. Wer die Aufgabe abbricht (`sync`), beendet auch ihre Verbindungen.
+/// Accepts at an address. Cancelling the task (`sync`) also ends its connections.
 async fn serve(listener: TcpListener, targets: Arc<RwLock<Vec<Target>>>) {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                // Nimmt die Adresse nichts mehr an, endet die Aufgabe, und `sync` kann sie neu öffnen;
-                // die offenen Verbindungen sollen das nicht mitreißen.
+                // If the address accepts nothing any more, the task ends and `sync` can open it again.
+                // The open connections should not go down with it.
                 let Ok((socket, _)) = accepted else {
                     connections.detach_all();
                     return;
@@ -336,19 +335,19 @@ async fn serve(listener: TcpListener, targets: Arc<RwLock<Vec<Target>>>) {
                     let _ = pass_on(socket, &targets).await;
                 });
             }
-            // Fertige Verbindungen abräumen, damit die Liste nicht wächst.
+            // Clean up finished connections so the list doesn't grow.
             Some(_) = connections.join_next() => {}
         }
     }
 }
 
-/// Eine Verbindung: den Anfang lesen (bei TLS bis zum Namen), dann zum passenden Forward durchreichen.
+/// One connection. Reads the start (with TLS up to the name), then passes it on to the matching forward.
 async fn pass_on(mut socket: TcpStream, targets: &RwLock<Vec<Target>>) -> std::io::Result<()> {
     let _ = socket.set_nodelay(true);
     let mut buf = Vec::with_capacity(2048);
     let mut host = None;
     let deadline = tokio::time::Instant::now() + HELLO_WAIT;
-    // Kafka spricht zuerst; bleibt der Client still, geht es ohne Namen weiter.
+    // Kafka talks first. If the client stays silent, go on without a name.
     loop {
         match sni(&buf) {
             Ok(Some(h)) => {
@@ -384,15 +383,15 @@ mod tests {
     use super::*;
     use crate::local::Link;
 
-    /// Ein ClientHello, wie ihn eine JVM schickt, gekürzt auf das Nötige.
+    /// A ClientHello as a JVM sends it, cut down to what is needed.
     fn client_hello(host: Option<&str>) -> Vec<u8> {
         hello_with(host, &[])
     }
 
-    /// Wie `client_hello`, mit den Erweiterungen `more` hinter dem Namen.
+    /// Like `client_hello`, with the extensions `more` after the name.
     fn hello_with(host: Option<&str>, more: &[u8]) -> Vec<u8> {
         let mut ext = Vec::new();
-        // Eine andere Erweiterung vorweg (supported_versions).
+        // Another extension first (supported_versions).
         ext.extend_from_slice(&[0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]);
         if let Some(h) = host {
             let name = h.as_bytes();
@@ -407,7 +406,7 @@ mod tests {
         ext.extend_from_slice(more);
         let mut body = vec![0x03, 0x03];
         body.extend_from_slice(&[7u8; 32]);
-        body.push(0); // keine Session
+        body.push(0); // no session
         body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]);
         body.extend_from_slice(&[0x01, 0x00]);
         body.extend_from_slice(&(ext.len() as u16).to_be_bytes());
@@ -425,20 +424,20 @@ mod tests {
     fn the_name_comes_from_the_tls_handshake() {
         let hello = client_hello(Some("Kafka-0.kafka-brokers.orders-dev.svc"));
         assert_eq!(sni(&hello), Ok(Some("kafka-0.kafka-brokers.orders-dev.svc".into())));
-        // Unvollständig: weiter lesen.
+        // Incomplete, so keep reading.
         assert_eq!(sni(&hello[..3]), Ok(None));
         assert_eq!(sni(&hello[..hello.len() - 1]), Ok(None));
-        // Ohne Namen (etwa bei einer IP-Adresse) und ohne TLS (Kafka ohne Verschlüsselung).
+        // Without a name (for example with an IP address) and without TLS (Kafka without encryption).
         assert_eq!(sni(&client_hello(None)), Err(()));
         assert_eq!(sni(&[0, 0, 0, 20, 0, 18]), Err(()));
         assert_eq!(sni(&[]), Ok(None));
     }
 
-    /// Ein ClientHello, der einen ganzen Record füllt (etwa mit großen Schlüsseln) und in Stücken ankommt.
+    /// A ClientHello that fills a whole record (for example with large keys) and arrives in pieces.
     #[tokio::test]
     async fn the_name_is_found_in_a_hello_as_large_as_a_record() {
         let name = "kafka-0.kafka-brokers.ns.svc";
-        // Eine Erweiterung „padding“ (21), die den Record bis zum Rand füllt.
+        // A “padding” extension (21) that fills the record to the edge.
         let fill = HELLO_MAX - client_hello(Some(name)).len() - 4;
         let mut padding = vec![0x00, 0x15];
         padding.extend_from_slice(&(fill as u16).to_be_bytes());
@@ -461,7 +460,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let reached = tokio::time::timeout(Duration::from_secs(5), named.accept()).await;
-        assert!(reached.is_ok(), "die Verbindung ging nicht an den Forward ihres Namens");
+        assert!(reached.is_ok(), "the connection didn't go to the forward of its name");
         passing.abort();
     }
 
@@ -498,7 +497,7 @@ mod tests {
             HostRoute { host: "kafka.ns.svc".into(), port: 9092, link: link(9092, 15004) },
             HostRoute { host: "kafka.ns.svc".into(), port: 9093, link: link(9093, 15005) },
         ];
-        // Die JVM bekommt für den Namen eine Adresse; dort müssen beide Ports offen sein.
+        // The JVM gets one address for the name, and both ports must be open there.
         assert_eq!(hosts_file(&routes, true).matches("kafka.ns.svc").count(), 1);
         let ip = Ipv4Addr::new(127, 0, 58, 156);
         let target = |forward_port: u16| Target { pod: false, host: "kafka.ns.svc".into(), forward_port };
@@ -512,7 +511,7 @@ mod tests {
     fn the_agent_jar_is_a_valid_zip() {
         let jar = agent_jar();
         assert_eq!(&jar[..4], &[0x50, 0x4b, 0x03, 0x04]);
-        assert_eq!(jar, agent_jar(), "gleicher Inhalt, gleiche Bytes");
+        assert_eq!(jar, agent_jar(), "same content, same bytes");
         let text = String::from_utf8_lossy(&jar);
         assert!(text.contains("Premain-Class: OcdeckHosts"));
         assert!(text.contains("META-INF/services/java.net.spi.InetAddressResolverProvider"));
@@ -522,7 +521,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn java_reads_the_agent_jar() {
-        // Nur, wenn ein JDK da ist: `jar` muss das Archiv lesen können.
+        // Only if a JDK is there. `jar` must be able to read the archive.
         if std::process::Command::new("jar").arg("--version").output().is_err() {
             return;
         }
@@ -537,7 +536,7 @@ mod tests {
 
     #[tokio::test]
     async fn connections_reach_the_forward_of_their_name() {
-        // Zwei „Forwards“, die sich mit ihrem Namen melden.
+        // Two “forwards” that answer with their name.
         async fn echo_server(tag: &'static str) -> u16 {
             let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             let port = l.local_addr().unwrap().port();
@@ -549,8 +548,8 @@ mod tests {
                         let _ = s.read_exact(&mut first).await;
                         let _ = s.write_all(tag.as_bytes()).await;
                         let _ = s.shutdown().await;
-                        // Erst alles lesen, dann schließen: Mit ungelesenen Daten schickte das System
-                        // einen Reset, und Windows verwirft dann auch die Antwort davor.
+                        // Read everything first, then close. With unread data the system would send a
+                        // reset, and Windows then also drops the answer before it.
                         let mut rest = Vec::new();
                         let _ = s.read_to_end(&mut rest).await;
                     });
@@ -560,12 +559,12 @@ mod tests {
         }
         let bootstrap = echo_server("bootstrap").await;
         let broker = echo_server("broker").await;
-        // Ein dritter, der seine Verbindung offen hält.
+        // A third one that keeps its connection open.
         let hold = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let holding = hold.local_addr().unwrap().port();
         let held = tokio::spawn(async move { hold.accept().await.unwrap().0 });
-        // Wo es geht, an einer eigenen Adresse: So kommt der Test anderen nicht in die Quere. Einen
-        // eben freigegebenen Port kann ein anderer Test trotzdem erwischen; dann ein neuer Versuch.
+        // Where possible, at an address of its own, so the test doesn't get in the way of others.
+        // Another test can still grab a port that was released a moment ago. Then try again.
         let ip = if distinct_loopback() { Ipv4Addr::new(127, 0, 0, 3) } else { Ipv4Addr::LOCALHOST };
         let routers = Routers::default();
         let mut opened = None;
@@ -589,7 +588,7 @@ mod tests {
                 break;
             }
         }
-        let addr = opened.expect("keine freie Adresse für den Test");
+        let addr = opened.expect("no free address for the test");
         let ask = |bytes: Vec<u8>| async move {
             let mut s = TcpStream::connect(addr).await.unwrap();
             s.write_all(&bytes).await.unwrap();
@@ -599,13 +598,13 @@ mod tests {
         };
         assert_eq!(ask(client_hello(Some("kafka-bootstrap.ns.svc"))).await, "bootstrap");
         assert_eq!(ask(client_hello(Some("kafka-0.kafka-brokers.ns.svc"))).await, "broker");
-        // Ohne TLS (kein Name): an den Service, auch wenn der Pod zuerst genannt war.
+        // Without TLS (no name) it goes to the Service, even if the pod was named first.
         assert_eq!(ask(vec![0, 0, 0, 9]).await, "bootstrap");
-        // Belegt: Eine zweite Instanz meldet das Problem.
+        // Taken. A second instance reports the problem.
         let other = Routers::default();
         let again = other.sync(HashMap::from([(addr, vec![Target { pod: false, host: "x".into(), forward_port: broker }])]));
         assert_eq!(again.len(), 1, "{again:?}");
-        // Wird die Adresse geschlossen, enden auch ihre offenen Verbindungen.
+        // When the address is closed, its open connections end too.
         let mut open = TcpStream::connect(addr).await.unwrap();
         open.write_all(&client_hello(Some("kafka-1.kafka-brokers.ns.svc"))).await.unwrap();
         let _upstream = held.await.unwrap();

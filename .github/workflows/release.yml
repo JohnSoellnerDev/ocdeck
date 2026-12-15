@@ -1,7 +1,7 @@
 name: Release
 
-# Ein Tag wie v0.5.0 baut ocdeck für alle Ziele und legt dazu ein GitHub-Release an, wenn die Prüfungen
-# aus ci.yml für genau diesen Stand bestehen.
+# A tag like v0.5.0 builds ocdeck for all targets and creates a GitHub release for it, if the checks
+# from ci.yml pass for exactly this commit.
 on:
   push:
     tags: ['v*']
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   version:
-    name: Version prüfen
+    name: Check version
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -20,29 +20,29 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Tag und Cargo.toml vergleichen
+      - name: Compare tag and Cargo.toml
         id: check
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "ocdeck") | .version')
           if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "::error::Der Tag $GITHUB_REF_NAME passt nicht zur Version $version in Cargo.toml. Erwartet wird der Tag v$version, oder die Version in Cargo.toml wird angepasst."
+            echo "::error::The tag $GITHUB_REF_NAME does not match the version $version in Cargo.toml. Use the tag v$version, or change the version in Cargo.toml."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  # Zu den Prüfungen aus ci.yml gehört, dass ui/dist zum Quellcode passt: Darum bettet das Release die
-  # eingecheckte Oberfläche ein, statt sie neu zu bauen.
+  # The checks from ci.yml include that ui/dist matches the source. That is why the release embeds the
+  # committed UI instead of building it again.
   ci:
-    name: Prüfungen
+    name: Checks
     uses: ./.github/workflows/ci.yml
 
   build:
-    name: Bauen (${{ matrix.target }})
+    name: Build (${{ matrix.target }})
     needs: [version, ci]
     strategy:
       matrix:
         include:
-          # Ein älteres Ubuntu, damit das Programm auch mit einer älteren glibc läuft.
+          # An older Ubuntu, so the program also runs with an older glibc.
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
@@ -65,19 +65,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Bauen
+      - name: Build
         shell: bash
         run: cargo build --release --locked -p ocdeck --target "$TARGET"
-      - name: Packen (tar.gz)
+      - name: Package (tar.gz)
         if: runner.os != 'Windows'
         run: |
           name="ocdeck-$VERSION-$TARGET"
           mkdir "$name"
           cp "target/$TARGET/release/ocdeck" README.md LICENSE "$name/"
-          # Auf macOS sonst mit ._-Dateien für erweiterte Attribute.
+          # Otherwise macOS adds ._ files for extended attributes.
           COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
           echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
-      - name: Packen (zip)
+      - name: Package (zip)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -93,7 +93,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Release anlegen
+    name: Create release
     needs: [version, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -105,17 +105,17 @@ jobs:
           pattern: archive-*
           path: archives
           merge-multiple: true
-      - name: Prüfsummen
+      - name: Checksums
         working-directory: archives
         run: |
           sha256sum -- ocdeck-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - name: Release anlegen
+      - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          # Eine Version wie 1.0.0-rc.1 wird als Vorabversion veröffentlicht.
+          # A version like 1.0.0-rc.1 is published as a pre-release.
           prerelease=()
           if [[ "$VERSION" == *-* ]]; then
             prerelease=(--prerelease)

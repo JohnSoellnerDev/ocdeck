@@ -1,14 +1,14 @@
-# Zweiter Übungs-Namespace: ein Java-Dienst zum Debuggen und für die Log-Level, daneben Dienste,
-# die auf typische Weise nicht laufen. Daran prüfen die Tests die Diagnose.
+# Second practice namespace. A Java service to debug and to change log levels on, next to services
+# that fail to run in typical ways. The tests check the diagnosis against them.
 #
-# Die kaputten Dienste mit `replicas: 0` starten die Tests selbst und fahren sie danach wieder
-# herunter. Dauernd abstürzende Pods kosten den Rechner sonst ständig Arbeit, und jeder Pod belegt
-# eine inotify-Instanz des Hosts; sind die aufgebraucht, kann der Kubelet keine Logs mehr verfolgen.
+# The tests start the broken services with `replicas: 0` themselves and scale them down again
+# afterwards. Otherwise pods that keep crashing cost the machine work all the time, and every pod
+# takes an inotify instance of the host. Once those run out, the kubelet can no longer follow logs.
 apiVersion: v1
 kind: Namespace
 metadata: {name: orders-dev}
 ---
-# Pods ohne jede Ressourcen-Angabe (BestEffort) sind hier verboten; batch-export scheitert daran.
+# Pods without any resource settings (BestEffort) are not allowed here. batch-export fails on this.
 apiVersion: v1
 kind: ResourceQuota
 metadata: {name: no-besteffort, namespace: orders-dev}
@@ -31,7 +31,7 @@ data:
     import java.util.regex.Matcher;
     import java.util.regex.Pattern;
 
-    /** Übungsdienst: antwortet wie Spring Boot Actuator auf /actuator/loggers und loggt je nach Level. */
+    /** Demo service. Answers on /actuator/loggers like Spring Boot Actuator and logs according to the level. */
     public class Main {
         static final String NAME = System.getenv().getOrDefault("APP_NAME", "orders-api");
         static final Set<String> EXPOSED = exposure();
@@ -56,13 +56,13 @@ data:
             }
         }
 
-        /** Port aus einer Umgebungsvariablen, wie Spring Boot SERVER_PORT liest. */
+        /** Port from an environment variable, the way Spring Boot reads SERVER_PORT. */
         static int port(String variable, int fallback) {
             String value = System.getenv(variable);
             return value == null || value.isBlank() ? fallback : Integer.parseInt(value.trim());
         }
 
-        /** application.properties, falls eingebunden. Ohne sie verhält sich der Dienst wie orders-api. */
+        /** application.properties, if mounted. Without it the service behaves like orders-api. */
         static Properties config() {
             Properties props = new Properties();
             String file = System.getenv().getOrDefault("CONFIG_FILE", "/config/application.properties");
@@ -70,12 +70,12 @@ data:
                 props.load(in);
                 props.setProperty("present", "true");
             } catch (IOException e) {
-                // Keine Datei.
+                // No file.
             }
             return props;
         }
 
-        /** Wie Spring Boot: Die Umgebungsvariable geht vor application.properties. */
+        /** Like Spring Boot, the environment variable wins over application.properties. */
         static Set<String> exposure() {
             String include = System.getenv("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE");
             if (include == null) include = config().getProperty("management.endpoints.web.exposure.include", "health,loggers");
@@ -84,7 +84,7 @@ data:
             return out;
         }
 
-        /** Wie Spring Boot: ohne eigenen Management-Port auf dem Port der App. */
+        /** Like Spring Boot, on the app's port when there is no separate management port. */
         static int managementPort() {
             String explicit = System.getenv("MANAGEMENT_SERVER_PORT");
             if (explicit != null) return Integer.parseInt(explicit.trim());
@@ -113,7 +113,7 @@ data:
             });
             if ("true".equals(System.getenv("DEMO_ENDPOINTS"))) demo(app, args);
             int managementPort = managementPort();
-            // Erst die App, dann der Actuator: Meldet die Readiness-Probe „bereit“, nimmt die App schon an.
+            // First the app, then the actuator. When the readiness probe reports “ready”, the app already accepts requests.
             if (managementPort == appPort) {
                 app.createContext("/actuator", Main::actuator);
                 app.start();
@@ -123,16 +123,16 @@ data:
                 management.createContext("/actuator", Main::actuator);
                 management.start();
             }
-            log("com.example.orders", "INFO", NAME + " läuft auf Port " + appPort + ", Actuator auf " + managementPort + ": " + EXPOSED);
+            log("com.example.orders", "INFO", NAME + " running on port " + appPort + ", actuator on port " + managementPort + " with " + EXPOSED);
             for (long n = 1001; ; n++) {
                 Thread.sleep(3000);
-                log("com.example.orders.OrderController", "INFO", "Bestellung " + n + " angenommen");
-                log("com.example.orders.OrderRepository", "DEBUG", "INSERT INTO orders (id, status) VALUES (" + n + ", 'NEU')");
-                log("com.example.orders.OrderRepository", "TRACE", "Verbindung aus dem Pool: conn-" + (n % 4));
+                log("com.example.orders.OrderController", "INFO", "Order " + n + " accepted");
+                log("com.example.orders.OrderRepository", "DEBUG", "INSERT INTO orders (id, status) VALUES (" + n + ", 'NEW')");
+                log("com.example.orders.OrderRepository", "TRACE", "Using pooled connection conn-" + (n % 4));
             }
         }
 
-        /** Nur im Übungsdienst checkout-api: zeigt, mit welchen Werten er läuft. */
+        /** Only in the demo service checkout-api. Shows which values it runs with. */
         static void demo(HttpServer app, String[] args) {
             app.createContext("/env/", ex -> reply(ex, 200, "text/plain", System.getenv(last(ex)) + "\n"));
             app.createContext("/prop/", ex -> reply(ex, 200, "text/plain", System.getProperty(last(ex)) + "\n"));
@@ -195,7 +195,7 @@ data:
                     if (level != null) configured.put(logger, level);
                     else if (!logger.equals("ROOT")) configured.remove(logger);
                 }
-                log("com.example.orders", "INFO", "Log-Level von " + name + ": " + (level == null ? "zurückgesetzt" : level));
+                log("com.example.orders", "INFO", "Log level of " + name + (level == null ? " reset" : " set to " + level));
                 ex.sendResponseHeaders(204, -1);
                 ex.close();
             } else {
@@ -273,9 +273,9 @@ spec:
   selector: {app: orders-api}
   ports: [{name: http, port: 8080, targetPort: http}]
 ---
-# Gibt /actuator/loggers nicht frei, wie viele Dienste; ocdeck kann das nachholen. Der Actuator
-# liegt auf dem Port der App, und ein Ingress führt dorthin: Die Freigabe wäre also auch von
-# außerhalb des Clusters erreichbar, und das sagt ocdeck vorher.
+# Does not expose /actuator/loggers, like many services. ocdeck can expose it later. The actuator
+# is on the app's port, and an Ingress leads there. So the exposure would also be reachable from
+# outside the cluster, and ocdeck says so beforehand.
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: shipping-api-config, namespace: orders-dev}
@@ -330,7 +330,7 @@ spec:
         paths:
           - {path: /, pathType: Prefix, backend: {service: {name: shipping-api, port: {number: 80}}}}
 ---
-# Das Secret invoice-db gibt es nicht.
+# The Secret invoice-db does not exist.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: invoice-service, namespace: orders-dev}
@@ -350,7 +350,7 @@ spec:
               valueFrom: {secretKeyRef: {name: invoice-db, key: password}}
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
 ---
-# Braucht mehr Speicher als erlaubt.
+# Needs more memory than allowed.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: pdf-renderer, namespace: orders-dev}
@@ -364,10 +364,10 @@ spec:
       containers:
         - name: app
           image: busybox:1.36
-          command: ["sh", "-c", "echo 'Rendere Rechnungen'; sleep 2; dd if=/dev/zero of=/dev/null bs=64M count=1"]
+          command: ["sh", "-c", "echo 'Rendering invoices'; sleep 2; dd if=/dev/zero of=/dev/null bs=64M count=1"]
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
 ---
-# Die Readiness-Probe fragt einen Port, auf dem niemand lauscht.
+# The readiness probe checks a port nobody listens on.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: search-indexer, namespace: orders-dev}
@@ -388,7 +388,7 @@ spec:
             periodSeconds: 5
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 32Mi}}
 ---
-# Die Liveness-Probe schlägt fehl; der Container wird immer wieder neu gestartet.
+# The liveness probe fails. The container is restarted again and again.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: audit-log, namespace: orders-dev}
@@ -402,7 +402,7 @@ spec:
       containers:
         - name: app
           image: busybox:1.36
-          command: ["sh", "-c", "echo 'audit-log startet'; exec sleep infinity"]
+          command: ["sh", "-c", "echo 'audit-log starting'; exec sleep infinity"]
           livenessProbe:
             httpGet: {path: /health, port: 8080}
             initialDelaySeconds: 2
@@ -410,7 +410,7 @@ spec:
             failureThreshold: 1
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
 ---
-# Fordert mehr Speicher an, als ein Node hat.
+# Requests more memory than a node has.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: mail-relay, namespace: orders-dev}
@@ -426,7 +426,7 @@ spec:
           command: ["sleep", "infinity"]
           resources: {requests: {cpu: 5m, memory: 64Gi}, limits: {memory: 64Gi}}
 ---
-# Dieses Image-Tag gibt es nicht.
+# This image tag does not exist.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: report-export, namespace: orders-dev}
@@ -441,7 +441,7 @@ spec:
           image: hashicorp/http-echo:9.9.9
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}
 ---
-# Ohne Ressourcen-Angaben: Die Quota lässt keinen Pod zu.
+# No resource settings. The quota admits no pods.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: batch-export, namespace: orders-dev}
@@ -456,9 +456,9 @@ spec:
           image: busybox:1.36
           command: ["sleep", "infinity"]
 ---
-# Übungsdienst für „Lokal starten“: Werte aus ConfigMap, Secret und dem Pod, eingebundene Dateien
-# und Adressen anderer Dienste, wie sie ein Spring-Boot-Dienst typischerweise bekommt. Wie die
-# kaputten Dienste mit `replicas: 0`: Die Tests starten ihn selbst (siehe oben, inotify).
+# Demo service for “Run locally”. Values from a ConfigMap, a Secret and the pod, mounted files
+# and addresses of other services, the way a Spring Boot service typically gets them. Like the
+# broken services it has `replicas: 0`. The tests start it themselves (see above, inotify).
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: checkout-api-env, namespace: orders-dev}
@@ -479,7 +479,7 @@ kind: Secret
 metadata: {name: checkout-api-secrets, namespace: orders-dev}
 stringData:
   DB_PASSWORD: 's3cr#t "quoted"'
-  store.p12: Inhalt des Schlüsselspeichers
+  store.p12: Keystore contents
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -488,9 +488,9 @@ spec:
   replicas: 0
   selector: {matchLabels: {app: checkout-api}}
   template:
-    metadata: {labels: {app: checkout-api, team: kasse}}
+    metadata: {labels: {app: checkout-api, team: checkout}}
     spec:
-      # Wie üblich mehr als ein paar Sekunden: Der Weiterleiter arbeitet beim Beenden noch weiter.
+      # More than a few seconds, as usual. The relay still has work to do while the pod shuts down.
       terminationGracePeriodSeconds: 15
       containers:
         - name: app
@@ -505,17 +505,17 @@ spec:
             - {name: MANAGEMENT_SERVER_PORT, value: "8081"}
             - {name: CONFIG_FILE, value: /config/application.properties}
             - {name: KEYSTORE, value: /etc/checkout/keys/store.p12}
-            # Gibt es im Secret nicht: Lokal fällt die Variable weg, damit die Konfiguration der App gilt.
+            # Not in the Secret. A local run drops the variable so the app's own config applies.
             - {name: SERVER_SSL_TRUST_STORE, value: "file:/etc/checkout/keys/truststore.p12"}
-            # Relativ: bleibt, wie es ist.
-            - {name: SSL_RELATIVE, value: "file:ssl/zertifikat.p12"}
-            # Eine Ressource in der App, kein Pfad, auch wenn /etc/checkout/keys eingebunden ist.
+            # Relative. Stays as it is.
+            - {name: SSL_RELATIVE, value: "file:ssl/certificate.p12"}
+            # A resource in the app, not a path, even though /etc/checkout/keys is mounted.
             - {name: SSL_CLASSPATH, value: "classpath:/etc/checkout/keys/store.p12"}
             - {name: SHIPPING_URL, value: "http://shipping-api/"}
             - {name: ORDERS_URL, value: "http://orders-api.orders-dev.svc.cluster.local:8080/"}
-            - {name: PRICE_LABEL, value: "Preis in $(CURRENCY)"}
-            # Ein anderer GC: Der Weiterleiter (mit SerialGC) darf diese Optionen nicht erben.
-            - {name: JAVA_TOOL_OPTIONS, value: "-Dcheckout.tool=an -XX:+UseG1GC"}
+            - {name: PRICE_LABEL, value: "Price in $(CURRENCY)"}
+            # A different GC. The relay (with SerialGC) must not inherit these options.
+            - {name: JAVA_TOOL_OPTIONS, value: "-Dcheckout.tool=on -XX:+UseG1GC"}
             - name: DB_PASSWORD
               valueFrom: {secretKeyRef: {name: checkout-api-secrets, key: DB_PASSWORD}}
             - name: POD_NAMESPACE
@@ -552,8 +552,8 @@ spec:
   selector: {app: checkout-api}
   ports: [{name: http, port: 8080, targetPort: http}]
 ---
-# Arbeitet ohne Ports, etwa an einer Queue. Beim Umleiten stoppt ocdeck hier nur die Pods. Die
-# Tests starten ihn selbst.
+# Works without ports, for example on a queue. When redirecting, ocdeck only stops the pods here. The
+# tests start it themselves.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: kitchen-worker, namespace: orders-dev}
@@ -567,5 +567,5 @@ spec:
       containers:
         - name: worker
           image: busybox:1.36
-          command: ["sh", "-c", "echo 'kitchen-worker liest die Queue'; exec sleep infinity"]
+          command: ["sh", "-c", "echo 'kitchen-worker reading the queue'; exec sleep infinity"]
           resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}

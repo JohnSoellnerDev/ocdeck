@@ -1,23 +1,23 @@
-// Eine IDE, die wie IntelliJ im Modus „Listen to remote JVM“ auf localhost wartet. Sie grüßt jede
-// Verbindung mit dem JDWP-Gruß, fragt nach der Antwort die Version der JVM ab und lässt sie dann
-// weiterlaufen, wie IntelliJ nach dem Verbinden: Mit `suspend=y` wartet die JVM sonst. Sie zählt,
-// wie oft eine echte JVM geantwortet hat. Genutzt von api/java.cjs und e2e/cluster.cjs.
+// An IDE that waits on localhost like IntelliJ in the mode “Listen to remote JVM”. It greets every
+// connection with the JDWP greeting, asks for the JVM version after the answer and then lets the JVM
+// go on, like IntelliJ after connecting. With `suspend=y` the JVM waits otherwise. It counts how often
+// a real JVM has answered. Used by api/java.cjs and e2e/cluster.cjs.
 'use strict';
 
 const net = require('node:net');
 
 const HANDSHAKE = 'JDWP-Handshake';
-// VirtualMachine.Version: Länge 11, Kennung 1, keine Flags, Befehlssatz 1, Befehl 1.
+// VirtualMachine.Version: length 11, ID 1, no flags, command set 1, command 1.
 const VERSION_REQUEST = Buffer.from([0, 0, 0, 11, 0, 0, 0, 1, 0, 1, 1]);
-// VirtualMachine.Resume: Kennung 2, Befehlssatz 1, Befehl 9.
+// VirtualMachine.Resume: ID 2, command set 1, command 9.
 const RESUME_REQUEST = Buffer.from([0, 0, 0, 11, 0, 0, 0, 2, 0, 1, 9]);
 
 function fakeIde(port) {
   const sockets = new Set();
   const ide = {
-    /** Verbindungen, über die eine JVM ihre Version genannt hat. */
+    /** Connections on which a JVM has named its version. */
     answered: 0,
-    /** Gerade offene Verbindungen. */
+    /** Connections open right now. */
     get open() {
       return sockets.size;
     },
@@ -47,7 +47,7 @@ function fakeIde(port) {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
   });
-  /** Trennt die offenen Verbindungen und wartet weiter, wie IntelliJ mit „Auto restart“. */
+  /** Drops the open connections and keeps waiting, like IntelliJ with “Auto restart”. */
   ide.drop = () => {
     for (const s of sockets) s.destroy();
   };
@@ -59,7 +59,7 @@ function fakeIde(port) {
   return ide;
 }
 
-/** Ein Programm auf dem Port, das auf einen Debugger wartet und deshalb selbst nichts sagt. */
+/** A program on the port that waits for a debugger and so says nothing itself. */
 function silentListener(port) {
   const sockets = new Set();
   const server = net.createServer((socket) => {

@@ -1,5 +1,5 @@
-// Was mehrere Abschnitte von api.cjs brauchen: die Schnittstelle und die Befehlszeile des ocdeck im Test,
-// die Namespaces des Übungs-Clusters mit ihren Pods und ob Ports nur auf diesem Rechner offen sind.
+// What several sections of api.cjs need. The API and the command line of the ocdeck under test, the
+// namespaces of the practice cluster with their pods, and whether ports are open on this machine only.
 'use strict';
 
 const { spawnSync } = require('node:child_process');
@@ -9,7 +9,7 @@ const { BIN, CONTEXT, ENV, OC, PORTS, TOKEN, client, oc, portOpen } = require('.
 const PORT = PORTS.api;
 const NS = 'payments-dev';
 const ORDERS = 'orders-dev';
-/** Der Java-Dienst für Schreibschutz, Log-Level und Debuggen. */
+/** The Java service for read-only mode, log levels and debugging. */
 const ORDERS_API = { context: CONTEXT, namespace: ORDERS, target: 'deployment/orders-api' };
 
 const { request, api, get, whileProtected } = client(PORT);
@@ -28,7 +28,7 @@ const cli = (configDir, args, port = PORT) =>
 
 const forwardsOf = async (profileId) => (await get('/forwards')).body.forwards.filter((f) => f.profile_id === profileId);
 
-/** Welche der `ports` über eine Netzwerk-Adresse des Rechners erreichbar sind; ocdeck hört nur auf 127.0.0.1. */
+/** Which of the `ports` can be reached through a network address of this machine. ocdeck listens on 127.0.0.1 only. */
 async function exposedPorts(ports) {
   const hosts = Object.values(os.networkInterfaces()).flat().filter((a) => a.family === 'IPv4' && !a.internal).map((a) => a.address);
   const exposed = [];

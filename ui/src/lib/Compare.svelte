@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Vergleich zweier Namespaces: welche Version läuft wo, und worin unterscheiden sich die ConfigMaps.
+  // Comparison of two namespaces. Which version runs where, and how the ConfigMaps differ.
   import { untrack } from 'svelte';
   import { api } from './api';
   import { errorText } from './feedback.svelte';
@@ -21,7 +21,7 @@
   let problem = $state<string | null>(null);
   let open = $state<Record<string, boolean>>({});
 
-  // Naheliegendes Gegenstück: derselbe Name mit anderer Stufe.
+  // The obvious counterpart is the same name with another stage.
   function sibling(name: string, all: string[]): string {
     const stages = ['dev', 'test', 'int', 'stage', 'staging', 'uat', 'prod'];
     for (const from of stages) {
@@ -95,20 +95,20 @@
       const b = r.configmaps.find((c) => c.name === name)?.data;
       const keys = [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].sort();
       const diffs = keys.filter((k) => a?.[k] !== b?.[k]).map((key) => ({ key, a: a?.[key] ?? null, b: b?.[key] ?? null }));
-      const summary = !a ? `fehlt in ${namespace}` : !b ? `fehlt in ${otherNamespace}` : diffs.length === 0 ? 'gleich' : `${diffs.length} anders`;
+      const summary = !a ? `missing in ${namespace}` : !b ? `missing in ${otherNamespace}` : diffs.length === 0 ? 'same' : `${diffs.length} different`;
       return { name, diffs, summary, same: !!a && !!b && diffs.length === 0 };
     });
   });
 </script>
 
 <div class="row pick">
-  <span class="mut">Vergleichen mit</span>
+  <span class="mut">Compare with</span>
   {#if ui.contexts.length > 1}
-    <select class="in fit" aria-label="Cluster zum Vergleich" bind:value={otherContext}>
+    <select class="in fit" aria-label="Cluster to compare with" bind:value={otherContext}>
       {#each ui.contexts as c (c.name)}<option value={c.name}>{c.name}</option>{/each}
     </select>
   {/if}
-  <select class="in fit" aria-label="Namespace zum Vergleich" bind:value={otherNamespace}>
+  <select class="in fit" aria-label="Namespace to compare with" bind:value={otherNamespace}>
     {#each choices as n (n)}<option value={n}>{n}</option>{/each}
   </select>
 </div>
@@ -118,17 +118,17 @@
 {#if left && right}
   <table class="cmp">
     <thead>
-      <tr><th>Dienst</th><th>{namespace}</th><th>{otherNamespace}</th></tr>
+      <tr><th>Service</th><th>{namespace}</th><th>{otherNamespace}</th></tr>
     </thead>
     <tbody>
       {#each versions as v (v.name)}
         <tr data-compare={v.name} class:diff={!v.same}>
           <td><span class="name"><span class="dot {v.same ? 'off' : 'warn still'}"></span><code>{v.name}</code></span></td>
-          <td class:faint={v.a === null}>{v.a ?? 'fehlt'}</td>
-          <td class:faint={v.b === null}>{v.b ?? 'fehlt'}</td>
+          <td class:faint={v.a === null}>{v.a ?? 'missing'}</td>
+          <td class:faint={v.b === null}>{v.b ?? 'missing'}</td>
         </tr>
       {:else}
-        <tr><td colspan="3" class="faint">Keine Dienste</td></tr>
+        <tr><td colspan="3" class="faint">No services</td></tr>
       {/each}
     </tbody>
   </table>
@@ -145,14 +145,14 @@
         {#each c.diffs as d (d.key)}
           <div class="kv three">
             <code class="k">{d.key}</code>
-            <span class="v" class:faint={d.a === null}>{d.a ?? 'fehlt'}</span>
-            <span class="v" class:faint={d.b === null}>{d.b ?? 'fehlt'}</span>
+            <span class="v" class:faint={d.a === null}>{d.a ?? 'missing'}</span>
+            <span class="v" class:faint={d.b === null}>{d.b ?? 'missing'}</span>
           </div>
         {/each}
       {/if}
     </div>
   {:else}
-    <p class="faint">Keine ConfigMaps</p>
+    <p class="faint">No ConfigMaps</p>
   {/each}
 {/if}
 

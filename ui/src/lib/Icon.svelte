@@ -1,5 +1,5 @@
 <script module lang="ts">
-  // Schlichte Linien-Icons im 24er-Raster. Jedes Icon ist eine Liste von Pfaden.
+  // Plain line icons on a 24 grid. Each icon is a list of paths.
   const ICONS = {
     search: ['M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14z', 'M20 20l-3.6-3.6'],
     plus: ['M12 5v14', 'M5 12h14'],
@@ -57,7 +57,7 @@
   let { name, size = 16 }: { name: IconName; size?: number } = $props();
 </script>
 
-<!-- „more“ sind drei Punkte; ein Punkt ist so groß wie die Strichstärke. -->
+<!-- “more” is three dots. A dot is as large as the stroke width. -->
 <svg
   width={size}
   height={size}

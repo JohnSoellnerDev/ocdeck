@@ -4,7 +4,7 @@ version = "0.9.0"
 edition = "2021"
 authors = ["John Söllner"]
 license = "MIT"
-description = "ocdeck als eigenes Fenster mit Icon in der Menüleiste"
+description = "ocdeck in its own window with an icon in the menu bar"
 publish = false
 
 [[bin]]

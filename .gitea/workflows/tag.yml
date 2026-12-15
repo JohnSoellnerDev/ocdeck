@@ -1,13 +1,13 @@
 name: Tag
 
-# Ändert sich die Version in Cargo.toml, legt dieser Ablauf auf Gitea den Tag v<Version> an. Der
-# Push-Spiegel bringt ihn zu GitHub, und dort baut .github/workflows/release.yml das Release.
+# When the version in Cargo.toml changes, this workflow creates the tag v<version> on Gitea. The
+# push mirror carries it to GitHub, and there .github/workflows/release.yml builds the release.
 #
-# Der Tag muss auf Gitea entstehen, nicht auf GitHub: Der Spiegel überträgt mit --mirror und
-# löscht auf GitHub, was es auf Gitea nicht gibt.
+# The tag must be created on Gitea, not on GitHub. The mirror pushes with --mirror and deletes
+# on GitHub whatever does not exist on Gitea.
 #
-# Liegt unter .gitea/workflows, damit GitHub ihn nicht ausführt. Gitea liest dann nur noch dieses
-# Verzeichnis; die Abläufe unter .github/workflows laufen ohnehin nur auf GitHub.
+# It lives under .gitea/workflows so GitHub does not run it. Gitea then reads only this
+# directory. The workflows under .github/workflows only run on GitHub anyway.
 on:
   push:
     branches: [main]
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Tag zur Version anlegen
+      - name: Create tag for the version
         env:
           TOKEN: ${{ secrets.GITEA_TOKEN }}
         run: |
@@ -32,13 +32,13 @@ jobs:
           cd work
           git fetch -q --depth=1 "$repo" "$GITHUB_SHA"
 
-          # Erst auf die Platte: Der Runner nutzt pipefail, und ein Leser, der früher aufhört als
-          # `git show`, endete sonst mit SIGPIPE.
+          # Write to disk first. The runner uses pipefail, and if a reader stopped before
+          # `git show` finished, the step would fail with SIGPIPE.
           for f in Cargo.toml Cargo.lock app/Cargo.toml app/tauri.conf.json; do
             mkdir -p "$(dirname "$f")"
             git show "FETCH_HEAD:$f" > "$f"
           done
-          # Die Version aus dem Abschnitt [package] einer Cargo.toml.
+          # The version from the [package] section of a Cargo.toml.
           package_version() {
             sed -n '/^\[package\]/,/^\[/ s/^version *= *"\([^"]*\)".*/\1/p' "$1"
           }
@@ -48,20 +48,20 @@ jobs:
           tauri=$(sed -n '0,/"version"/ s/^ *"version": *"\([^"]*\)".*/\1/p' app/tauri.conf.json)
 
           if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "::error::Keine gültige Version in Cargo.toml: '$version'"
+            echo "::error::No valid version in Cargo.toml: '$version'"
             exit 1
           fi
-          # Das Release baut mit --locked; mit veralteter Cargo.lock schlüge es erst dort fehl.
+          # The release builds with --locked. With an outdated Cargo.lock it would only fail there.
           if [ "$lock" != "$version" ] || [ "$app" != "$version" ] || [ "$tauri" != "$version" ]; then
-            echo "::error::Die Versionen passen nicht zusammen: Cargo.toml $version, Cargo.lock $lock, app/Cargo.toml $app, app/tauri.conf.json $tauri. Kein Tag angelegt."
+            echo "::error::The versions do not match. Cargo.toml $version, Cargo.lock $lock, app/Cargo.toml $app, app/tauri.conf.json $tauri. No tag created."
             exit 1
           fi
 
           if git ls-remote --exit-code --tags "$repo" "refs/tags/v$version" >/dev/null; then
-            echo "v$version gibt es schon; nichts zu tun."
+            echo "v$version exists already. Nothing to do."
             exit 0
           fi
           git -c user.name=swoopy -c user.email=112830912+JohnSoellnerDev@users.noreply.github.com \
             tag -a "v$version" -m "ocdeck $version" FETCH_HEAD
           git push -q "$repo" "refs/tags/v$version"
-          echo "v$version angelegt. Der Spiegel bringt den Tag zu GitHub, dort entsteht das Release."
+          echo "Created v$version. The mirror carries the tag to GitHub, where the release is built."

@@ -1,7 +1,7 @@
 <script lang="ts">
-  // Einen Dienst auf dem eigenen Rechner starten, mit der Konfiguration aus dem Cluster. Zeigt, was
-  // ocdeck übernimmt, und richtet die Run-Konfiguration in IntelliJ ein. Auf Wunsch gehen danach
-  // die Anfragen aus dem Cluster an die App auf dem Rechner. Erklärungen stehen hinter ⓘ.
+  // Run a service on your own machine, with the configuration from the cluster. Shows what ocdeck
+  // takes over and sets up the run configuration in IntelliJ. If you want, requests from the cluster
+  // then go to the app on your machine. Explanations are behind ⓘ.
   import { onMount } from 'svelte';
   import { api, workloadRef } from './api';
   import { Busy, errorText, notify } from './feedback.svelte';
@@ -29,35 +29,35 @@
   let found = $state<LocalProject | null>(null);
   let projectProblem = $state<string | null>(null);
   let intercept = $state(false);
-  /** Port auf dem Rechner je Port der App im Pod. */
+  /** Port on your machine for each of the app's ports in the pod. */
   let ports = $state<Record<string, number>>({});
   const busy = new Busy();
-  /** Das Ergebnis des Einrichtens; `ide`: mit Run-Konfiguration für IntelliJ. */
+  /** The result of the setup. `ide` means with a run configuration for IntelliJ. */
   let done = $state<{ result: LocalSetupResult; ide: boolean } | null>(null);
-  // Es zählt nur die Antwort auf die letzte Eingabe.
+  // Only the response to the last input counts.
   const previewRequest = new Newest();
   const projectRequest = new Newest();
 
-  /** Zum Vergleich von Ordner- und Dienstnamen: `Payment_API` passt zu `payment-api`. */
+  /** For comparing folder and service names. `Payment_API` matches `payment-api`. */
   const simple = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-  /** Nur die Ports, die lokal anders liegen. */
+  /** Only the ports that are different locally. */
   const moved = $derived(Object.fromEntries(Object.entries(ports).filter(([p, l]) => Number(p) !== l)));
   const otherUser = $derived(preview?.redirected && preview.redirected.user !== ui.user ? preview.redirected.user : null);
-  /** Warum Umleiten nicht geht; null, wenn es geht. */
+  /** Why redirecting isn't possible. null if it is. */
   const blocked = $derived(
     preview?.protected
-      ? 'Geht nicht: Der Cluster ist schreibgeschützt.'
+      ? 'Not possible. The cluster is read-only.'
       : preview?.debug
-        ? 'Geht nicht, solange der Debugger läuft.'
+        ? 'Not possible while the debugger is running.'
         : otherUser
-          ? `Geht nicht, ${otherUser} hat ihn schon umgeleitet.`
+          ? `Not possible. ${otherUser} has already redirected it.`
           : null,
   );
   const canIntercept = $derived(!!preview && blocked === null);
   const appPorts = $derived(preview?.ports ?? []);
   const shortClass = (c: string) => c.split('.').pop() ?? c;
 
-  /** Die Vorschau holen; beim ersten Mal übernimmt sie auch, was schon eingerichtet ist. */
+  /** Fetch the preview. The first time it also takes over what is already set up. */
   function load(delay: number, first = false) {
     previewRequest.run(
       () => api.localPreview(target, moved),
@@ -80,7 +80,7 @@
     projectProblem = null;
     const path = project.trim();
     if (!path) return;
-    // Beim Tippen kurz warten, damit nicht jeder Buchstabe eine Anfrage wird.
+    // Wait briefly while typing, so not every letter becomes a request.
     projectRequest.run(
       () => api.localProject(path, workload.name),
       (f) => (found = f),
@@ -92,13 +92,13 @@
     const n = Number(value);
     if (!Number.isInteger(n) || n < 1 || n > 65535) return;
     ports[String(port)] = n;
-    // Erst wenn das Tippen kurz ruht; sonst fragte jede Ziffer an.
+    // Only once typing pauses briefly. Otherwise every digit would send a request.
     load(500);
   }
 
-  /** `intellij`: das gefundene Projekt, für das ocdeck eine Run-Konfiguration anlegt. */
+  /** `intellij` is the project found, for which ocdeck creates a run configuration. */
   async function setup(intellij: LocalProject | null) {
-    // Ohne IntelliJ bleibt eine schon eingerichtete Run-Konfiguration bestehen.
+    // Without IntelliJ, a run configuration that is already set up stays.
     const from = intellij ? { project: project.trim(), ...intellij } : (preview?.setup ?? { project: '', main_class: '', module: '' });
     await busy.run(async () => {
       const result = await api.localSetup(target, {
@@ -113,7 +113,7 @@
       if (!intellij) {
         await api.localPrepare(result.id);
         await loadLocalRuns();
-        notify(`${workload.name}: Forwards offen${result.setup.intercept ? ', Umleitung startet' : ''}`);
+        notify(`${workload.name}: forwards open${result.setup.intercept ? ', redirect starting' : ''}`);
       }
     });
   }
@@ -124,7 +124,7 @@
     const removed = await busy.run(async () => {
       await api.localRemove(id);
       await loadLocalRuns();
-    }, `Lokaler Start von ${workload.name} entfernt`);
+    }, `Local run of ${workload.name} removed`);
     if (removed) onclose();
   }
 
@@ -138,30 +138,30 @@
 </script>
 
 <Modal {onclose} top="6vh">
-  <div class="win localwin" role="dialog" aria-label="{workload.name} lokal starten" tabindex="-1">
+  <div class="win localwin" role="dialog" aria-label="Run {workload.name} locally" tabindex="-1">
     <header class="row">
-      <h2 class="grow ell">{workload.name} lokal starten</h2>
-      <button class="icon" aria-label="Schließen" onclick={onclose}><Icon name="x" /></button>
+      <h2 class="grow ell">Run {workload.name} locally</h2>
+      <button class="icon" aria-label="Close" onclick={onclose}><Icon name="x" /></button>
     </header>
 
     {#if problem}
       <div class="banner err">{problem}</div>
     {:else if !preview}
-      <div class="mut">Lese die Konfiguration aus dem Cluster …</div>
+      <div class="mut">Reading the configuration from the cluster …</div>
     {:else if done}
       <LocalDone {...done} {onclose} />
     {:else}
       {#if otherUser}
-        <div class="banner warn" data-other-user>Der Dienst läuft gerade lokal bei {otherUser}.</div>
+        <div class="banner warn" data-other-user>The service is running on {otherUser}'s machine right now.</div>
       {/if}
 
       <section class="sec">
         <div class="head">
-          <h3>Übernommen aus dem Cluster</h3>
-          <Info label="Was ocdeck übernimmt">
-            Die Konfiguration des Pods: Variablen, ConfigMaps, Secrets und eingebundene Dateien. Adressen anderer Dienste zeigen
-            auf Forwards nach <code>localhost</code>, Pfade auf Kopien der Dateien. Werte aus Secrets sind hier verdeckt; in der
-            Env-Datei stehen sie im Klartext, nur für dich lesbar.
+          <h3>Taken from the cluster</h3>
+          <Info label="What ocdeck takes over">
+            The pod's configuration, meaning variables, ConfigMaps, Secrets and mounted files. Addresses of other services point
+            to forwards to <code>localhost</code>, paths point to copies of the files. Values from Secrets are hidden here. In the
+            env file they are in plain text, readable only by you.
           </Info>
         </div>
         <LocalTaken {preview} {namespace} kind={workload.kind} />
@@ -169,10 +169,10 @@
 
       <section class="sec">
         <div class="head">
-          <h3>IntelliJ-Projekt</h3>
-          <Info label="Was im Projekt landet">
-            ocdeck legt im Projekt unter <code>.run/</code> eine Run-Konfiguration an. Vor jedem Start holt sie die Werte aus dem
-            Cluster. Git sieht die Dateien nicht. Braucht IntelliJ 2023.3 oder neuer.
+          <h3>IntelliJ project</h3>
+          <Info label="What ends up in the project">
+            ocdeck creates a run configuration in the project under <code>.run/</code>. Before each start it fetches the values
+            from the cluster. Git ignores the files. Needs IntelliJ 2023.3 or newer.
           </Info>
         </div>
         <input
@@ -180,8 +180,8 @@
           list="local-projects"
           bind:value={project}
           oninput={checkProject}
-          placeholder="/Users/du/projects/{workload.name}"
-          aria-label="Ordner des IntelliJ-Projekts"
+          placeholder="/Users/you/projects/{workload.name}"
+          aria-label="Folder of the IntelliJ project"
         />
         <datalist id="local-projects">
           {#each preview.projects as dir (dir)}<option value={dir}></option>{/each}
@@ -190,7 +190,7 @@
           <span class="found" data-project-found title={found.main_class}>
             <span class="tick"><Icon name="check" size={13} /></span>
             <code>{shortClass(found.main_class)}</code>
-            <span class="faint">· Modul</span>
+            <span class="faint">· module</span>
             <code>{found.module}</code>
           </span>
         {:else if projectProblem}
@@ -201,10 +201,10 @@
       {#if appPorts.length > 0}
         <section class="sec">
           <div class="head">
-            <h3>Ports deiner App</h3>
-            <Info label="Wozu die Ports">
-              Auf diesen Ports lauscht deine App auf dem Rechner; ocdeck setzt <code>SERVER_PORT</code> und passende Variablen.
-              Ist ein Port bei dir schon belegt, nimm einen anderen.
+            <h3>Your app's ports</h3>
+            <Info label="What the ports are for">
+              Your app listens on these ports on your machine. ocdeck sets <code>SERVER_PORT</code> and matching variables.
+              If a port is already in use on your machine, pick another one.
             </Info>
           </div>
           <div class="ports">
@@ -220,7 +220,7 @@
                   min="1"
                   max="65535"
                   value={ports[String(p.port)] ?? p.port}
-                  aria-label="Lokaler Port für {p.port}"
+                  aria-label="Local port for {p.port}"
                   onchange={(e) => setPort(p.port, e.currentTarget.value)}
                 />
               </label>
@@ -231,7 +231,7 @@
 
       <section class="sec">
         <div class="intercept">
-          <!-- Den Namen gibt das <label for> daneben; das erkennt die Prüfung bei Buttons nicht. -->
+          <!-- The <label for> next to it gives the name. The check doesn't recognise that for buttons. -->
           <!-- svelte-ignore a11y_consider_explicit_label -->
           <button
             id="local-intercept"
@@ -244,36 +244,36 @@
           >
           <div class="grow">
             <div class="row title">
-              <label for="local-intercept"><b>{appPorts.length === 0 ? 'Pods stoppen, solange meine App läuft' : 'Anfragen aus dem Cluster zu mir umleiten'}</b></label>
-              <Info label="So funktioniert das Umleiten">
+              <label for="local-intercept"><b>{appPorts.length === 0 ? 'Stop the pods while my app runs' : 'Redirect cluster traffic to me'}</b></label>
+              <Info label="How redirecting works">
                 {#if appPorts.length === 0}
-                  <p>Der Dienst hat keine Ports. ocdeck stoppt seine Pods, damit nur deine App arbeitet, etwa an einer Queue.</p>
+                  <p>The service has no ports. ocdeck stops its pods so that only your app does the work, for example on a queue.</p>
                 {:else}
                   <p>
-                    Statt der Pods läuft ein kleiner Weiterleiter von ocdeck, der jede Anfrage an deine App schickt. Bis deine App
-                    antwortet, bedient der alte Pod die Anfragen weiter.
+                    Instead of the pods, a small ocdeck relay runs and sends every request to your app. Until your app
+                    responds, the old pod keeps serving requests.
                   </p>
                 {/if}
-                <p>Antwortet deine App 10 Minuten nicht oder endet ocdeck, läuft der Dienst von selbst wieder im Cluster.</p>
+                <p>If your app doesn't respond for 10 minutes, or ocdeck ends, the service runs in the cluster again by itself.</p>
               </Info>
             </div>
-            <span class="faint hint">{blocked ?? 'Betrifft alle im Namespace, auch andere Entwickler.'}</span>
+            <span class="faint hint">{blocked ?? 'Affects everyone in the namespace, including other developers.'}</span>
           </div>
         </div>
       </section>
 
       <footer class="row">
         {#if preview.setup}
-          <button class="btn sm" disabled={busy.on} onclick={remove}>Einrichtung entfernen</button>
+          <button class="btn sm" disabled={busy.on} onclick={remove}>Remove setup</button>
         {/if}
         <span class="sp"></span>
         <button
           class="btn sm"
           disabled={busy.on || !!otherUser}
-          title="Forwards öffnen und die Env-Datei schreiben, ohne Run-Konfiguration"
-          onclick={() => setup(null)}>Ohne IntelliJ starten</button
+          title="Open the forwards and write the env file, without a run configuration"
+          onclick={() => setup(null)}>Start without IntelliJ</button
         >
-        <button class="btn sm pri" disabled={busy.on || !found} onclick={() => setup(found)}>In IntelliJ einrichten</button>
+        <button class="btn sm pri" disabled={busy.on || !found} onclick={() => setup(found)}>Set up in IntelliJ</button>
       </footer>
     {/if}
   </div>
@@ -353,7 +353,7 @@
   .hint {
     font-size: var(--fs-sm);
   }
-  /* Auf einer Linie mit der ersten Textzeile daneben. */
+  /* In line with the first line of text next to it. */
   .intercept .switch {
     margin-top: 1px;
   }

@@ -1,29 +1,29 @@
 <script lang="ts">
-  // Der abgedunkelte Hintergrund unter einem Dialog. Das Fenster mit `role="dialog"` und `tabindex="-1"`
-  // gibt der Aufrufer selbst als Inhalt, damit dessen eigene Stile darauf greifen.
+  // The dimmed background under a dialog. The caller passes the window with `role="dialog"` and
+  // `tabindex="-1"` as content, so the caller's own styles apply to it.
   import type { Snippet } from 'svelte';
 
   type Props = {
-    /** Fehlt es, schließen weder Escape noch ein Klick daneben; dann regelt der Dialog das selbst. */
+    /** Without it, neither Escape nor a click outside closes the dialog. The dialog handles that itself then. */
     onclose?: () => void;
-    /** Abstand des Fensters vom oberen Rand; hohe Fenster brauchen weniger als die üblichen 15vh. */
+    /** Distance of the window from the top edge. Tall windows need less than the usual 15vh. */
     top?: string;
     children: Snippet;
   };
 
   let { onclose, top, children }: Props = $props();
   let backdrop = $state<HTMLElement>();
-  // Beim Erzeugen gemerkt, bevor der Dialog selbst den Fokus nimmt.
+  // Remembered on creation, before the dialog takes the focus itself.
   const opener = document.activeElement;
 
   $effect(() => {
     const own = backdrop;
     if (!own) return;
-    // Der Fokus kommt ins Fenster: Screenreader sagen es an, und Tab beginnt darin.
+    // Focus moves into the window. Screen readers announce it, and Tab starts inside it.
     const box = own.querySelector<HTMLElement>('[role="dialog"]');
     if (box && !box.contains(document.activeElement)) box.focus();
     return () => {
-      // Zurück zu dem, was den Dialog geöffnet hat, außer der Fokus ist inzwischen woanders hingegangen.
+      // Back to whatever opened the dialog, unless focus has moved somewhere else in the meantime.
       const now = document.activeElement;
       const lost = !now || now === document.body || own.contains(now);
       if (lost && opener instanceof HTMLElement && opener.isConnected) opener.focus();
@@ -39,7 +39,7 @@
 </div>
 
 <style>
-  /* Den Rahmen braucht nur, was man mit Tab erreicht; das Fenster selbst bekommt den Fokus nur beim Öffnen. */
+  /* Only what you reach with Tab needs the outline. The window itself only gets focus when it opens. */
   .backdrop > :global([role='dialog']:focus) {
     outline: none;
   }

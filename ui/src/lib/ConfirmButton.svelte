@@ -1,18 +1,18 @@
 <script lang="ts">
-  // Ein Icon-Knopf für etwas, das sich nicht zurücknehmen lässt: Der erste Klick fragt, erst der zweite
-  // handelt. Es bleibt derselbe Knopf, damit Fokus und Mauszeiger nicht verloren gehen.
+  // An icon button for something that can't be undone. The first click asks, only the second one
+  // acts. It stays the same button, so focus and mouse pointer are not lost.
   import { dismiss } from './dismiss';
   import Icon, { type IconName } from './Icon.svelte';
 
   type Props = {
     icon: IconName;
-    /** Name des Knopfs vor der Rückfrage. */
+    /** Name of the button before the confirmation. */
     label: string;
     title?: string;
-    /** Die Rückfrage, zugleich der Text des Knopfs. */
+    /** The confirmation question, which is also the button's text. */
     confirm: string;
     danger?: boolean;
-    /** Sperrt die Bestätigung, etwa solange eine andere Aktion läuft. */
+    /** Blocks the confirmation, for example while another action is running. */
     disabled?: boolean;
     onconfirm: () => void;
   };

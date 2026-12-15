@@ -17,7 +17,7 @@
   --shadow: 0 10px 34px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.06);
   --sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  /* Schriftgrößen; die Grundschrift ist --fs-base. */
+  /* Font sizes. The base font is --fs-base. */
   --fs-2xs: 11px;
   --fs-xs: 11.5px;
   --fs-sm: 12px;
@@ -26,7 +26,7 @@
   --fs-lg: 14px;
   --fs-xl: 15px;
   --fs-2xl: 20px;
-  /* Ecken, von Markierungen im Text bis zu Fenstern. Rund (50 %, 99px) ist eine Form und steht direkt da. */
+  /* Corners, from marks in text up to windows. Round (50%, 99px) is a shape and is written out directly. */
   --r-2xs: 3px;
   --r-xs: 5px;
   --r-sm: 6px;
@@ -160,7 +160,7 @@ input[type='number']::-webkit-outer-spin-button {
   gap: 8px;
 }
 
-/* Leere Fläche mit einem Hinweis in der Mitte */
+/* Empty area with a notice in the middle */
 .empty {
   flex: 1;
   display: flex;
@@ -171,7 +171,7 @@ input[type='number']::-webkit-outer-spin-button {
   padding: 24px;
 }
 
-/* Hinweis, Überschrift, Zähler und Statuspunkt */
+/* Notice, heading, counter and status dot */
 .note {
   display: flex;
   flex-direction: column;
@@ -208,7 +208,7 @@ input[type='number']::-webkit-outer-spin-button {
   animation: pulse 1.3s ease-in-out infinite;
 }
 
-/* Eintrag einer Liste am linken Rand: Profile und „Cluster“ in der Seitenleiste, Namespaces im Cluster-Browser */
+/* Entry of a list at the left edge. Profiles and “Cluster” in the sidebar, namespaces in the cluster browser */
 .nav {
   display: flex;
   align-items: center;
@@ -233,7 +233,7 @@ input[type='number']::-webkit-outer-spin-button {
   margin-left: -3px;
 }
 
-/* Bedienelemente */
+/* Controls */
 .icon {
   display: inline-grid;
   place-items: center;
@@ -253,7 +253,7 @@ input[type='number']::-webkit-outer-spin-button {
 .icon.active {
   color: var(--accent);
 }
-/* Ein Symbol im Knopf steht mit Abstand vor dem Text. */
+/* An icon in a button sits before the text, with a gap. */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -347,11 +347,11 @@ input[type='number']::-webkit-outer-spin-button {
   background: var(--code);
   outline: 0;
 }
-/* Kleiner, etwa in einer Zeile mit `.btn.sm`. */
+/* Smaller, for example in a row with `.btn.sm`. */
 .in.sm {
   height: 28px;
 }
-/* So breit wie der Inhalt statt der ganzen Zeile, etwa eine Auswahl in einer Kopfzeile. */
+/* As wide as the content instead of the whole row, for example a select in a header. */
 .in.fit {
   width: auto;
 }
@@ -367,7 +367,7 @@ input[type='number']::-webkit-outer-spin-button {
   color: var(--fg3);
 }
 
-/* Seite im Hauptbereich */
+/* Page in the main area */
 .page {
   flex: 1;
   min-height: 0;
@@ -377,11 +377,11 @@ input[type='number']::-webkit-outer-spin-button {
 .page > * {
   max-width: 780px;
 }
-/* Die Kinder kommen meist aus anderen Komponenten (Pods, Logs …); darum stehen diese Regeln hier. */
+/* The children mostly come from other components (Pods, Logs …). That's why these rules are here. */
 .page.wide > * {
   max-width: none;
 }
-/* Nur die Logansicht wächst; alles darüber behält seine Höhe. */
+/* Only the log view grows. Everything above it keeps its height. */
 .page.fill {
   display: flex;
   flex-direction: column;
@@ -449,7 +449,7 @@ input[type='number']::-webkit-outer-spin-button {
   overflow: auto;
 }
 
-/* Aufklappmenü */
+/* Drop-down menu */
 .menuwrap {
   position: relative;
 }
@@ -466,7 +466,7 @@ input[type='number']::-webkit-outer-spin-button {
   background: var(--bg);
   box-shadow: var(--shadow);
 }
-/* Schalter im Menü behalten ihre eigene Form. */
+/* Switches in the menu keep their own shape. */
 .menu button:not(.switch) {
   display: flex;
   align-items: center;
@@ -489,7 +489,7 @@ input[type='number']::-webkit-outer-spin-button {
   color: var(--err);
 }
 
-/* Suchfeld, Tabellen, Drehen beim Laden */
+/* Search field, tables, spinning while loading */
 .search {
   display: flex;
   align-items: center;
@@ -514,7 +514,7 @@ input[type='number']::-webkit-outer-spin-button {
   background: none;
   color: var(--fg);
 }
-/* Kleiner, etwa in einer Werkzeugleiste: 7 px Abstand und der Rand ergeben 8 px bis zum Inhalt. */
+/* Smaller, for example in a toolbar. 7px padding plus the border make 8px to the content. */
 .search.sm {
   gap: 6px;
   height: 28px;
@@ -554,12 +554,12 @@ td:last-child {
   animation: spin 0.8s linear infinite;
 }
 
-/* Pfeil an Zeilen, die sich aufklappen lassen */
+/* Arrow on rows that can be expanded */
 .chev {
   transition: transform 0.15s;
 }
 
-/* Bewegung */
+/* Motion */
 @keyframes pulse {
   50% {
     opacity: 0.3;
@@ -577,21 +577,21 @@ td:last-child {
   }
 }
 
-/* Werkzeuge einer Zeile, sichtbar beim Überfahren */
+/* Tools of a row, visible on hover */
 .tools {
   display: flex;
   align-items: center;
   gap: 2px;
   opacity: 0;
 }
-/* `:has(.btn)`: Eine offene Rückfrage (ConfirmButton wird dabei zu `.btn`) oder ein Knopf zum Bestätigen
-   bleibt stehen, auch wenn die Maus weiterzieht. Ein `.btn`, der immer da ist, gehört deshalb nicht in `.tools`. */
+/* `:has(.btn)`. An open confirmation (ConfirmButton turns into `.btn` for it) or a button to confirm
+   stays visible, even when the mouse moves on. So a `.btn` that is always there doesn't belong in `.tools`. */
 .tools:has(.btn),
 .tools:focus-within {
   opacity: 1;
 }
 
-/* Hinweis unter dem Gruppenkopf: warum Pods fehlen, Debugger, lokaler Start */
+/* Notice below the group header. Why pods are missing, debugger, local run */
 .gnote {
   display: flex;
   flex-direction: column;
@@ -605,7 +605,7 @@ td:last-child {
   font-size: var(--fs-sm);
 }
 
-/* Konfiguration und Vergleich */
+/* Config and Compare */
 .cfg {
   border-bottom: 1px solid var(--line);
 }
@@ -663,7 +663,7 @@ button.v:hover {
   background: var(--hover);
 }
 
-/* Fenster der Dialoge über dem Hintergrund von `Modal` */
+/* Dialog windows above the background of `Modal` */
 .win {
   border-radius: var(--r-3xl);
   background: var(--bg);
@@ -673,7 +673,7 @@ button.v:hover {
   margin: 0;
   font-size: var(--fs-xl);
 }
-/* Die Abstände setzt das Fenster selbst; in der Dateiansicht gilt `.fmain > .banner` weiter unten. */
+/* The window sets the spacing itself. In the file view, `.fmain > .banner` further down applies. */
 .win .banner {
   margin: 0;
 }
@@ -682,15 +682,15 @@ button.v:hover {
   border-top: 1px solid var(--line);
 }
 
-/* Lokaler Start: Dialog, Variablen und Zeile unter dem Dienst */
-/* Ein umrandeter Kasten mit Zeilen, etwa die Variablen oder die Dateien des lokalen Starts. */
+/* Local run. Dialog, variables and the line below the service */
+/* A bordered box with rows, for example the variables or the files of the local run. */
 .box {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line);
   border-radius: var(--r-xl);
 }
-/* Ein kurzer Hinweis mit Symbol davor; bei mehreren Zeilen bleibt das Symbol oben. */
+/* A short note with an icon in front. With several lines, the icon stays at the top. */
 .iconnote {
   display: inline-flex;
   align-items: flex-start;
@@ -718,7 +718,7 @@ button.v:hover {
   color: var(--accent);
 }
 
-/* Dateiansicht: Ordner und Datei */
+/* File view. Folder and file */
 .fmain {
   display: flex;
   flex-direction: column;
@@ -746,7 +746,7 @@ button.v:hover {
   gap: 8px;
   margin: 10px 14px 0;
 }
-/* Zusammen mit `.empty`: Hinweis statt Ordner oder Datei, etwa beim Laden oder für eine zu große Datei */
+/* Together with `.empty`. A notice instead of a folder or file, for example while loading or for a file that is too large */
 .fempty {
   gap: 12px;
   color: var(--fg2);

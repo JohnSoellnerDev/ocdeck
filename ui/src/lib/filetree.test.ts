@@ -3,7 +3,7 @@ import type { FileTarget } from './api';
 import { FileTree } from './filetree.svelte';
 import type { FileEntry, FileKind, Listing } from './types';
 
-/** Ein Abruf, den der Test von außen beantwortet, in beliebiger Reihenfolge. */
+/** A fetch that the test answers from outside, in any order. */
 type Call = {
   target: FileTarget;
   paths: string[];
@@ -33,7 +33,7 @@ function setup() {
   };
 }
 
-/** Lässt alle anstehenden Mikroaufgaben laufen. */
+/** Runs all pending microtasks. */
 const settle = () => new Promise<void>((r) => setTimeout(r, 0));
 
 const entry = (name: string, kind: FileKind = 'dir'): FileEntry => ({
@@ -56,7 +56,7 @@ const listing = (path: string, entries: FileEntry[] = [], error: string | null =
 
 const names = (l: Listing | undefined) => l?.entries.map((e) => e.name);
 
-/** Beginnt im Arbeitsverzeichnis `/srv`, das direkt unter der Wurzel liegt. */
+/** Starts in the working directory `/srv`, which is right below the root. */
 async function started() {
   const s = setup();
   const begun = s.tree.begin();
@@ -67,7 +67,7 @@ async function started() {
 }
 
 describe('begin', () => {
-  it('liest Arbeitsverzeichnis, Wurzel und den Weg dazwischen und klappt ihn auf', async () => {
+  it('reads the working directory, the root and the path between them, and expands it', async () => {
     const { tree, calls, errors } = setup();
     const begun = tree.begin();
     expect(tree.starting).toBe(true);
@@ -87,40 +87,40 @@ describe('begin', () => {
     expect(errors).toEqual([]);
   });
 
-  it('fragt nicht nach dem Weg, wenn das Arbeitsverzeichnis direkt unter der Wurzel liegt', async () => {
+  it('does not ask for the path when the working directory is right below the root', async () => {
     const { tree, calls } = await started();
     expect(calls).toEqual([]);
     expect(tree.selection).toEqual({ path: '/srv', dir: true });
   });
 
-  it('beginnt trotzdem, wenn der Weg dorthin scheitert, und meldet das', async () => {
+  it('starts anyway when the path to it fails, and reports that', async () => {
     const { tree, calls, errors } = setup();
     const begun = tree.begin();
     calls[0].answer(listing('/app/data'), listing('/', [entry('app')]));
     await settle();
-    calls[1].fail(new Error('Keine Rechte für /app'));
+    calls[1].fail(new Error('No permission for /app'));
     await begun;
 
     expect(Object.keys(tree.dirs).sort()).toEqual(['/', '/app/data']);
     expect(tree.selection).toEqual({ path: '/app/data', dir: true });
     expect(tree.starting).toBe(false);
     expect(tree.problem).toBeNull();
-    expect(errors).toEqual(['Keine Rechte für /app']);
+    expect(errors).toEqual(['No permission for /app']);
   });
 
-  it('zeigt ein Problem, wenn schon Arbeitsverzeichnis und Wurzel scheitern', async () => {
+  it('shows a problem when the working directory and root already fail', async () => {
     const { tree, calls, errors } = setup();
     const begun = tree.begin();
-    calls[0].fail(new Error('Container läuft nicht'));
+    calls[0].fail(new Error('Container is not running'));
     await begun;
 
-    expect(tree.problem).toBe('Container läuft nicht');
+    expect(tree.problem).toBe('Container is not running');
     expect(tree.starting).toBe(false);
     expect(tree.dirs).toEqual({});
     expect(errors).toEqual([]);
   });
 
-  it('beginnt neu von vorn und vergisst den alten Baum', async () => {
+  it('starts over from scratch and forgets the old tree', async () => {
     const { tree, calls } = await started();
     tree.openDir('/etc');
     const again = tree.begin();
@@ -135,17 +135,17 @@ describe('begin', () => {
   });
 });
 
-describe('Container wechseln, während der erste noch lädt', () => {
-  it('eine späte Antwort des ersten Containers ändert nichts mehr', async () => {
+describe('switching containers while the first one is still loading', () => {
+  it('a late response of the first container changes nothing any more', async () => {
     const { tree, calls, errors, switchTo } = setup();
     const first = tree.begin();
     switchTo('side');
     const second = tree.begin();
     expect(calls[1].target.container).toBe('side');
-    // Der erste ist abgesagt und damit erledigt.
+    // The first one is cancelled and so settled.
     await first;
 
-    // Der erste antwortet, bevor der zweite fertig ist: Sein Abruf läuft weiter, angewandt wird nichts.
+    // The first one answers before the second is done. Its fetch keeps running, but nothing is applied.
     calls[0].answer(listing('/app/data'), listing('/', [entry('app')]));
     await settle();
     expect(calls[2].paths).toEqual(['/app']);
@@ -162,7 +162,7 @@ describe('Container wechseln, während der erste noch lädt', () => {
     expect(errors).toEqual([]);
   });
 
-  it('eine Antwort des ersten nach dem Ende des zweiten ändert nichts mehr', async () => {
+  it('a response of the first after the second has finished changes nothing any more', async () => {
     const { tree, calls, errors, switchTo } = setup();
     void tree.begin();
     switchTo('side');
@@ -180,7 +180,7 @@ describe('Container wechseln, während der erste noch lädt', () => {
     expect(errors).toEqual([]);
   });
 
-  it('ein später Fehler des ersten zeigt kein Problem und meldet nichts', async () => {
+  it('a late error of the first shows no problem and reports nothing', async () => {
     const { tree, calls, errors, switchTo } = setup();
     void tree.begin();
     switchTo('side');
@@ -188,21 +188,21 @@ describe('Container wechseln, während der erste noch lädt', () => {
     calls[1].answer(listing('/srv'), listing('/'));
     await second;
 
-    calls[0].fail(new Error('Container läuft nicht'));
+    calls[0].fail(new Error('Container is not running'));
     await settle();
     expect(tree.problem).toBeNull();
     expect(tree.starting).toBe(false);
     expect(errors).toEqual([]);
   });
 
-  it('ein späterer Fehler auf dem Weg des ersten meldet nichts', async () => {
+  it('a later error on the path of the first reports nothing', async () => {
     const { tree, calls, errors, switchTo } = setup();
     void tree.begin();
     calls[0].answer(listing('/app/data'), listing('/'));
     await settle();
     switchTo('side');
     const second = tree.begin();
-    calls[1].fail(new Error('Keine Rechte für /app'));
+    calls[1].fail(new Error('No permission for /app'));
     calls[2].answer(listing('/srv'), listing('/'));
     await second;
     expect(errors).toEqual([]);
@@ -211,60 +211,60 @@ describe('Container wechseln, während der erste noch lädt', () => {
 });
 
 describe('reload', () => {
-  it('eine langsamere ältere Antwort überschreibt die neuere nicht', async () => {
+  it('a slower older response does not overwrite the newer one', async () => {
     const { tree, calls } = await started();
     const older = tree.reload(['/srv']);
     const newer = tree.reload(['/srv']);
     expect(calls).toHaveLength(2);
 
-    calls[1].answer(listing('/srv', [entry('neu', 'file')]));
-    calls[0].answer(listing('/srv', [entry('alt', 'file')]));
+    calls[1].answer(listing('/srv', [entry('new', 'file')]));
+    calls[0].answer(listing('/srv', [entry('old', 'file')]));
     expect(await newer).toBe(true);
     expect(await older).toBe(true);
-    expect(names(tree.dirs['/srv'])).toEqual(['neu']);
+    expect(names(tree.dirs['/srv'])).toEqual(['new']);
     expect(tree.loading['/srv']).toBeUndefined();
   });
 
-  it('ein später Fehler der überholten Abfrage meldet nichts und lässt die neuere laufen', async () => {
+  it('a late error of the overtaken request reports nothing and lets the newer one run', async () => {
     const { tree, calls, errors } = await started();
     const older = tree.reload(['/srv']);
     const newer = tree.reload(['/srv']);
 
-    calls[0].fail(new Error('Zeitüberschreitung'));
+    calls[0].fail(new Error('Timed out'));
     expect(await older).toBe(false);
     expect(errors).toEqual([]);
     expect(tree.loading['/srv']).toBeDefined();
 
-    calls[1].answer(listing('/srv', [entry('neu', 'file')]));
+    calls[1].answer(listing('/srv', [entry('new', 'file')]));
     expect(await newer).toBe(true);
-    expect(names(tree.dirs['/srv'])).toEqual(['neu']);
+    expect(names(tree.dirs['/srv'])).toEqual(['new']);
     expect(tree.loading['/srv']).toBeUndefined();
   });
 
-  it('meldet den Fehler der neuesten Abfrage', async () => {
+  it('reports the error of the newest request', async () => {
     const { tree, calls, errors } = await started();
     const done = tree.reload(['/srv']);
-    calls[0].fail(new Error('Zeitüberschreitung'));
+    calls[0].fail(new Error('Timed out'));
     expect(await done).toBe(false);
-    expect(errors).toEqual(['Zeitüberschreitung']);
-    // Die alte Liste bleibt stehen.
+    expect(errors).toEqual(['Timed out']);
+    // The old listing stays.
     expect(names(tree.dirs['/srv'])).toEqual(['app.conf', 'sub']);
   });
 
-  it('übernimmt nur die Ordner, für die die Abfrage noch gilt', async () => {
+  it('only takes the folders the request still counts for', async () => {
     const { tree, calls } = await started();
     void tree.reload(['/srv', '/etc']);
     void tree.reload(['/etc']);
-    calls[1].answer(listing('/etc', [entry('neu', 'file')]));
-    calls[0].answer(listing('/srv', [entry('frisch', 'file')]), listing('/etc', [entry('alt', 'file')]));
+    calls[1].answer(listing('/etc', [entry('new', 'file')]));
+    calls[0].answer(listing('/srv', [entry('fresh', 'file')]), listing('/etc', [entry('old', 'file')]));
     await settle();
-    expect(names(tree.dirs['/srv'])).toEqual(['frisch']);
-    expect(names(tree.dirs['/etc'])).toEqual(['neu']);
+    expect(names(tree.dirs['/srv'])).toEqual(['fresh']);
+    expect(names(tree.dirs['/etc'])).toEqual(['new']);
   });
 });
 
 describe('load', () => {
-  it('fragt einen Ordner, der schon gelesen wird, nicht noch einmal', async () => {
+  it('does not ask again for a folder that is already being read', async () => {
     const { tree, calls } = await started();
     const a = tree.load(['/etc']);
     const b = tree.load(['/etc', '/srv/sub']);
@@ -276,66 +276,66 @@ describe('load', () => {
     expect(Object.keys(tree.dirs).sort()).toEqual(['/', '/etc', '/srv', '/srv/sub']);
   });
 
-  it('wartet auf den laufenden Abruf und sagt, ob er scheiterte', async () => {
+  it('waits for the running fetch and says whether it failed', async () => {
     const { tree, calls, errors } = await started();
     const a = tree.load(['/etc']);
     const b = tree.load(['/etc']);
     expect(calls).toHaveLength(1);
-    calls[0].fail(new Error('Keine Rechte'));
+    calls[0].fail(new Error('No permission'));
     expect(await a).toBe(false);
     expect(await b).toBe(false);
-    expect(errors).toEqual(['Keine Rechte']);
+    expect(errors).toEqual(['No permission']);
   });
 
-  it('`reload` fragt trotz laufendem Abruf neu', async () => {
+  it('`reload` asks again despite a running fetch', async () => {
     const { tree, calls } = await started();
     void tree.load(['/etc']);
     void tree.reload(['/etc']);
     expect(calls).toHaveLength(2);
   });
 
-  it('fragt doppelt genannte Ordner nur einmal', async () => {
+  it('asks only once for folders named twice', async () => {
     const { tree, calls } = await started();
     void tree.reload(['/etc', '/etc']);
     expect(calls[0].paths).toEqual(['/etc']);
   });
 
-  it('nach einem Neubeginn ändert eine späte Antwort nichts', async () => {
+  it('after a fresh start, a late response changes nothing', async () => {
     const { tree, calls } = await started();
     const old = tree.load(['/etc']);
     void tree.begin();
-    calls[0].answer(listing('/etc', [entry('alt', 'file')]));
+    calls[0].answer(listing('/etc', [entry('old', 'file')]));
     await old;
     expect(tree.dirs['/etc']).toBeUndefined();
     expect(tree.loading).toEqual({});
   });
 
-  it('nach einem Neubeginn meldet ein später Fehler nichts', async () => {
+  it('after a fresh start, a late error reports nothing', async () => {
     const { tree, calls, errors } = await started();
     const old = tree.load(['/etc']);
     void tree.begin();
-    calls[0].fail(new Error('Zeitüberschreitung'));
+    calls[0].fail(new Error('Timed out'));
     expect(await old).toBe(false);
     expect(errors).toEqual([]);
   });
 });
 
-describe('resolve („Gehe zu“)', () => {
-  it('verlangt einen Pfad ab „/“', async () => {
+describe('resolve (“Go to”)', () => {
+  it('requires a path that starts with “/”', async () => {
     const { tree, calls, errors } = await started();
     expect(await tree.resolve('etc/hosts')).toBeNull();
-    expect(errors).toEqual(['Bitte einen Pfad ab „/“ angeben']);
+    expect(errors).toEqual(['Enter a path that starts with “/”']);
     expect(calls).toEqual([]);
   });
 
-  it('führt „/“ und „/“ mit Leerzeichen zur Wurzel, ohne zu fragen', async () => {
+  it('takes “/” and “/” with spaces to the root without asking', async () => {
     const { tree, calls } = await started();
     expect(await tree.resolve('/')).toEqual({ kind: 'root' });
     expect(await tree.resolve('  /  ')).toEqual({ kind: 'root' });
     expect(calls).toEqual([]);
   });
 
-  it('findet einen Eintrag im frisch gelesenen Ordner darüber, ohne Schrägstriche am Ende', async () => {
+  it('finds an entry in the freshly read folder above, without trailing slashes', async () => {
     const { tree, calls, errors } = await started();
     const found = tree.resolve(' /srv/sub// ');
     expect(calls[0].paths).toEqual(['/srv']);
@@ -344,31 +344,31 @@ describe('resolve („Gehe zu“)', () => {
     expect(errors).toEqual([]);
   });
 
-  it('meldet einen Eintrag, den es nicht gibt', async () => {
+  it('reports an entry that does not exist', async () => {
     const { tree, calls, errors } = await started();
-    const found = tree.resolve('/srv/fehlt.txt');
+    const found = tree.resolve('/srv/missing.txt');
     calls[0].answer(listing('/srv', [entry('app.conf', 'file')]));
     expect(await found).toBeNull();
-    expect(errors).toEqual(['/srv/fehlt.txt gibt es nicht']);
+    expect(errors).toEqual(['/srv/missing.txt does not exist']);
   });
 
-  it('meldet den Fehler des Ordners statt „gibt es nicht“', async () => {
+  it('reports the folder error instead of “does not exist”', async () => {
     const { tree, calls, errors } = await started();
     const found = tree.resolve('/root/.ssh');
-    calls[0].answer(listing('/root', [], 'Keine Berechtigung'));
+    calls[0].answer(listing('/root', [], 'Permission denied'));
     expect(await found).toBeNull();
-    expect(errors).toEqual(['Keine Berechtigung']);
+    expect(errors).toEqual(['Permission denied']);
   });
 
-  it('meldet nur den Fehler des Abrufs, wenn der Ordner nicht gelesen werden kann', async () => {
+  it('only reports the fetch error when the folder cannot be read', async () => {
     const { tree, calls, errors } = await started();
     const found = tree.resolve('/srv/app.conf');
-    calls[0].fail(new Error('Zeitüberschreitung'));
+    calls[0].fail(new Error('Timed out'));
     expect(await found).toBeNull();
-    expect(errors).toEqual(['Zeitüberschreitung']);
+    expect(errors).toEqual(['Timed out']);
   });
 
-  it('findet nichts und meldet nichts, wenn die Ansicht inzwischen neu begonnen hat', async () => {
+  it('finds nothing and reports nothing when the view has started over in the meantime', async () => {
     const { tree, calls, errors } = await started();
     const found = tree.resolve('/srv/app.conf');
     void tree.begin();
@@ -378,8 +378,8 @@ describe('resolve („Gehe zu“)', () => {
   });
 });
 
-describe('Auswahl und Aufklappen', () => {
-  it('`openDir` mit `toggle` klappt den gewählten Ordner auf und zu, statt ihn neu zu lesen', async () => {
+describe('selecting and expanding', () => {
+  it('`openDir` with `toggle` expands and collapses the selected folder instead of reading it again', async () => {
     const { tree, calls } = await started();
     expect(tree.open['/srv']).toBe(true);
     tree.openDir('/srv', true);
@@ -389,25 +389,25 @@ describe('Auswahl und Aufklappen', () => {
     expect(calls).toEqual([]);
   });
 
-  it('`openDir` wählt einen anderen Ordner, klappt den Weg auf und liest ihn frisch', async () => {
+  it('`openDir` selects another folder, expands the path and reads it fresh', async () => {
     const { tree, calls } = await started();
     const before = tree.selection;
     tree.openDir('/srv/sub', true);
     expect(tree.selection).toEqual({ path: '/srv/sub', dir: true });
     expect(tree.selection).not.toBe(before);
     expect(tree.open['/srv/sub']).toBe(true);
-    // Wurzel und /srv sind schon gelesen.
+    // The root and /srv are already read.
     expect(calls.map((c) => c.paths)).toEqual([['/srv/sub']]);
   });
 
-  it('`openDir` liest auch einen schon gelesenen Ordner neu und fehlende auf dem Weg', async () => {
+  it('`openDir` also reads an already read folder again, and missing ones on the path', async () => {
     const { tree, calls } = await started();
     tree.openDir('/srv');
     tree.openDir('/opt/tools');
     expect(calls.map((c) => c.paths)).toEqual([['/srv'], ['/opt', '/opt/tools']]);
   });
 
-  it('`openFile` wählt die Datei und liest nur, was auf dem Weg fehlt', async () => {
+  it('`openFile` selects the file and only reads what is missing on the path', async () => {
     const { tree, calls } = await started();
     tree.openFile('/srv/app.conf');
     expect(tree.selection).toEqual({ path: '/srv/app.conf', dir: false });
@@ -417,7 +417,7 @@ describe('Auswahl und Aufklappen', () => {
     expect(calls.map((c) => c.paths)).toEqual([['/var', '/var/log']]);
   });
 
-  it('dieselbe Datei noch einmal gewählt ist eine neue Auswahl', async () => {
+  it('selecting the same file again is a new selection', async () => {
     const { tree } = await started();
     tree.openFile('/srv/app.conf');
     const first = tree.selection;
@@ -426,7 +426,7 @@ describe('Auswahl und Aufklappen', () => {
     expect(tree.selection).not.toBe(first);
   });
 
-  it('`toggle` liest einen Ordner erst beim Aufklappen und nur einmal', async () => {
+  it('`toggle` reads a folder only when expanding it, and only once', async () => {
     const { tree, calls } = await started();
     tree.toggle('/srv/sub');
     expect(tree.open['/srv/sub']).toBe(true);
@@ -434,7 +434,7 @@ describe('Auswahl und Aufklappen', () => {
     tree.toggle('/srv/sub');
     expect(tree.open['/srv/sub']).toBe(false);
     tree.toggle('/srv/sub');
-    // Der erste Abruf läuft noch.
+    // The first fetch is still running.
     expect(calls).toHaveLength(1);
     calls[0].answer(listing('/srv/sub'));
     await settle();
@@ -443,7 +443,7 @@ describe('Auswahl und Aufklappen', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('`toggle` klappt einen gelesenen Ordner zu, ohne die Auswahl zu ändern', async () => {
+  it('`toggle` collapses a read folder without changing the selection', async () => {
     const { tree, calls } = await started();
     tree.toggle('/');
     expect(tree.open['/']).toBe(false);
@@ -453,7 +453,7 @@ describe('Auswahl und Aufklappen', () => {
 });
 
 describe('afterRemove', () => {
-  it('wählt den Ordner darüber, wenn die Auswahl im gelöschten Ordner lag, und liest ihn neu', async () => {
+  it('selects the folder above when the selection was in the deleted folder, and reads it again', async () => {
     const { tree, calls } = await started();
     tree.dirs['/srv/sub'] = listing('/srv/sub', [entry('deep')]);
     tree.dirs['/srv/sub/deep'] = listing('/srv/sub/deep', [entry('x.txt', 'file')]);
@@ -469,7 +469,7 @@ describe('afterRemove', () => {
     expect(names(tree.dirs['/srv'])).toEqual(['app.conf']);
   });
 
-  it('lässt eine Auswahl außerhalb und Ordner mit ähnlichem Namen stehen', async () => {
+  it('leaves a selection outside and folders with a similar name alone', async () => {
     const { tree, calls } = await started();
     tree.dirs['/srv/sub2'] = listing('/srv/sub2');
     tree.openDir('/srv/sub2');
@@ -482,7 +482,7 @@ describe('afterRemove', () => {
     expect(calls.map((c) => c.paths)).toEqual([['/srv']]);
   });
 
-  it('wählt den Ordner darüber, wenn die gewählte Datei gelöscht wurde', async () => {
+  it('selects the folder above when the selected file was deleted', async () => {
     const { tree } = await started();
     tree.openFile('/srv/app.conf');
     void tree.afterRemove('/srv/app.conf');
@@ -491,7 +491,7 @@ describe('afterRemove', () => {
 });
 
 describe('refresh', () => {
-  it('liest die sichtbaren Ordner neu und vergisst die zugeklappten', async () => {
+  it('reads the visible folders again and forgets the collapsed ones', async () => {
     const { tree, calls } = await started();
     tree.dirs['/etc'] = listing('/etc');
     tree.dirs['/srv/sub'] = listing('/srv/sub');
@@ -506,14 +506,14 @@ describe('refresh', () => {
     expect([...calls[0].paths].sort()).toEqual(['/', '/srv']);
     expect(after).not.toHaveBeenCalled();
 
-    calls[0].answer(listing('/', [entry('srv')]), listing('/srv', [entry('neu', 'file')]));
+    calls[0].answer(listing('/', [entry('srv')]), listing('/srv', [entry('new', 'file')]));
     await done;
     expect(after).toHaveBeenCalledTimes(1);
     expect(tree.refreshing).toBe(false);
-    expect(names(tree.dirs['/srv'])).toEqual(['neu']);
+    expect(names(tree.dirs['/srv'])).toEqual(['new']);
   });
 
-  it('liest den Ordner der gewählten Datei auch, wenn er zugeklappt ist', async () => {
+  it('also reads the folder of the selected file when it is collapsed', async () => {
     const { tree, calls } = await started();
     tree.dirs['/etc'] = listing('/etc', [entry('hosts', 'file')]);
     tree.openFile('/etc/hosts');
@@ -522,7 +522,7 @@ describe('refresh', () => {
     expect([...calls[0].paths].sort()).toEqual(['/', '/etc', '/srv']);
   });
 
-  it('nur das letzte von zwei überlappenden Aktualisieren beendet die Anzeige', async () => {
+  it('only the last of two overlapping refreshes turns off the indicator', async () => {
     const { tree, calls } = await started();
     const first = tree.refresh();
     const second = tree.refresh();
@@ -534,17 +534,17 @@ describe('refresh', () => {
     expect(tree.refreshing).toBe(false);
   });
 
-  it('beendet die Anzeige auch, wenn `after` scheitert', async () => {
+  it('also turns off the indicator when `after` fails', async () => {
     const { tree, calls } = await started();
-    const done = tree.refresh(() => Promise.reject(new Error('kaputt')));
+    const done = tree.refresh(() => Promise.reject(new Error('broken')));
     calls[0].answer(listing('/'), listing('/srv'));
-    await expect(done).rejects.toThrow('kaputt');
+    await expect(done).rejects.toThrow('broken');
     expect(tree.refreshing).toBe(false);
   });
 });
 
 describe('cancel', () => {
-  it('nach dem Schließen ändert kein laufender Abruf mehr etwas', async () => {
+  it('after closing, no running fetch changes anything any more', async () => {
     const { tree, calls, errors } = setup();
     const begun = tree.begin();
     tree.cancel();
@@ -557,7 +557,7 @@ describe('cancel', () => {
     const { tree: other, calls: otherCalls, errors: otherErrors } = await started();
     const loaded = other.load(['/etc']);
     other.cancel();
-    otherCalls[0].fail(new Error('zu spät'));
+    otherCalls[0].fail(new Error('too late'));
     expect(await loaded).toBe(false);
     expect(otherErrors).toEqual([]);
     expect(errors).toEqual([]);

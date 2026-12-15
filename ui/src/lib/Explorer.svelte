@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Cluster-Browser: links die Namespaces, rechts Pods, Services, Konfiguration, Logs und Vergleich.
-  // Pods und Services werden alle paar Sekunden neu gelesen, solange die Ansicht sichtbar ist.
+  // Cluster browser. Namespaces on the left, and pods, Services, config, logs and comparison on the right.
+  // Pods and Services are read again every few seconds while the view is visible.
   import { untrack } from 'svelte';
   import { api } from './api';
   import Compare from './Compare.svelte';
@@ -27,7 +27,7 @@
   const REFRESH_MS = 5000;
   const LAST_KEY = 'ocdeck-last-namespace';
 
-  /** Was im gewählten Namespace liegt. */
+  /** What is in the selected namespace. */
   type Content = { pods: PodInfo[]; services: ServiceInfo[]; routes: RouteInfo[]; workloads: WorkloadInfo[] };
   const NOTHING: Content = { pods: [], services: [], routes: [], workloads: [] };
 
@@ -38,12 +38,12 @@
 
   let data = $state.raw<Content>(NOTHING);
   let dataProblem = $state<string | null>(null);
-  /** Kam für den Namespace schon eine Antwort, auch ein Fehler? Vorher zeigen die Reiter keine Zahlen. */
+  /** Has a response for the namespace arrived yet, even an error? Until then the tabs show no counts. */
   let dataLoaded = $state(false);
   let loading = $state(false);
   let now = $state(Date.now());
   let refresh = $state(0);
-  // Es zählt nur die Antwort auf den letzten Abruf; ein Wechsel von Cluster oder Namespace sagt ihn ab.
+  // Only the response to the last fetch counts. Switching cluster or namespace cancels it.
   const nsRequest = new Newest();
   const dataRequest = new Newest();
 
@@ -59,9 +59,9 @@
     ['pods', 'Pods', dataLoaded ? data.pods.length : null],
     ['services', 'Services', dataLoaded ? data.services.length : null],
     ...(data.routes.length > 0 ? ([['routes', 'Routes', data.routes.length]] as [ExplorerTab, string, number][]) : []),
-    ['config', 'Konfiguration', null],
+    ['config', 'Config', null],
     ['logs', 'Logs', null],
-    ['compare', 'Vergleich', null],
+    ['compare', 'Compare', null],
   ]);
 
   function loadNamespaces(context: string) {
@@ -105,7 +105,7 @@
         Promise.all([
           api.pods(context, namespace),
           api.services(context, namespace),
-          // Workloads sind Beiwerk: Fehlt das Recht dafür, zeigt die Liste die Pods eben ungruppiert.
+          // Workloads are extra. Without the permission for them, the list shows the pods ungrouped.
           api.workloads(context, namespace).catch(() => ({ workloads: [] as WorkloadInfo[] })),
         ]),
       ([p, s, w]) => {
@@ -128,8 +128,8 @@
     if (ui.namespace) load(ui.context, ui.namespace);
   }
 
-  // Beim Öffnen und nach jedem Clusterwechsel die Namespaces laden; ein schon gewählter, etwa aus der
-  // Schnellsuche, bleibt, wenn es ihn gibt.
+  // Load the namespaces on open and after every cluster switch. One already selected, for example from
+  // quick search, stays if it exists.
   $effect(() => {
     const context = ui.context;
     namespaces = [];
@@ -137,7 +137,7 @@
     return () => nsRequest.cancel();
   });
 
-  // Namespace gewählt: Inhalt laden und regelmäßig auffrischen.
+  // Namespace selected. Load the content and refresh it regularly.
   $effect(() => {
     const context = ui.context;
     const namespace = ui.namespace;
@@ -163,15 +163,15 @@
   <div class="nslist">
     <label class="search">
       <Icon name="search" size={14} />
-      <input bind:value={filter} placeholder="Namespace" aria-label="Namespace suchen" />
+      <input bind:value={filter} placeholder="Namespace" aria-label="Search namespaces" />
     </label>
     {#if nsProblem}
       <div class="note">
         <span class="err">{nsProblem}</span>
-        <button class="lnk" onclick={() => loadNamespaces(ui.context)}><Icon name="refresh" size={13} />Erneut versuchen</button>
+        <button class="lnk" onclick={() => loadNamespaces(ui.context)}><Icon name="refresh" size={13} />Try again</button>
       </div>
     {:else if !nsLoading && namespaces.length === 0}
-      <div class="note faint">Keine Namespaces</div>
+      <div class="note faint">No namespaces</div>
     {/if}
     {#each visible as n (n)}
       <div class="nsrow" class:on={n === ui.namespace}>
@@ -179,7 +179,7 @@
         <button
           class="star"
           class:fav={isFav(n)}
-          aria-label={isFav(n) ? 'Favorit entfernen' : 'Als Favorit merken'}
+          aria-label={isFav(n) ? 'Remove favorite' : 'Add to favorites'}
           onclick={() => attempt(() => toggleFavorite(ui.context, n))}
         >
           <Icon name="star" size={14} />
@@ -189,12 +189,12 @@
   </div>
 
   {#if !ui.namespace}
-    <div class="empty faint">{nsLoading ? '' : 'Namespace wählen'}</div>
+    <div class="empty faint">{nsLoading ? '' : 'Choose a namespace'}</div>
   {:else}
     <div class="page wide" class:fill={ui.tab === 'logs'}>
       <header class="top">
         <h1 class="grow ell">{ui.namespace}</h1>
-        <button class="icon" class:spin={loading} aria-label="Aktualisieren" title="Aktualisieren" onclick={reload}>
+        <button class="icon" class:spin={loading} aria-label="Refresh" title="Refresh" onclick={reload}>
           <Icon name="refresh" />
         </button>
       </header>
@@ -213,13 +213,13 @@
 
       {#if ui.tab === 'pods'}
         {#if dataLoaded && data.pods.length === 0 && data.workloads.length === 0 && !dataProblem}
-          <p class="faint">Keine Pods</p>
+          <p class="faint">No pods</p>
         {:else if dataLoaded}
           <Pods pods={data.pods} workloads={data.workloads} context={ui.context} namespace={ui.namespace} {now} {reload} />
         {/if}
       {:else if ui.tab === 'services'}
         {#if dataLoaded && data.services.length === 0 && !dataProblem}
-          <p class="faint">Keine Services</p>
+          <p class="faint">No services</p>
         {/if}
         <div class="rows">
           {#each data.services as s (s.name)}
@@ -228,15 +228,15 @@
               {#each s.ports as port (port.port)}
                 {@const existing = findForward(ui.context, ui.namespace, s.name, port.port)}
                 {#if existing}
-                  <button class="chip done" title="Zum Profil „{existing.profile.name}“" onclick={() => selectProfile(existing.profile.id)}>
+                  <button class="chip done" title="Go to profile “{existing.profile.name}”" onclick={() => selectProfile(existing.profile.id)}>
                     <Icon name="check" size={13} />{port.port}
                     <span class="faint">→ {existing.forward.local_port}</span>
                   </button>
                 {:else}
                   <button
                     class="chip"
-                    title="Forward anlegen"
-                    aria-label="Forward für {s.name}:{port.port} anlegen"
+                    title="Create forward"
+                    aria-label="Create forward for {s.name}:{port.port}"
                     onclick={() => ui.namespace && draftForwardFor(ui.context, ui.namespace, s.name, port.port)}
                   >
                     <Icon name="plus" size={13} />{port.port}

@@ -1,8 +1,8 @@
-//! Der Block für die application.properties: Platzhalter auflösen und in eine Datei schreiben.
+//! The block for the application.properties. Resolves placeholders and writes it to a file.
 //!
-//! In einer Property-Zeile stehen bis zu drei Arten von Platzhaltern:
-//! `{port}` (lokaler Port des Forwards), `{secret:NAME/SCHLÜSSEL}` und
-//! `{configmap:NAME/SCHLÜSSEL}` (Werte aus dem Namespace des Profils).
+//! A property line holds up to three kinds of placeholders:
+//! `{port}` (local port of the forward), `{secret:NAME/KEY}` and
+//! `{configmap:NAME/KEY}` (values from the profile's namespace).
 
 use std::{
     collections::HashMap,
@@ -21,7 +21,7 @@ use crate::{
     Error,
 };
 
-/// Erste Zeile jeder von ocdeck geschriebenen Datei. Daran erkennt ocdeck seine eigenen Dateien wieder.
+/// First line of every file ocdeck writes. ocdeck recognizes its own files by it.
 const MARKER: &str = "# ocdeck:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,7 +35,7 @@ pub struct Lookup {
     pub source: Source,
     pub name: String,
     pub key: String,
-    /// Der Platzhalter, wie er im Text steht.
+    /// The placeholder as it appears in the text.
     pub token: String,
 }
 
@@ -43,8 +43,8 @@ fn is_key(s: &str) -> bool {
     !s.is_empty() && s.len() <= 253 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
 }
 
-/// Findet alle Platzhalter für Secrets und ConfigMaps. Fehlerhaft geschriebene sind ein Fehler,
-/// damit sie nicht unbemerkt als Text in der Datei landen.
+/// Finds all placeholders for Secrets and ConfigMaps. Badly written ones are an error, so they
+/// don't end up in the file as text without anyone noticing.
 pub fn lookups(text: &str) -> Result<Vec<Lookup>, Error> {
     let mut found = Vec::new();
     let mut rest = text;
@@ -61,12 +61,12 @@ pub fn lookups(text: &str) -> Result<Vec<Lookup>, Error> {
             rest = &after[1..];
             continue;
         };
-        let end = after.find('}').ok_or_else(|| Error::invalid(format!("Platzhalter ohne schließende Klammer: {after}")))?;
+        let end = after.find('}').ok_or_else(|| Error::invalid(format!("Placeholder without a closing brace: {after}")))?;
         let token = &after[..=end];
         let (name, key) = after[prefix..end]
             .split_once('/')
             .filter(|(name, key)| valid_resource_name(name) && is_key(key))
-            .ok_or_else(|| Error::invalid(format!("Ungültiger Platzhalter {token}. Erwartet wird z. B. {{secret:postgres-credentials/password}}.")))?;
+            .ok_or_else(|| Error::invalid(format!("Invalid placeholder {token}. Expected something like {{secret:postgres-credentials/password}}.")))?;
         found.push(Lookup { source, name: name.to_string(), key: key.to_string(), token: token.to_string() });
         rest = &after[end + 1..];
     }
@@ -75,19 +75,19 @@ pub fn lookups(text: &str) -> Result<Vec<Lookup>, Error> {
 
 pub struct Resolved {
     pub text: String,
-    /// Enthält der Text Werte aus Secrets?
+    /// Does the text contain values from Secrets?
     pub sensitive: bool,
 }
 
 fn object_data(v: &Value, source: Source) -> HashMap<String, String> {
     match source {
         Source::ConfigMap => kube::text_pairs(v, "/data").into_iter().collect(),
-        // Binäre Werte (Zertifikate, Keystores) passen nicht in eine Property-Zeile.
+        // Binary values (certificates, keystores) don't fit in a property line.
         Source::Secret => kube::secret_data(v).into_iter().filter_map(|(k, bytes)| Some((k, String::from_utf8(bytes).ok()?))).collect(),
     }
 }
 
-/// Setzt Ports und die Werte aus dem Cluster ein.
+/// Fills in the ports and the values from the cluster.
 pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, Error> {
     let preview = profile.properties();
     let wanted = lookups(&preview)?;
@@ -102,44 +102,44 @@ pub async fn resolve(oc: &Oc, profile: &Profile) -> Result<Resolved, Error> {
         }
         let value = cache[&id]
             .get(&lookup.key)
-            .ok_or_else(|| Error::other(format!("{} hat keinen als Text lesbaren Schlüssel „{}“.", lookup.name, lookup.key)))?;
+            .ok_or_else(|| Error::other(format!("{} has no key “{}” that can be read as text.", lookup.name, lookup.key)))?;
         let value = value.trim_end_matches(['\r', '\n']);
         if value.contains('\n') {
-            return Err(Error::other(format!("Der Wert von {} ist mehrzeilig und passt nicht in eine Property.", lookup.token)));
+            return Err(Error::other(format!("The value of {} has several lines and doesn't fit in a property.", lookup.token)));
         }
         text = text.replace(&lookup.token, value);
     }
     Ok(Resolved { text, sensitive: wanted.iter().any(|l| l.source == Source::Secret) })
 }
 
-/// `~/…` auf den Benutzerordner abbilden; sonst muss der Pfad absolut sein.
-/// Auf Windows heißt das `C:\…` oder `\\server\…`, und `~\…` geht auch.
+/// Maps `~/…` to the home folder. Otherwise the path must be absolute.
+/// On Windows that means `C:\…` or `\\server\…`, and `~\…` works too.
 pub fn expand_path(path: &str) -> Result<PathBuf, Error> {
     let path = path.trim();
     let in_home = path.strip_prefix("~/").or_else(|| if cfg!(windows) { path.strip_prefix("~\\") } else { None });
     if let Some(rest) = in_home {
-        return dirs::home_dir().map(|h| h.join(rest)).ok_or_else(|| Error::io("Der Benutzerordner ist nicht bekannt."));
+        return dirs::home_dir().map(|h| h.join(rest)).ok_or_else(|| Error::io("The home folder is not known."));
     }
     if Path::new(path).is_absolute() {
         return Ok(PathBuf::from(path));
     }
     if cfg!(windows) {
-        Err(Error::invalid("Der Dateipfad muss vollständig sein (etwa C:\\…) oder mit ~\\ beginnen."))
+        Err(Error::invalid("The file path must be complete (like C:\\…) or start with ~\\."))
     } else {
-        Err(Error::invalid("Der Dateipfad muss mit / oder ~/ beginnen."))
+        Err(Error::invalid("The file path must start with / or ~/."))
     }
 }
 
-/// Löst die Platzhalter auf und schreibt den Block in die Properties-Datei des Profils.
+/// Resolves the placeholders and writes the block to the profile's properties file.
 pub async fn write(oc: &Oc, profile: &Profile) -> Result<PathBuf, Error> {
     if profile.properties_file.is_empty() {
-        return Err(Error::invalid("Für dieses Profil ist keine Properties-Datei eingetragen."));
+        return Err(Error::invalid("This profile has no properties file set."));
     }
     let resolved = resolve(oc, profile).await?;
     write_file(&profile.properties_file, &profile.name, &resolved.text, resolved.sensitive)
 }
 
-/// Schreibt den Block in die Datei. Eine vorhandene Datei wird nur ersetzt, wenn sie von ocdeck stammt.
+/// Writes the block to the file. An existing file is only replaced if ocdeck wrote it.
 fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Result<PathBuf, Error> {
     let target = expand_path(path)?;
     let err = |e: io::Error| disk::cannot_write(&target, e);
@@ -149,7 +149,7 @@ fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Re
             io::BufReader::new(existing).read_line(&mut first).map_err(err)?;
             if !first.starts_with(MARKER) {
                 return Err(Error::invalid(format!(
-                    "{} gibt es schon und stammt nicht von ocdeck. Bitte einen anderen Dateinamen wählen.",
+                    "{} already exists and was not written by ocdeck. Pick another file name.",
                     target.display()
                 )));
             }
@@ -157,7 +157,7 @@ fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Re
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(err(e)),
     }
-    let content = format!("{MARKER} Profil „{profile_name}“. Wird bei jedem Start neu geschrieben.\n{body}\n");
+    let content = format!("{MARKER} profile “{profile_name}”. Written again on every start.\n{body}\n");
     disk::replace(&target, content.as_bytes(), sensitive)?;
     Ok(target)
 }
@@ -174,8 +174,8 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].source, found[0].name.as_str(), found[0].key.as_str()), (Source::Secret, "pg-credentials", "password"));
         assert_eq!(found[1].token, "{configmap:app.config/LOG_LEVEL}");
-        assert!(lookups("x={port} und {irgendwas}").unwrap().is_empty());
-        assert!(lookups("x={secret:ohne-schluessel}").is_err());
+        assert!(lookups("x={port} and {anything}").unwrap().is_empty());
+        assert!(lookups("x={secret:no-key}").is_err());
         assert!(lookups("x={secret:Name/k}").is_err());
         assert!(lookups("x={secret:a/b").is_err());
         assert!(lookups("x={secret:a/b c}").is_err());
@@ -204,10 +204,10 @@ mod tests {
         let foreign = dir.join("application.properties");
         fs::write(&foreign, "spring.application.name=payments\n").unwrap();
         let refused = write_file(foreign.to_str().unwrap(), "SIT", "a=1", false).unwrap_err();
-        assert!(refused.message.contains("stammt nicht von ocdeck"), "{refused}");
+        assert!(refused.message.contains("not written by ocdeck"), "{refused}");
         assert_eq!(fs::read_to_string(&foreign).unwrap(), "spring.application.name=payments\n");
 
-        assert!(write_file("relativ/pfad.properties", "SIT", "a=1", false).is_err());
-        assert!(write_file(dir.join("gibt/es/nicht.properties").to_str().unwrap(), "SIT", "a=1", false).is_err());
+        assert!(write_file("relative/path.properties", "SIT", "a=1", false).is_err());
+        assert!(write_file(dir.join("does/not/exist.properties").to_str().unwrap(), "SIT", "a=1", false).is_err());
     }
 }

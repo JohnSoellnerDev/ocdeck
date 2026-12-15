@@ -1,22 +1,22 @@
-// Hochladen in einen Ordner eines Containers. Das gehört zur ganzen Dateiansicht, nicht zum gezeigten
-// Ordner: Ein Upload läuft weiter, und die Frage nach schon vorhandenen Namen wartet in ihrem Ordner,
-// wenn man inzwischen einen anderen gewählt hat.
+// Uploading into a folder of a container. This belongs to the whole file view, not to the folder shown.
+// An upload keeps running, and the question about names that already exist waits in its folder,
+// even if you have picked another one in the meantime.
 import { SvelteMap } from 'svelte/reactivity';
 import { ApiError, files, type FileTarget } from './api';
 import { errorText, notify } from './feedback.svelte';
 import { join } from './filepath';
 
-/** Pod und Cluster sind für eine Dateiansicht fest; nur der Container wechselt. */
+/** Pod and cluster are fixed for a file view. Only the container changes. */
 const folderKey = (target: FileTarget, dir: string) => `${target.container}:${dir}`;
 
 export class Uploads {
-  /** Dateien, die noch hochgeladen werden. */
+  /** Files that are still being uploaded. */
   running = $state(0);
-  /** Je Ordner die hochgeladenen Dateien, deren Namen es dort schon gab. */
+  /** Per folder, the uploaded files whose names already existed there. */
   readonly #clashes = new SvelteMap<string, File[]>();
   readonly #changed: (target: FileTarget, dir: string) => void;
 
-  /** `changed` liest einen Ordner neu, nachdem etwas hineingekommen ist. */
+  /** `changed` reads a folder again after something was added to it. */
   constructor(changed: (target: FileTarget, dir: string) => void) {
     this.#changed = changed;
   }
@@ -25,7 +25,7 @@ export class Uploads {
     return this.#clashes.get(folderKey(target, dir)) ?? null;
   }
 
-  /** Lädt Dateien nach `dir` hoch; vorhandene Namen ersetzt es nur mit `replace`. */
+  /** Uploads files to `dir`. It only replaces existing names with `replace`. */
   async put(target: FileTarget, dir: string, list: File[], replace = false) {
     if (list.length === 0) return;
     const clashed: File[] = [];
@@ -42,9 +42,9 @@ export class Uploads {
         this.running -= 1;
       }
     }
-    if (done > 0) notify(done === 1 ? 'Hochgeladen' : `${done} Dateien hochgeladen`);
+    if (done > 0) notify(done === 1 ? 'Uploaded' : `${done} files uploaded`);
     if (clashed.length > 0) {
-      // Eine Frage, die dort noch offen ist, wird ergänzt; derselbe Name zählt mit der neueren Datei.
+      // A question still open there gets extended. For the same name, the newer file counts.
       const open = (this.clashesIn(target, dir) ?? []).filter((f) => !clashed.some((c) => c.name === f.name));
       this.#clashes.set(folderKey(target, dir), [...open, ...clashed]);
     }

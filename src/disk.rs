@@ -1,5 +1,5 @@
-//! Dateien schreiben, ohne dass je eine halbe liegen bleibt, JSON-Dateien lesen und halten, Pfade
-//! als Text.
+//! Writes files so that a half-written one never stays behind, reads and holds JSON files, and
+//! turns paths into text.
 
 use std::{
     ffi::OsString,
@@ -14,12 +14,12 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use crate::Error;
 
-/// Schreibt erst in eine Nachbardatei und benennt dann um. `private`: Nur der eigene Nutzer darf
-/// die Datei lesen; auf Windows hängt das am Ordner. Den Ordner muss es schon geben.
+/// Writes to a file next to it first and then renames it. With `private`, only the own user may read
+/// the file. On Windows that depends on the folder. The folder must already exist.
 pub fn replace(path: &Path, content: &[u8], private: bool) -> Result<(), Error> {
-    // Der ganze Name bleibt stehen, mit einer Endung, die sonst niemand benutzt: `a.yml` und
-    // `a.properties` im selben Ordner bekommen so verschiedene Nachbarn, und keiner heißt wie eine
-    // Datei, die schon dort liegt (etwa `a.tmp` aus dem Pod).
+    // The whole name stays, with an extension nobody else uses. That way `a.yml` and
+    // `a.properties` in the same folder get different neighbors, and none is named like a file
+    // that is already there (for example `a.tmp` from the pod).
     let mut tmp = OsString::from(path);
     tmp.push(".ocdeck-tmp");
     let tmp = PathBuf::from(tmp);
@@ -40,46 +40,46 @@ pub fn replace(path: &Path, content: &[u8], private: bool) -> Result<(), Error> 
 }
 
 pub fn cannot_write(path: &Path, e: impl Display) -> Error {
-    Error::io(format!("{} lässt sich nicht schreiben: {e}", path.display()))
+    Error::io(format!("Can't write {}: {e}", path.display()))
 }
 
-/// Legt den Ordner der Datei an, falls er fehlt.
+/// Creates the file's folder if it is missing.
 fn make_dir(path: &Path) -> Result<(), Error> {
     path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| cannot_write(path, e))
 }
 
-/// Schreibt eine Datei, die nur der eigene Nutzer lesen darf.
+/// Writes a file only the own user may read.
 pub fn write_private(path: &Path, content: &[u8]) -> Result<(), Error> {
     make_dir(path)?;
     replace(path, content, true)
 }
 
-/// Schreibt `value` als JSON, lesbar eingerückt.
+/// Writes `value` as JSON, indented to be readable.
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Error> {
     let text = serde_json::to_string_pretty(value).map_err(|e| cannot_write(path, e))?;
     make_dir(path)?;
     replace(path, (text + "\n").as_bytes(), false)
 }
 
-/// Liest `path` als JSON; `None`, wenn es die Datei nicht gibt. Eine beschädigte Datei ist ein Fehler
-/// und gilt nicht als leer, sonst überschriebe der nächste Speicherstand sie stillschweigend.
+/// Reads `path` as JSON. `None` if the file doesn't exist. A damaged file is an error and doesn't
+/// count as empty, otherwise the next save would silently overwrite it.
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
     match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| Error::io(format!("{} ist beschädigt: {e}", path.display()))),
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| Error::io(format!("{} is damaged: {e}", path.display()))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::io(format!("{} lässt sich nicht lesen: {e}", path.display()))),
+        Err(e) => Err(Error::io(format!("Can't read {}: {e}", path.display()))),
     }
 }
 
-/// Eine JSON-Datei mit ihrem Inhalt im Speicher, etwa die Einstellungen. Eine Änderung gilt erst,
-/// wenn sie auf der Platte steht.
+/// A JSON file with its content in memory, for example the settings. A change only counts once it
+/// is on disk.
 pub struct JsonFile<T> {
     path: PathBuf,
     data: Mutex<T>,
 }
 
 impl<T: Clone + PartialEq + Default + Serialize + DeserializeOwned> JsonFile<T> {
-    /// Ohne Datei gilt der Standardwert.
+    /// Without a file, the default value applies.
     pub fn load(path: PathBuf) -> Result<Self, Error> {
         let data = read_json(&path)?.unwrap_or_default();
         Ok(Self { path, data: Mutex::new(data) })
@@ -89,7 +89,7 @@ impl<T: Clone + PartialEq + Default + Serialize + DeserializeOwned> JsonFile<T> 
         look(&self.data.lock().unwrap())
     }
 
-    /// Ändert den Inhalt und schreibt ihn. Scheitert `edit` oder das Schreiben, bleibt alles, wie es war.
+    /// Changes the content and writes it. If `edit` or the write fails, everything stays as it was.
     pub fn change<R>(&self, edit: impl FnOnce(&mut T) -> Result<R, Error>) -> Result<R, Error> {
         let mut data = self.data.lock().unwrap();
         let mut next = data.clone();
@@ -102,12 +102,12 @@ impl<T: Clone + PartialEq + Default + Serialize + DeserializeOwned> JsonFile<T> 
     }
 }
 
-/// Pfad als Text mit `/`, auch auf Windows: Java nimmt beides.
+/// Path as text with `/`, also on Windows, because Java takes both.
 pub fn slash_path(p: &Path) -> String {
     p.display().to_string().replace('\\', "/")
 }
 
-/// Pfad zum Anzeigen: der Benutzerordner als `~`.
+/// Path for display, with the home folder as `~`.
 pub fn short_path(p: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| p.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
@@ -116,7 +116,7 @@ pub fn short_path(p: &Path, home: Option<&Path>) -> String {
     }
 }
 
-/// Für Tests: ein frischer Ordner, der mit dem Test verschwindet, auch wenn ein assert scheitert.
+/// For tests. A fresh folder that goes away with the test, even when an assert fails.
 #[cfg(test)]
 pub struct TempDir(PathBuf);
 
@@ -162,10 +162,10 @@ mod tests {
 
     #[test]
     fn short_paths_start_at_home() {
-        let home = Path::new("/home/du");
-        assert_eq!(short_path(Path::new("/home/du/.config/ocdeck/local/app/files"), Some(home)), "~/.config/ocdeck/local/app/files");
-        assert_eq!(short_path(Path::new("/home/du"), Some(home)), "~");
-        assert_eq!(short_path(Path::new("/home/dux/files"), Some(home)), "/home/dux/files");
+        let home = Path::new("/home/you");
+        assert_eq!(short_path(Path::new("/home/you/.config/ocdeck/local/app/files"), Some(home)), "~/.config/ocdeck/local/app/files");
+        assert_eq!(short_path(Path::new("/home/you"), Some(home)), "~");
+        assert_eq!(short_path(Path::new("/home/youx/files"), Some(home)), "/home/youx/files");
         assert_eq!(short_path(Path::new("/srv/files"), None), "/srv/files");
     }
 }

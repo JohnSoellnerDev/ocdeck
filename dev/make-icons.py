@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Erzeugt die Icons der Fenster-Hülle ohne Zusatzpakete: App-Icon und Menüleisten-Icon."""
+"""Creates the icons of the desktop app (app icon and menu bar icon) without extra packages."""
 import struct
 import sys
 import zlib
@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def png(path, size, pixel):
-    """Schreibt ein RGBA-PNG; `pixel(x, y)` liefert (r, g, b, a) mit Werten von 0 bis 1."""
+    """Writes an RGBA PNG. `pixel(x, y)` returns (r, g, b, a) with values from 0 to 1."""
     rows = bytearray()
     for y in range(size):
         rows.append(0)
@@ -22,7 +22,7 @@ def png(path, size, pixel):
 
 
 def coverage(x, y, inside, samples=3):
-    """Anteil des Pixels, der in der Form liegt (für glatte Kanten)."""
+    """Share of the pixel that lies inside the shape (for smooth edges)."""
     hits = sum(inside(x + (i + 0.5) / samples, y + (j + 0.5) / samples) for i in range(samples) for j in range(samples))
     return hits / (samples * samples)
 
@@ -53,7 +53,7 @@ def app_icon(size=512):
 
 def tray_icon(size=44):
     circle = ring(size / 2, size / 2, size * 0.36, size * 0.2)
-    # Schwarz mit Deckkraft: macOS färbt solche Vorlagen-Icons selbst passend zur Menüleiste.
+    # Black with alpha. macOS colors such template icons itself to match the menu bar.
     return size, lambda x, y: (0, 0, 0, coverage(x, y, circle))
 
 
@@ -62,4 +62,4 @@ if __name__ == "__main__":
     out.mkdir(parents=True, exist_ok=True)
     png(out / "icon.png", *app_icon())
     png(out / "tray.png", *tray_icon())
-    print("Icons geschrieben nach", out)
+    print("Wrote icons to", out)

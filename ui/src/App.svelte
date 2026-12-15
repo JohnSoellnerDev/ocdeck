@@ -32,8 +32,8 @@
   function onKey(e: KeyboardEvent) {
     if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
     e.preventDefault();
-    // Nicht über einem anderen Dialog: Die Schnellsuche träte an seine Stelle und schlösse ihn, die
-    // Dateiansicht samt ungespeicherter Änderungen.
+    // Not over another dialog. Quick search would take its place and close it, including the file view
+    // with unsaved changes.
     if (!ui.dialog) ui.dialog = { kind: 'palette' };
     else if (ui.dialog.kind === 'palette') ui.dialog = null;
   }
@@ -44,7 +44,7 @@
 {#if ui.tokenMissing}
   <main class="center">
     <h1>ocdeck</h1>
-    <p class="mut">Bitte über den Start-Link öffnen, den ocdeck im Terminal ausgibt.</p>
+    <p class="mut">Open ocdeck through the start link it prints in the terminal.</p>
   </main>
 {:else if ui.fatal}
   <main class="center">
@@ -58,18 +58,18 @@
         <span class="logo"></span>ocdeck
         <span class="sp"></span>
         <SettingsMenu />
-        <button class="icon" aria-label="Suchen" title="Suchen (⌘K)" onclick={() => (ui.dialog = { kind: 'palette' })}>
+        <button class="icon" aria-label="Search" title="Search (⌘K)" onclick={() => (ui.dialog = { kind: 'palette' })}>
           <Icon name="search" />
         </button>
       </div>
 
       {#if ui.contexts.length === 0}
-        <p class="note warn">Kein Cluster gefunden. Zuerst „oc login“ ausführen.</p>
+        <p class="note warn">No cluster found. Run “oc login” first.</p>
       {:else}
         <label
           class="ctx"
           data-login={loginTone}
-          title={ui.user ? `Angemeldet als ${ui.user}` : (ui.loginProblem?.title ?? 'Anmeldung wird geprüft')}
+          title={ui.user ? `Logged in as ${ui.user}` : (ui.loginProblem?.title ?? 'Checking login')}
         >
           <span class="dot {loginTone}"></span>
           <select aria-label="Cluster" value={ui.context} onchange={(e) => selectContext(e.currentTarget.value)}>
@@ -77,7 +77,7 @@
               <option value={c.name}>{c.name}</option>
             {/each}
           </select>
-          {#if isProtected(ui.context)}<span class="lock" title="Schreibgeschützt"><Icon name="lock" size={13} /></span>{/if}
+          {#if isProtected(ui.context)}<span class="lock" title="Read-only"><Icon name="lock" size={13} /></span>{/if}
           <Icon name="chevron" size={14} />
         </label>
         {#if ui.loginProblem}
@@ -85,25 +85,25 @@
             <span class="err">{ui.loginProblem.title}</span>
             {#if ui.loginProblem.kind === 'unauthorized'}
               <button class="btn sm pri" disabled={signingIn.on} onclick={() => void signIn()}>
-                {signingIn.on ? 'Warte auf den Browser …' : 'Anmelden'}
+                {signingIn.on ? 'Waiting for the browser …' : 'Log in'}
               </button>
             {:else if ui.loginProblem.detail}
               <span class="faint">{ui.loginProblem.detail}</span>
             {/if}
             <button class="lnk" disabled={ui.loginChecking} onclick={() => void checkLogin()}>
-              <Icon name="refresh" size={13} />Erneut prüfen
+              <Icon name="refresh" size={13} />Check again
             </button>
           </div>
         {/if}
       {/if}
 
       <div class="label">
-        Profile
+        Profiles
         <span class="sp"></span>
-        <button class="icon" aria-label="Profil importieren" title="Profil importieren" onclick={() => (ui.dialog = { kind: 'import' })}>
+        <button class="icon" aria-label="Import profile" title="Import profile" onclick={() => (ui.dialog = { kind: 'import' })}>
           <Icon name="import" />
         </button>
-        <button class="icon" aria-label="Neues Profil" title="Neues Profil" onclick={() => newDraft()}>
+        <button class="icon" aria-label="New profile" title="New profile" onclick={() => newDraft()}>
           <Icon name="plus" />
         </button>
       </div>
@@ -131,12 +131,12 @@
       >
         <Icon name="layers" />Cluster
       </button>
-      <p class="credit" title="Veröffentlicht unter der MIT-Lizenz">ocdeck {ui.version} · © 2026 John Söllner</p>
+      <p class="credit" title="Released under the MIT License">ocdeck {ui.version} · © 2026 John Söllner</p>
     </aside>
 
     <section class="main">
       {#if !ui.connected}
-        <div class="banner err">ocdeck antwortet nicht mehr.</div>
+        <div class="banner err">ocdeck has stopped responding.</div>
       {/if}
       {#if ui.draft}
         <ProfileEditor />
@@ -148,11 +148,11 @@
         {/key}
       {:else}
         <div class="empty">
-          <h1>Noch kein Profil</h1>
+          <h1>No profile yet</h1>
           <div class="row">
-            <button class="btn pri" onclick={() => newDraft()}>Profil anlegen</button>
-            <button class="btn" onclick={() => (ui.dialog = { kind: 'import' })}>Profil importieren</button>
-            <button class="btn" onclick={() => (ui.view = 'explorer')}>Cluster durchsuchen</button>
+            <button class="btn pri" onclick={() => newDraft()}>Create profile</button>
+            <button class="btn" onclick={() => (ui.dialog = { kind: 'import' })}>Import profile</button>
+            <button class="btn" onclick={() => (ui.view = 'explorer')}>Browse cluster</button>
           </div>
         </div>
       {/if}

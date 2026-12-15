@@ -14,54 +14,54 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Der Weiterleiter von ocdeck. Er läuft im Pod an Stelle der App, lauscht auf ihren Ports und gibt
- * jede Verbindung an ocdeck auf dem Rechner des Entwicklers weiter, der sie an die lokal laufende
- * App reicht. Andere Pods und der Service merken davon nichts.
+ * ocdeck's relay. It runs in the pod in place of the app, listens on the app's ports and hands every
+ * connection to ocdeck on the developer's machine, which passes it on to the app running locally.
+ * Other pods and the Service notice nothing of this.
  *
- * Aufruf: java -cp ORDNER OcdeckRelay TUNNEL HEALTH READY PORT...
+ * Usage: java -cp FOLDER OcdeckRelay TUNNEL HEALTH READY PORT...
  *
- * TUNNEL: Hier verbindet sich ocdeck über `oc port-forward`, nur auf 127.0.0.1; andere Pods kommen
- * nicht heran. ocdeck hält einige Verbindungen offen. Jede dient einer Verbindung zur App, danach
- * wird sie geschlossen. Auf einer wartenden Verbindung schickt der Weiterleiter:
- *   0x00          Lebenszeichen, damit nichts unterwegs die ruhende Verbindung schließt,
- *   0x01 HI LO    neue Verbindung für Port HI*256+LO der App,
- *   0x02 HI LO    Frage, ob die App auf diesem Port erreichbar ist.
- * ocdeck antwortet mit einem Byte: 0x01 ja (bei 0x01 folgen dann die Daten in beide Richtungen),
- * 0x00 nein. Nach einer Frage (0x02) wartet die Verbindung weiter.
+ * TUNNEL: ocdeck connects here through `oc port-forward`, only on 127.0.0.1, so other pods can't
+ * reach it. ocdeck keeps a few connections open. Each one serves one connection to the app and is
+ * closed afterwards. On a waiting connection the relay sends:
+ *   0x00          sign of life, so nothing on the way closes the idle connection
+ *   0x01 HI LO    new connection for port HI*256+LO of the app
+ *   0x02 HI LO    question whether the app can be reached on this port
+ * ocdeck answers with one byte, 0x01 for yes (after 0x01 the data follows in both directions) or
+ * 0x00 for no. After a question (0x02) the connection keeps waiting.
  *
- * HEALTH: Die Readiness-Probe des Pods fragt GET /ocdeck/ready. Bereit ist der Pod nur, wenn ocdeck
- * verbunden ist und die lokale App auf Port READY antwortet. So bedient der alte Pod die Anfragen,
- * bis die App auf dem Rechner läuft, und ein Pod ohne erreichbare App bekommt keine Anfragen.
+ * HEALTH: The pod's readiness probe asks GET /ocdeck/ready. The pod is only ready when ocdeck is
+ * connected and the local app answers on port READY. So the old pod serves the requests until the
+ * app runs on the machine, and a pod without a reachable app gets no requests.
  *
- * Läuft mit Java 8 und neuer, ohne weitere Bibliotheken; übersetzt mit `javac --release 8`.
+ * Runs with Java 8 and newer, without other libraries. Compiled with `javac --release 8`.
  */
 public final class OcdeckRelay {
-    /** Was der Weiterleiter auf einer wartenden Verbindung schickt, wie in `takeover/tunnel.rs`. */
+    /** What the relay sends on a waiting connection, as in `takeover/tunnel.rs`. */
     static final int PING = 0, CONNECT = 1, PROBE = 2;
-    /** Die Antwort von ocdeck, wie in `takeover/tunnel.rs`. */
+    /** ocdeck's answer, as in `takeover/tunnel.rs`. */
     static final int NO = 0, YES = 1;
-    /** So lange wartet der Weiterleiter auf die Antwort zu einer neuen Verbindung. */
+    /** How long the relay waits for the answer to a new connection. */
     static final long CONNECT_WAIT_MS = 10000;
     /**
-     * So lange wartet der Weiterleiter auf die Antwort zu einer Probe, danach schließt er den Tunnel.
-     * Länger als ocdeck versucht, die App zu erreichen (`CONNECT_LOCAL` in `takeover/tunnel.rs`).
+     * How long the relay waits for the answer to a probe before it closes the tunnel. Longer than
+     * ocdeck tries to reach the app (`CONNECT_LOCAL` in `takeover/tunnel.rs`).
      */
     static final long PROBE_WAIT_MS = 2500;
-    /** Verbindungen von ocdeck, die auf eine Aufgabe warten. */
+    /** Connections from ocdeck that wait for a task. */
     static final LinkedBlockingDeque<OcdeckRelay> IDLE = new LinkedBlockingDeque<OcdeckRelay>();
-    /** Offene Verbindungen von ocdeck, wartend oder in Gebrauch. */
+    /** Open connections from ocdeck, waiting or in use. */
     static final AtomicInteger LIVE = new AtomicInteger();
     /**
-     * So lange nimmt der Weiterleiter nach dem Signal zum Beenden noch Anfragen an: länger, als die
-     * Knoten meist brauchen, um den Pod aus dem Service zu nehmen, und deutlich unter der Frist, die
-     * Kubernetes einem Pod ohne eigene Angabe bis zum Abbruch lässt (30 s).
+     * How long the relay still accepts requests after the signal to stop. That is longer than the
+     * nodes usually need to take the pod out of the Service, and well under the time Kubernetes gives
+     * a pod without its own setting before it kills it (30 s).
      */
     static final long LINGER_MS = 8000;
     static volatile int readyPort;
 
     public static void main(String[] args) throws Exception {
         if (args.length < 4) {
-            System.err.println("Aufruf: OcdeckRelay TUNNEL HEALTH READY PORT...");
+            System.err.println("Usage: OcdeckRelay TUNNEL HEALTH READY PORT...");
             System.exit(2);
         }
         int tunnelPort = Integer.parseInt(args[0]);
@@ -78,9 +78,9 @@ public final class OcdeckRelay {
         start("tunnel", () -> acceptTunnels(tunnels));
         start("health", () -> acceptHealth(health));
         for (final ServerSocket app : apps) start("port-" + app.getLocalPort(), () -> acceptClients(app));
-        // Beim Beenden des Pods noch weiterarbeiten (siehe LINGER_MS).
+        // Keep working for a while when the pod stops (see LINGER_MS).
         Runtime.getRuntime().addShutdownHook(new Thread(OcdeckRelay::linger, "ocdeck-linger"));
-        log("lauscht auf Port " + join(ports) + " und wartet auf ocdeck.");
+        log("listening on port " + join(ports) + " and waiting for ocdeck.");
         while (true) {
             Thread.sleep(20000);
             for (OcdeckRelay t : IDLE.toArray(new OcdeckRelay[0])) t.ping();
@@ -93,7 +93,7 @@ public final class OcdeckRelay {
                 Socket s = server.accept();
                 s.setTcpNoDelay(true);
                 OcdeckRelay t = new OcdeckRelay(s);
-                if (LIVE.getAndIncrement() == 0) log("ocdeck ist verbunden. Anfragen gehen an die App auf dem Rechner des Entwicklers.");
+                if (LIVE.getAndIncrement() == 0) log("ocdeck is connected. Requests go to the app on the developer's machine.");
                 IDLE.addLast(t);
                 start("tunnel-reader", t::read);
             } catch (IOException e) {
@@ -114,7 +114,7 @@ public final class OcdeckRelay {
         }
     }
 
-    /** Eine Verbindung aus dem Cluster: über einen freien Tunnel zur App auf dem Rechner. */
+    /** A connection from the cluster. It goes through a free tunnel to the app on the machine. */
     static void serve(Socket client, int port) {
         try {
             client.setTcpNoDelay(true);
@@ -123,7 +123,7 @@ public final class OcdeckRelay {
                 if (t == null) break;
                 int answer = t.ask(CONNECT, port, CONNECT_WAIT_MS);
                 if (answer < 0) continue;
-                // Die Verbindung dient jetzt dieser einen Anfrage oder wird geschlossen; ocdeck öffnet eine neue.
+                // The connection now serves this one request or gets closed. ocdeck opens a new one.
                 if (answer == YES) {
                     pipe(client, t.socket, t::close);
                     return;
@@ -134,16 +134,16 @@ public final class OcdeckRelay {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (IOException e) {
-            // Der Client ist schon weg.
+            // The client is gone already.
         }
         closeQuietly(client);
     }
 
     /**
-     * Warum der Pod nicht bereit ist, oder null, wenn die App auf dem Rechner antwortet. Fragt über
-     * einen freien Tunnel, der danach weiter wartet. Das dauert meist Millisekunden; nur wenn Tunnel
-     * gerade abbrechen, kann es länger dauern, als die Readiness-Probe wartet (`timeoutSeconds` in
-     * `takeover/mod.rs`). Das zählt dann als ein Fehlschlag.
+     * Why the pod is not ready, or null if the app on the machine answers. Asks through a free
+     * tunnel, which keeps waiting afterwards. That usually takes milliseconds. Only while tunnels are
+     * breaking off can it take longer than the readiness probe waits (`timeoutSeconds` in
+     * `takeover/mod.rs`). That then counts as one failure.
      */
     static String notReady() throws InterruptedException {
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -153,9 +153,9 @@ public final class OcdeckRelay {
             if (answer < 0) continue;
             t.release();
             IDLE.addFirst(t);
-            return answer == YES ? null : "Die App antwortet nicht\n";
+            return answer == YES ? null : "The app doesn't answer\n";
         }
-        return LIVE.get() == 0 ? "ocdeck ist nicht verbunden\n" : "Alle Verbindungen von ocdeck sind belegt\n";
+        return LIVE.get() == 0 ? "ocdeck is not connected\n" : "All connections from ocdeck are busy\n";
     }
 
     static void acceptHealth(ServerSocket server) {
@@ -173,9 +173,9 @@ public final class OcdeckRelay {
         try {
             s.setSoTimeout(5000);
             String request = readHead(s.getInputStream());
-            String problem = request.startsWith("GET /ocdeck/ready") ? notReady() : "Unbekannte Anfrage\n";
+            String problem = request.startsWith("GET /ocdeck/ready") ? notReady() : "Unknown request\n";
             boolean ready = problem == null;
-            byte[] bytes = (ready ? "bereit\n" : problem).getBytes(StandardCharsets.UTF_8);
+            byte[] bytes = (ready ? "ready\n" : problem).getBytes(StandardCharsets.UTF_8);
             String head = "HTTP/1.1 " + (ready ? "200 OK" : "503 Service Unavailable") + "\r\nContent-Type: text/plain; charset=utf-8\r\n"
                     + "Content-Length: " + bytes.length + "\r\nConnection: close\r\n\r\n";
             OutputStream out = s.getOutputStream();
@@ -185,7 +185,7 @@ public final class OcdeckRelay {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (IOException e) {
-            // Die Probe hat aufgegeben.
+            // The probe gave up.
         }
         closeQuietly(s);
     }
@@ -201,7 +201,7 @@ public final class OcdeckRelay {
         return sb.toString();
     }
 
-    /** Daten in beide Richtungen, bis beide Seiten fertig sind; dann `done`. */
+    /** Data in both directions until both sides are done, then `done`. */
     static void pipe(final Socket a, final Socket b, final Runnable done) {
         final AtomicInteger open = new AtomicInteger(2);
         start("pipe", () -> copy(a, b, open, done));
@@ -230,13 +230,13 @@ public final class OcdeckRelay {
         }
     }
 
-    // Eine Instanz ist eine Verbindung von ocdeck (ein Tunnel). Alles steht in einer Klasse, damit
-    // eine einzige .class-Datei genügt: Namen mit `$` sind in einer ConfigMap nicht erlaubt.
+    // An instance is one connection from ocdeck (one tunnel). Everything is in one class so that a
+    // single .class file is enough. Names with `$` are not allowed in a ConfigMap.
 
     final Socket socket;
     private BlockingQueue<Integer> waiting;
     private int waitingFor;
-    /** Die Verbindung hat eine Aufgabe; kein Lebenszeichen darf mehr hinein. */
+    /** The connection has a task. No sign of life may go into it anymore. */
     private boolean assigned;
     private boolean dead;
 
@@ -244,7 +244,7 @@ public final class OcdeckRelay {
         this.socket = socket;
     }
 
-    /** Der Leser merkt, wenn ocdeck die Verbindung schließt, und liefert die Antworten. */
+    /** The reader notices when ocdeck closes the connection, and delivers the answers. */
     void read() {
         try {
             InputStream in = socket.getInputStream();
@@ -257,9 +257,9 @@ public final class OcdeckRelay {
                     kind = waitingFor;
                     waiting = null;
                 }
-                if (b < 0 || answer == null) throw new IOException("Tunnel zu");
+                if (b < 0 || answer == null) throw new IOException("Tunnel closed");
                 answer.offer(b);
-                // Ab hier lesen die Daten der Verbindung selbst.
+                // From here on the pipe reads the connection's data.
                 if (kind == CONNECT) return;
             }
         } catch (IOException e) {
@@ -267,7 +267,7 @@ public final class OcdeckRelay {
         }
     }
 
-    /** Schickt eine Aufgabe und wartet auf die Antwort: YES, NO oder -1, wenn der Tunnel weg ist. */
+    /** Sends a task and waits for the answer. Returns YES, NO, or -1 if the tunnel is gone. */
     int ask(int kind, int port, long timeoutMs) throws InterruptedException {
         BlockingQueue<Integer> answer = new ArrayBlockingQueue<Integer>(1);
         boolean sent;
@@ -298,7 +298,7 @@ public final class OcdeckRelay {
         return got == YES ? YES : NO;
     }
 
-    /** Nach einer Frage wartet die Verbindung wieder auf eine Aufgabe. */
+    /** After a question the connection waits for a task again. */
     synchronized void release() {
         assigned = false;
     }
@@ -314,11 +314,11 @@ public final class OcdeckRelay {
         }
     }
 
-    /** Die Verbindung ist zu Ende: abgebrochen oder nach ihrer Aufgabe. */
+    /** The connection is over, because it broke off or finished its task. */
     void close() {
         if (!finish()) return;
         closeQuietly(socket);
-        if (LIVE.decrementAndGet() == 0) log("ocdeck ist nicht mehr verbunden. Anfragen scheitern, bis es sich wieder verbindet.");
+        if (LIVE.decrementAndGet() == 0) log("ocdeck is no longer connected. Requests fail until it connects again.");
     }
 
     private boolean finish() {
@@ -360,7 +360,7 @@ public final class OcdeckRelay {
         try {
             s.close();
         } catch (IOException e) {
-            // Schon zu.
+            // Already closed.
         }
     }
 

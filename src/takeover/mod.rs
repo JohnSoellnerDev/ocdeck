@@ -1,19 +1,18 @@
-//! Verkehr aus dem Cluster zur App auf dem Rechner umleiten.
+//! Redirecting traffic from the cluster to the app on the machine.
 //!
-//! ocdeck ändert dafür das Deployment, ähnlich wie beim Debuggen: Im Container läuft statt der App
-//! der Weiterleiter (`relay/OcdeckRelay.java`), mit demselben Image, denselben Labels und Ports.
-//! Service, Route und andere Pods bleiben, wie sie sind. Der Weiterleiter gibt jede Verbindung
-//! über `oc port-forward` an ocdeck, und ocdeck reicht sie an die App auf `localhost` weiter.
+//! For this ocdeck changes the deployment, much like for debugging. The container runs the relay
+//! (`relay/OcdeckRelay.java`) instead of the app, with the same image, labels and ports. Service,
+//! route and other pods stay as they are. The relay hands every connection to ocdeck through
+//! `oc port-forward`, and ocdeck passes it on to the app on `localhost`.
 //!
-//! Die Klasse des Weiterleiters kommt über eine ConfigMap in den Pod und läuft mit dem Java aus dem
-//! Image; ein fremdes Image braucht es nicht. Die Readiness-Probe fragt den Weiterleiter, ob die
-//! lokale App antwortet: Bis sie läuft, bedient der alte Pod die Anfragen, danach der neue.
-//! Liveness- und Startup-Probe sind draußen, damit ein Breakpoint auf dem Rechner keinen Neustart
-//! auslöst. Es läuft ein Pod. Hat der Container keine Ports (etwa ein Consumer einer Queue), geht
-//! der Workload stattdessen auf 0 Pods.
+//! The relay's class gets into the pod through a ConfigMap and runs with the Java from the image, so
+//! no other image is needed. The readiness probe asks the relay whether the local app answers. Until
+//! it runs, the old pod serves the requests, after that the new one. Liveness and startup probes are
+//! taken out, so a breakpoint on the machine doesn't cause a restart. One pod runs. If the container
+//! has no ports (a queue consumer, for example), the workload goes to 0 pods instead.
 //!
-//! Der alte Stand steht in der Annotation `ocdeck/local-before`, mit dem Nutzer, der umgeleitet
-//! hat. „Zurück in den Cluster“ stellt ihn wieder her, auch von einem anderen ocdeck aus.
+//! The old state is in the annotation `ocdeck/local-before`, with the user who redirected. “Back to
+//! the cluster” restores it, also from another ocdeck.
 
 pub mod live;
 pub mod tunnel;
@@ -32,47 +31,48 @@ use crate::{
     Error,
 };
 
-/// Die übersetzte Klasse des Weiterleiters (siehe `relay/OcdeckRelay.java`).
+/// The compiled class of the relay (see `relay/OcdeckRelay.java`).
 const RELAY_CLASS: &[u8] = include_bytes!("../../relay/OcdeckRelay.class");
 const CLASS_NAME: &str = "OcdeckRelay";
 const VOLUME: &str = "ocdeck-relay";
 const MOUNT: &str = "/ocdeck-relay";
-/// Erster Kandidat für Tunnel- und Health-Port im Pod.
+/// First candidate for the tunnel and health port in the pod.
 const FIRST_PORT: u16 = 47990;
-/// Die Felder des Containers, die der Weiterleiter ersetzt oder herausnimmt. Wie sie vorher waren,
-/// merkt sich `Relay`; beim Zurückholen kommen sie so wieder.
+/// The container fields the relay replaces or takes out. `Relay` remembers what they were, and they
+/// come back like that when the workload is brought back.
 const REPLACED: [&str; 6] = ["command", "args", "readinessProbe", "livenessProbe", "startupProbe", "lifecycle"];
 
-/// Der Stand vor dem Umleiten, soweit ocdeck ihn ändert; als JSON in `rework::REDIRECT`. Die Felder
-/// von `Relay` stehen dort flach daneben, so wie jede Version von ocdeck sie liest und schreibt.
+/// The state before the redirect, as far as ocdeck changes it, stored as JSON in `rework::REDIRECT`.
+/// The fields of `Relay` are flat next to it there, the way every version of ocdeck reads and writes
+/// them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Before {
     container: String,
-    /// Wer umgeleitet hat (`oc whoami`).
+    /// Who redirected (`oc whoami`).
     pub user: String,
-    /// Seit wann, in Millisekunden seit 1970.
+    /// Since when, in milliseconds since 1970.
     pub since: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     replicas: Option<u64>,
-    /// `None`: Der Container hat keine Ports, der Workload ist nur auf 0 Pods.
+    /// `None` means the container has no ports and the workload is only at 0 pods.
     #[serde(flatten)]
     pub relay: Option<Relay>,
 }
 
-/// Der Weiterleiter im Pod: seine Ports und was er am Container ersetzt.
+/// The relay in the pod, with its ports and what it replaces in the container.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Relay {
-    /// Ports der App, auf denen der Weiterleiter lauscht.
+    /// Ports of the app the relay listens on.
     pub ports: Vec<u16>,
-    /// Port, an dem die Readiness der lokalen App gemessen wird.
+    /// Port where the readiness of the local app is measured.
     pub ready: u16,
     pub tunnel: u16,
     health: u16,
-    /// Die Einträge aus `env` für `JVM_VARS`, wie sie vorher waren.
+    /// The `env` entries for `JVM_VARS` as they were before.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     env: Vec<Value>,
-    /// Die Felder aus `REPLACED`, wie sie vorher waren.
+    /// The fields from `REPLACED` as they were before.
     #[serde(flatten)]
     replaced: BTreeMap<String, Value>,
 }
@@ -82,8 +82,8 @@ impl Remembered for Before {
 
     fn decode(text: &str) -> Option<Self> {
         let before: Self = serde_json::from_str(text).ok()?;
-        // Ohne Weiterleiter fehlen die Ports oder stehen leer da; beides liest jede Version von
-        // ocdeck als „nur gestoppt“.
+        // Without a relay the ports are missing or empty. Every version of ocdeck reads both as
+        // “only stopped”.
         Some(Self { relay: before.relay.filter(|r| !r.ports.is_empty()), ..before })
     }
 
@@ -92,12 +92,12 @@ impl Remembered for Before {
     }
 }
 
-/// Wer gerade umgeleitet hat, für die Liste der Workloads.
+/// Who has redirected right now, for the list of workloads.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Mark {
     pub user: String,
     pub since: u64,
-    /// Ohne Ports: Die Pods sind nur gestoppt.
+    /// Without ports, the pods are only stopped.
     pub stopped_only: bool,
 }
 
@@ -105,16 +105,16 @@ pub fn mark(workload: &Value) -> Option<Mark> {
     Before::of(workload).map(|b| Mark { user: b.user, since: b.since, stopped_only: b.relay.is_none() })
 }
 
-/// Name der ConfigMap mit dem Weiterleiter für einen Workload.
+/// Name of the ConfigMap with the relay for a workload.
 fn configmap_name(workload_name: &str) -> String {
     let mut name = format!("ocdeck-relay-{workload_name}");
-    // Ein Name im Cluster hat höchstens 253 Zeichen. Die Grenze hier bleibt, wie sie ist: Über den
-    // Namen findet ocdeck die ConfigMap einer laufenden Umleitung wieder.
+    // A name in the cluster has at most 253 characters. The limit here stays as it is, because ocdeck
+    // finds the ConfigMap of a running redirect again by its name.
     name.truncate(240);
     name.trim_end_matches(['-', '.']).to_string()
 }
 
-/// Die ConfigMap mit der Klasse. Sie gehört dem Workload und verschwindet mit ihm.
+/// The ConfigMap with the class. It belongs to the workload and goes away with it.
 fn configmap(workload: &Value) -> Value {
     let name = text(workload, "/metadata/name").unwrap_or_default();
     let mut metadata = json!({"name": configmap_name(&name), "labels": {"app.kubernetes.io/managed-by": "ocdeck"}});
@@ -129,13 +129,13 @@ fn configmap(workload: &Value) -> Value {
     })
 }
 
-/// Port einer Probe als Zahl; benannte Ports werden über die Ports des Containers aufgelöst.
+/// Port of a probe as a number. Named ports are resolved through the container's ports.
 fn probe_port(probe: &Value, container: &Value) -> Option<u16> {
     let port = ["/httpGet/port", "/tcpSocket/port", "/grpc/port"].iter().find_map(|p| PortRef::at(probe, p))?;
     port.resolve(list(container, "/ports"))
 }
 
-/// Die Ports der App: alle TCP-Ports des Containers und die ihrer Probes.
+/// The app's ports. These are all TCP ports of the container and the ports of its probes.
 pub fn app_ports(container: &Value) -> Vec<u16> {
     let mut ports: Vec<u16> = list(container, "/ports")
         .filter(|p| str_at(p, "/protocol").is_none_or(|proto| proto == "TCP"))
@@ -151,8 +151,8 @@ pub fn app_ports(container: &Value) -> Vec<u16> {
     ports
 }
 
-/// Port, an dem gemessen wird, ob die App bereit ist: der der Readiness-, sonst der Startup-, dann der
-/// Liveness-Probe, sonst `fallback`.
+/// Port where ocdeck measures whether the app is ready. It is the readiness probe's port, otherwise
+/// the startup probe's, then the liveness probe's, otherwise `fallback`.
 fn ready_port(container: &Value, fallback: u16) -> u16 {
     ["readinessProbe", "startupProbe", "livenessProbe"]
         .iter()
@@ -160,18 +160,18 @@ fn ready_port(container: &Value, fallback: u16) -> u16 {
         .unwrap_or(fallback)
 }
 
-/// Java aus dem Befehl der App, falls dort ein Pfad steht; sonst `java` aus dem PATH des Images.
+/// Java from the app's command if a path is there, otherwise `java` from the image's PATH.
 fn java_of(container: &Value) -> &str {
     str_at(container, "/command/0").filter(|c| *c == "java" || c.ends_with("/java")).unwrap_or("java")
 }
 
-/// Ein Eintrag aus `env` für eine der `JVM_VARS`?
+/// Is this `env` entry for one of the `JVM_VARS`?
 fn is_jvm_var(entry: &Value) -> bool {
     str_at(entry, "/name").is_some_and(|n| JVM_VARS.contains(&n))
 }
 
 impl Relay {
-    /// Der Weiterleiter an Stelle von `container`, der auf `ports` lauscht (nicht leer).
+    /// The relay in place of `container`, listening on `ports` (not empty).
     fn new(container: &Value, ports: Vec<u16>) -> Self {
         let mut free = (FIRST_PORT..u16::MAX).filter(|p| !ports.contains(p));
         Self {
@@ -184,19 +184,19 @@ impl Relay {
         }
     }
 
-    /// Der Container im Patch zum Umleiten: Er startet den Weiterleiter statt der App.
+    /// The container in the redirect patch. It starts the relay instead of the app.
     fn in_place_of(&self, container: &Value) -> Value {
-        // Der Weiterleiter soll schnell stehen und den Pod wenig kosten: kleiner Heap, kleiner Stack
-        // je Thread (er hat einen je Verbindung), ein einfacher GC und nur der schnelle JIT. Ohne
-        // PerfData schreibt die JVM nichts nach /tmp.
+        // The relay should be up fast and cost the pod little. So it gets a small heap, a small stack
+        // per thread (it has one thread per connection), a simple GC and only the fast JIT. Without
+        // PerfData the JVM writes nothing to /tmp.
         let mut command: Vec<String> = [java_of(container), "-XX:+UseSerialGC", "-Xmx32m", "-Xss512k", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData", "-cp", MOUNT, CLASS_NAME]
             .iter()
             .map(|s| s.to_string())
             .collect();
         command.extend([self.tunnel, self.health, self.ready].iter().chain(&self.ports).map(u16::to_string));
-        // Erst nach drei Fehlschlägen nicht mehr bereit: Eine einzelne langsame Antwort (etwa wenn der
-        // Knoten ausgelastet ist oder Tunnel abbrechen, siehe `notReady` in `OcdeckRelay`) soll den
-        // Dienst nicht für alle unterbrechen.
+        // Not ready only after three failures. A single slow answer (when the node is busy or tunnels
+        // break off, for example, see `notReady` in `OcdeckRelay`) should not interrupt the service
+        // for everyone.
         let readiness = json!({
             "httpGet": {"path": "/ocdeck/ready", "port": self.health},
             "periodSeconds": 2,
@@ -206,13 +206,13 @@ impl Relay {
         });
         let mut c = json!({
             "name": text(container, "/name").unwrap_or_default(),
-            // Diese Variablen liest auch die JVM des Weiterleiters; ein anderer GC oder ein Agent der App
-            // brächte ihn zum Absturz. Leer verdeckt auch Werte aus `envFrom` und dem Image.
+            // The relay's JVM reads these variables too. Another GC or an agent of the app would make it
+            // crash. Empty also hides values from `envFrom` and the image.
             "env": JVM_VARS.iter().map(|n| rework::set_env(n, Some(""))).collect::<Vec<_>>(),
             "volumeMounts": [{"name": VOLUME, "mountPath": MOUNT, "readOnly": true}]
         });
-        // Von `REPLACED` setzt der Weiterleiter nur Befehl und Readiness-Probe; der Rest gehört zur App
-        // und fällt weg.
+        // Of `REPLACED` the relay only sets the command and the readiness probe. The rest belongs to the
+        // app and is dropped.
         for key in REPLACED {
             c[key] = Value::Null;
         }
@@ -221,8 +221,8 @@ impl Relay {
         c
     }
 
-    /// Die Einträge für `JVM_VARS` wie vorher, als Teil eines Strategic-Merge-Patches: Was es gab,
-    /// kommt genau so zurück, was fehlte, wird gelöscht.
+    /// The entries for `JVM_VARS` as before, as part of a strategic merge patch. What was there comes
+    /// back exactly like that, and what was missing is deleted.
     fn original_env(&self) -> Vec<Value> {
         JVM_VARS
             .iter()
@@ -242,8 +242,8 @@ impl Relay {
     }
 }
 
-/// Der Patch (Strategic Merge) zum Umleiten und der alte Stand. `Ok(None)` als Patch: Es ist
-/// schon von diesem Nutzer umgeleitet.
+/// The patch (strategic merge) for the redirect, and the old state. `Ok(None)` as the patch means this
+/// user has redirected it already.
 fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Value>, Before), Error> {
     let active = rework::Active { debug: crate::debug::is_active(workload), redirect: rework::redirect_owner(workload), ..Default::default() };
     rework::allow(&active, rework::Action::Redirect { user })?;
@@ -272,9 +272,9 @@ fn start_patch(workload: &Value, user: &str, now: u64) -> Result<(Option<Value>,
     Ok((Some(patch), old))
 }
 
-/// Der Patch zum Zurückholen: alles wie vorher, Annotation weg. Findet sich weder der gemerkte
-/// Container noch einer mit dem Weiterleiter, kommen trotzdem Anzahl, Volume und Annotation zurück.
-/// `None`: Es ist nicht umgeleitet.
+/// The patch that brings the workload back. Everything is as before, and the annotation goes. If
+/// neither the remembered container nor one with the relay can be found, the replica count, volume
+/// and annotation still come back. `None` means it is not redirected.
 fn stop_patch(workload: &Value) -> Option<Value> {
     let old = Before::of(workload)?;
     let mut patch = json!({"spec": {}});
@@ -298,7 +298,7 @@ fn stop_patch(workload: &Value) -> Option<Value> {
     Some(patch)
 }
 
-/// Der Container, wie er ohne Umleitung aussieht: Befehl, Argumente und Variablen der JVM aus der Annotation.
+/// The container as it looks without the redirect, with command, arguments and JVM variables from the annotation.
 pub fn original_container(workload: &Value) -> Result<Value, Error> {
     let mut container = kube::app_container(workload)?.clone();
     let relay = Before::of(workload).and_then(|b| b.relay);
@@ -320,13 +320,13 @@ pub fn original_container(workload: &Value) -> Result<Value, Error> {
     Ok(container)
 }
 
-/// Läuft in diesem Pod der Weiterleiter? Bereit muss er nicht sein: Das wird er erst, wenn ocdeck
-/// verbunden ist und die lokale App antwortet.
+/// Does the relay run in this pod? It doesn't have to be ready. It only becomes ready when ocdeck is
+/// connected and the local app answers.
 pub fn is_relay_pod(pod: &Value) -> bool {
     kube::runs_container(pod, runs_relay)
 }
 
-/// Warum der Weiterleiter in den Pods nicht startet, etwa weil das Image kein Java hat.
+/// Why the relay doesn't start in the pods, for example because the image has no Java.
 pub fn relay_problem(pods: &[Value]) -> Option<String> {
     for pod in pods {
         for status in kube::containers(pod).filter(|c| !c.init && runs_relay(c.spec)).filter_map(|c| c.status) {
@@ -334,26 +334,26 @@ pub fn relay_problem(pods: &[Value]) -> Option<String> {
             let message = str_at(status, "/state/waiting/message").unwrap_or_default();
             if matches!(waiting, "CreateContainerError" | "RunContainerError" | "StartError") {
                 return Some(if message.contains("java") {
-                    "Im Image des Dienstes gibt es kein Java; der Weiterleiter von ocdeck braucht es.".into()
+                    "The service's image has no Java. ocdeck's relay needs it.".into()
                 } else {
-                    format!("Der Weiterleiter startet nicht: {message}")
+                    format!("The relay doesn't start: {message}")
                 });
             }
             let restarts = u64_at(status, "/restartCount").unwrap_or(0);
             if restarts >= 2 {
                 let code = i64_at(status, "/lastState/terminated/exitCode").unwrap_or(0);
-                return Some(format!("Der Weiterleiter bricht im Pod ab (Exit-Code {code}). Die Logs des Pods nennen den Grund."));
+                return Some(format!("The relay crashes in the pod (exit code {code}). The pod's logs give the reason."));
             }
         }
     }
     None
 }
 
-/// Leitet den Workload um, wie er gerade im Cluster steht: erst die ConfigMap mit dem Weiterleiter,
-/// dann der Patch. Hat derselbe Nutzer schon umgeleitet, bleibt alles, wie es ist. Gibt den Stand
-/// von vorher zurück.
+/// Redirects the workload as it is in the cluster right now. First comes the ConfigMap with the
+/// relay, then the patch. If the same user redirected already, everything stays as it is. Returns the
+/// state from before.
 pub async fn redirect(oc: &Oc, w: &WorkloadRef, user: &str, scratch: &Path) -> Result<Before, Error> {
-    // Frisch gelesen: Bis hierher kann jemand debuggen, umgeleitet oder neu ausgerollt haben.
+    // Read fresh. By now someone may have started debugging, redirected or rolled out again.
     let workload = w.get(oc).await?;
     let (patch, old) = start_patch(&workload, user, now_ms())?;
     if let Some(patch) = patch {
@@ -365,7 +365,7 @@ pub async fn redirect(oc: &Oc, w: &WorkloadRef, user: &str, scratch: &Path) -> R
     Ok(old)
 }
 
-/// Legt die ConfigMap mit dem Weiterleiter an oder bringt sie auf den Stand dieser Version.
+/// Creates the ConfigMap with the relay or brings it up to date with this version.
 async fn put_configmap(oc: &Oc, w: &WorkloadRef, workload: &Value, scratch: &Path) -> Result<(), Error> {
     let file = scratch.join(format!("relay-{}.json", uuid::Uuid::new_v4().simple()));
     crate::disk::write_private(&file, configmap(workload).to_string().as_bytes())?;
@@ -380,11 +380,11 @@ async fn delete_configmap(oc: &Oc, w: &WorkloadRef) {
     let _ = oc.run(&Oc::in_namespace(w.context(), w.namespace(), &["delete", "configmap", &name], &["--ignore-not-found", "--wait=false"])).await;
 }
 
-/// Holt einen Workload zurück in den Cluster: Patch und ConfigMap. Mit `expected` (Nutzer,
-/// Zeitpunkt) nur die eigene Umleitung, nicht eine, die inzwischen jemand anderes gestartet hat;
-/// war er nicht (mehr) so umgeleitet, geschieht nichts. Ein Fehler heißt: Er ist noch umgeleitet,
-/// außer bei `NotFound` (es gibt ihn nicht mehr).
-/// Lassen sich danach nur die Pods mit dem Weiterleiter nicht löschen, kommt das als Hinweis zurück.
+/// Brings a workload back into the cluster, with patch and ConfigMap. With `expected` (user, time)
+/// it brings back only its own redirect, not one that someone else started in the meantime. If the
+/// workload was not (or no longer) redirected like that, nothing happens. An error means it is still
+/// redirected, except for `NotFound` (it no longer exists).
+/// If afterwards only the pods with the relay can't be deleted, that comes back as a hint.
 pub async fn restore(oc: &Oc, w: &WorkloadRef, expected: Option<(&str, u64)>) -> Result<Option<String>, Error> {
     let workload = w.get(oc).await?;
     let Some(old) = Before::of(&workload) else { return Ok(None) };
@@ -394,12 +394,12 @@ pub async fn restore(oc: &Oc, w: &WorkloadRef, expected: Option<(&str, u64)>) ->
     let Some(patch) = stop_patch(&workload) else { return Ok(None) };
     rework::apply(oc, w, &patch).await?;
     delete_configmap(oc, w).await;
-    // Ein StatefulSet ersetzt einen Pod, der nicht bereit ist, nicht von selbst durch das alte
-    // Template; der Weiterleiter ist ohne ocdeck nie bereit. Also seine Pods löschen.
+    // A StatefulSet doesn't replace a pod that isn't ready with the old template on its own, and the
+    // relay is never ready without ocdeck. So delete its pods.
     if w.kind() == WorkloadKind::StatefulSet && old.relay.is_some() {
         if let Err(e) = delete_relay_pods(oc, w, &workload).await {
             return Ok(Some(format!(
-                "{} ist zurück im Cluster, aber die Pods mit dem Weiterleiter ließen sich nicht löschen; das StatefulSet ersetzt sie nicht von selbst. {}",
+                "{} is back in the cluster, but the pods with the relay could not be deleted. The StatefulSet doesn't replace them on its own. {}",
                 w.name(), e.message
             )));
         }
@@ -407,7 +407,7 @@ pub async fn restore(oc: &Oc, w: &WorkloadRef, expected: Option<(&str, u64)>) ->
     Ok(None)
 }
 
-/// Löscht alle Pods mit dem Weiterleiter, auch wenn einer scheitert; der Fehler ist der erste.
+/// Deletes all pods with the relay, even if one fails. The error is the first one.
 async fn delete_relay_pods(oc: &Oc, w: &WorkloadRef, workload: &Value) -> Result<(), Error> {
     let pods = w.pods(oc, workload).await?;
     let mut result = Ok(());
@@ -418,18 +418,18 @@ async fn delete_relay_pods(oc: &Oc, w: &WorkloadRef, workload: &Value) -> Result
     result
 }
 
-/// Läuft in einem der Pods noch der Weiterleiter? Auch ein Pod, der gerade beendet wird, zählt: Bis
-/// er weg ist, können ihn noch Anfragen erreichen.
+/// Does the relay still run in one of the pods? A pod that is shutting down counts too, because
+/// requests can still reach it until it is gone.
 pub fn has_relay_pods(pods: &[Value]) -> bool {
     pods.iter().any(carries_relay)
 }
 
-/// Ist der Pod für den Weiterleiter gebaut, ob der nun läuft oder nicht?
+/// Is the pod built for the relay, whether the relay runs or not?
 fn carries_relay(pod: &Value) -> bool {
     list(pod, "/spec/containers").any(runs_relay)
 }
 
-/// Startet der Container (aus der Spezifikation) den Weiterleiter?
+/// Does the container (from the spec) start the relay?
 fn runs_relay(container: &Value) -> bool {
     list(container, "/command").any(|a| a.as_str() == Some(CLASS_NAME))
 }
@@ -470,7 +470,7 @@ mod tests {
         let patch = patch.unwrap();
         let relay = old.relay.clone().unwrap();
         assert_eq!(relay.ports, vec![8080, 8081]);
-        assert_eq!(relay.ready, 8081, "benannter Port der Readiness-Probe fehlt in ports, also die der Liveness-Probe");
+        assert_eq!(relay.ready, 8081, "the readiness probe's named port is missing from ports, so the liveness probe's port counts");
         assert_eq!((relay.tunnel, relay.health), (47990, 47991));
         assert_eq!(old.replicas, Some(3));
         let c = &patch["spec"]["template"]["spec"]["containers"][0];
@@ -486,11 +486,11 @@ mod tests {
         assert_eq!(c["env"].as_array().unwrap().len(), 3);
         assert_eq!(relay.env, vec![json!({"name": "JAVA_TOOL_OPTIONS", "valueFrom": {"configMapKeyRef": {"name": "jvm", "key": "opts"}}})]);
         assert_eq!(Before::of(&patch), Some(old));
-        // In der Annotation stehen alle Felder flach nebeneinander, wie jede Version von ocdeck sie liest.
+        // In the annotation all fields are flat next to each other, the way every version of ocdeck reads them.
         let saved: Value = serde_json::from_str(patch["metadata"]["annotations"][rework::REDIRECT].as_str().unwrap()).unwrap();
         assert_eq!((&saved["user"], &saved["ports"], &saved["tunnel"]), (&json!("anna"), &json!([8080, 8081]), &json!(47990)));
         assert_eq!(saved["lifecycle"], w["spec"]["template"]["spec"]["containers"][0]["lifecycle"]);
-        assert!(saved.get("args").is_none(), "fehlte vorher");
+        assert!(saved.get("args").is_none(), "was missing before");
     }
 
     #[test]
@@ -498,19 +498,19 @@ mod tests {
         let mut w = workload();
         let (_, old) = start_patch(&w, "anna", 42).unwrap();
         w["metadata"]["annotations"][rework::REDIRECT] = json!(serde_json::to_string(&old).unwrap());
-        // Wie im Cluster während der Umleitung: Probe des Weiterleiters, keine Liveness-Probe.
+        // As in the cluster during the redirect, with the relay's probe and no liveness probe.
         let c = &mut w["spec"]["template"]["spec"]["containers"][0];
         c["readinessProbe"] = json!({"httpGet": {"path": "/ocdeck/ready", "port": 47991}});
         c.as_object_mut().unwrap().remove("livenessProbe");
-        // Ein zweites Umleiten desselben Nutzers ändert nichts, ein anderer Nutzer wird abgewiesen.
+        // A second redirect by the same user changes nothing, and another user is refused.
         assert!(start_patch(&w, "anna", 43).unwrap().0.is_none());
-        assert_eq!(start_patch(&w, "ben", 43).unwrap_err().message, "Der Dienst läuft schon lokal bei anna.");
+        assert_eq!(start_patch(&w, "ben", 43).unwrap_err().message, "The service is already running on anna's machine.");
         let patch = stop_patch(&w).unwrap();
         let c = &patch["spec"]["template"]["spec"]["containers"][0];
         assert_eq!(c["command"], json!(["/opt/java/bin/java", "-jar", "/app.jar"]));
-        assert!(c["args"].is_null() && c["startupProbe"].is_null(), "fehlte vorher, wird also gelöscht");
+        assert!(c["args"].is_null() && c["startupProbe"].is_null(), "was missing before, so it is deleted");
         assert_eq!(c["livenessProbe"]["httpGet"]["port"], 8081);
-        assert!(c["livenessProbe"].get("$patch").is_none(), "fehlt gerade, also ohne replace");
+        assert!(c["livenessProbe"].get("$patch").is_none(), "is missing right now, so without replace");
         assert_eq!(c["readinessProbe"]["$patch"], "replace");
         assert_eq!(c["readinessProbe"]["httpGet"]["port"], "management");
         assert_eq!(c["volumeMounts"], json!([{"mountPath": "/ocdeck-relay", "$patch": "delete"}]));
@@ -527,8 +527,8 @@ mod tests {
         assert!(patch["metadata"]["annotations"][rework::REDIRECT].is_null());
         assert!(stop_patch(&workload()).is_none());
 
-        // Heißt der Container inzwischen anders, gilt der mit dem Weiterleiter. Gibt es keinen,
-        // kommen trotzdem Anzahl, Volume und Annotation zurück.
+        // If the container has a different name by now, the one with the relay counts. If there is none,
+        // the replica count, volume and annotation still come back.
         let c = &mut w["spec"]["template"]["spec"]["containers"][0];
         c["name"] = json!("api");
         c["command"] = json!(["java", "-cp", MOUNT, CLASS_NAME]);
@@ -551,7 +551,7 @@ mod tests {
         w2["metadata"]["annotations"] = patch["metadata"]["annotations"].clone();
         assert_eq!(stop_patch(&w2).unwrap(), json!({"metadata": {"annotations": {rework::REDIRECT: null}}, "spec": {"replicas": 2}}));
         assert!(mark(&w2).unwrap().stopped_only);
-        // So steht es da, wenn eine andere Version von ocdeck die Pods gestoppt hat.
+        // This is how it looks when another version of ocdeck stopped the pods.
         w2["metadata"]["annotations"][rework::REDIRECT] = json!(r#"{"container":"w","user":"ben","since":1,"replicas":2,"ports":[],"ready":0,"tunnel":0,"health":0}"#);
         assert_eq!(Before::of(&w2).unwrap().relay, None);
     }
@@ -560,7 +560,7 @@ mod tests {
     fn the_debugger_and_the_relay_exclude_each_other() {
         let mut w = workload();
         w["spec"]["template"]["spec"]["containers"][0]["env"] = json!([{"name": "JAVA_TOOL_OPTIONS", "value": crate::debug::AGENT}]);
-        assert!(start_patch(&w, "anna", 1).unwrap_err().message.contains("Debugger"));
+        assert!(start_patch(&w, "anna", 1).unwrap_err().message.contains("debugger"));
     }
 
     #[test]
@@ -592,7 +592,7 @@ mod tests {
         let broken = [json!({"spec": {"containers": [{"name": "app", "command": ["java", CLASS_NAME]}]},
             "status": {"containerStatuses": [{"name": "app", "state": {"waiting": {"reason": "RunContainerError",
                 "message": "exec: \"java\": executable file not found in $PATH"}}}]}})];
-        assert!(relay_problem(&broken).unwrap().contains("kein Java"));
+        assert!(relay_problem(&broken).unwrap().contains("has no Java"));
     }
 
     #[test]
@@ -602,13 +602,13 @@ mod tests {
         let data = cm["binaryData"]["OcdeckRelay.class"].as_str().unwrap();
         let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
         assert_eq!(&bytes[..4], &[0xCA, 0xFE, 0xBA, 0xBE]);
-        // Klassendatei für Java 8 (Version 52), damit sie in jedem Image läuft.
+        // Class file for Java 8 (version 52), so it runs in every image.
         assert_eq!(u16::from_be_bytes([bytes[6], bytes[7]]), 52);
         assert_eq!(configmap_name(&"x".repeat(300)).len(), 240);
     }
 
-    /// Ein `oc`, das `get` auf den Workload mit `workload` beantwortet, `get pods` mit `pods` und
-    /// alles andere mit `other`; jeder Aufruf landet in `calls`.
+    /// An `oc` that answers `get` on the workload with `workload`, `get pods` with `pods` and
+    /// everything else with `other`. Every call ends up in `calls`.
     fn cluster(
         target: &'static str,
         workload: Value,
@@ -633,7 +633,7 @@ mod tests {
         calls.lock().unwrap().iter().filter(|a| a.iter().any(|x| x == verb)).cloned().collect()
     }
 
-    /// Mit einem `oc`, das die Pods mit dem Weiterleiter eines StatefulSets nicht löschen darf.
+    /// With an `oc` that may not delete the relay pods of a StatefulSet.
     #[tokio::test]
     async fn returning_a_stateful_set_reports_relay_pods_it_cannot_delete() {
         let mut redirected = workload();
@@ -654,17 +654,17 @@ mod tests {
         let deleted: Vec<String> = called(&calls, "delete").iter().filter(|a| a.iter().any(|x| x == "pod")).map(|a| a.join(" ")).collect();
         let deleted = deleted.join("\n");
         assert!(deleted.contains("orders-api-0") && deleted.contains("orders-api-1"), "{deleted}");
-        let hint = returned.unwrap().expect("ein Hinweis auf die Pods");
-        assert!(hint.contains("Weiterleiter") && hint.contains("Forbidden"), "{hint}");
+        let hint = returned.unwrap().expect("a hint about the pods");
+        assert!(hint.contains("relay") && hint.contains("Forbidden"), "{hint}");
     }
 
     #[tokio::test]
     async fn redirecting_reads_the_workload_itself_and_patches_what_it_found() {
         let mut current = workload();
         current["spec"]["replicas"] = json!(7);
-        current["metadata"]["uid"] = json!("u-frisch");
+        current["metadata"]["uid"] = json!("u-fresh");
         let calls = Arc::new(Mutex::new(Vec::new()));
-        // Die ConfigMap, wie `oc apply -f` sie aus der Datei liest, solange es sie gibt.
+        // The ConfigMap as `oc apply -f` reads it from the file, while the file exists.
         let configmaps = Arc::new(Mutex::new(Vec::<Value>::new()));
         let applied_maps = configmaps.clone();
         let oc = cluster("deployment/orders-api", current, json!({"items": []}), calls.clone(), move |args| {
@@ -678,9 +678,9 @@ mod tests {
         let old = redirect(&oc, &orders, "anna", &scratch).await.unwrap();
         assert_eq!(old.replicas, Some(7));
         assert_eq!(old.user, "anna");
-        assert_eq!(called(&calls, "apply").len(), 1, "die ConfigMap mit dem Weiterleiter");
-        // Die ConfigMap gehört dem Workload, wie er jetzt dasteht.
-        assert_eq!(configmaps.lock().unwrap()[0]["metadata"]["ownerReferences"][0]["uid"], "u-frisch");
+        assert_eq!(called(&calls, "apply").len(), 1, "the ConfigMap with the relay");
+        // The ConfigMap belongs to the workload as it is now.
+        assert_eq!(configmaps.lock().unwrap()[0]["metadata"]["ownerReferences"][0]["uid"], "u-fresh");
         let patches = called(&calls, "patch");
         assert_eq!(patches.len(), 1);
         let patch: Value = serde_json::from_str(patches[0].last().unwrap()).unwrap();
@@ -696,7 +696,7 @@ mod tests {
         let mut taken = workload();
         let (patch, _) = start_patch(&taken, "ben", 1).unwrap();
         taken["metadata"]["annotations"] = patch.unwrap()["metadata"]["annotations"].clone();
-        for (current, expected) in [(debugging, "Debugger"), (taken, "läuft schon lokal bei ben.")] {
+        for (current, expected) in [(debugging, "debugger"), (taken, "already running on ben's machine.")] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let oc = cluster("deployment/orders-api", current, json!({"items": []}), calls.clone(), |_| FakeReply::ok(""));
             let orders = WorkloadRef::new("dev", "shop", "deployment/orders-api").unwrap();

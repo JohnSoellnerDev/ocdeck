@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Terminal in einem Pod. Die Verbindung läuft über einen WebSocket zu `oc exec`.
+  // Terminal in a pod. The connection runs over a WebSocket to `oc exec`.
   import { FitAddon } from '@xterm/addon-fit';
   import { Terminal } from '@xterm/xterm';
   import '@xterm/xterm/css/xterm.css';
@@ -11,7 +11,7 @@
 
   let { session, onclose }: { session: PodSession; onclose: () => void } = $props();
   let host = $state<HTMLElement>();
-  // Der Pod bleibt, solange der Dialog offen ist; gewechselt wird nur der Container.
+  // The pod stays the same while the dialog is open. Only the container changes.
   let container = $state(untrack(() => session.containers[0] ?? ''));
 
   $effect(() => {
@@ -36,7 +36,7 @@
     const send = (message: object) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
     socket.onopen = () => send({ t: 'r', c: term.cols, r: term.rows });
     socket.onmessage = (e) => term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
-    socket.onclose = () => term.write('\r\n\x1b[2mSitzung beendet\x1b[0m\r\n');
+    socket.onclose = () => term.write('\r\n\x1b[2mSession ended\x1b[0m\r\n');
     const typed = term.onData((d) => send({ t: 'i', d }));
     const resized = term.onResize(({ cols, rows }) => send({ t: 'r', c: cols, r: rows }));
     const observer = new ResizeObserver(() => fit.fit());
@@ -52,7 +52,7 @@
   });
 </script>
 
-<!-- Schließt nur über den Knopf: Escape braucht das Terminal selbst (etwa für vi), und ein Klick daneben soll keine Sitzung beenden. -->
+<!-- Closes only with the button. The terminal needs Escape itself (for vi, for example), and a click outside must not end a session. -->
 <Modal top="6vh">
   <div class="win termwin" role="dialog" aria-label="Terminal" tabindex="-1">
     <header class="row">
@@ -63,7 +63,7 @@
           {#each session.containers as c (c)}<option value={c}>{c}</option>{/each}
         </select>
       {/if}
-      <button class="icon" aria-label="Terminal schließen" onclick={onclose}><Icon name="x" /></button>
+      <button class="icon" aria-label="Close terminal" onclick={onclose}><Icon name="x" /></button>
     </header>
     <div class="term" bind:this={host}></div>
   </div>

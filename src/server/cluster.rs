@@ -1,4 +1,4 @@
-//! Lesen und Ändern im Cluster: Anmeldung, Namespaces, Pods, Services, Workloads, ConfigMaps und Secrets.
+//! Reading and changing the cluster's login, namespaces, pods, Services, workloads, ConfigMaps and Secrets.
 
 use axum::{
     extract::{Query, State},

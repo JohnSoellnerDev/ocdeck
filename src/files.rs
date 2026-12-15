@@ -1,10 +1,10 @@
-//! Dateien in einem Container: Ordner auflisten, Dateien lesen, schreiben, löschen und herunterladen.
+//! Files in a container. Lists folders, and reads, writes, deletes and downloads files.
 //!
-//! Alles läuft über `oc exec` mit einem kurzen `sh`-Skript im Container. Pfade gehen als
-//! Argumente an das Skript und nie in den Skripttext, damit kein Dateiname als Befehl gelesen
-//! wird. Die Skripte kommen mit dem aus, was busybox und die GNU-Werkzeuge gemeinsam haben
-//! (`stat -c`, `head -c`, `tar`). Ein Container ohne Shell, etwa aus einem distroless-Image,
-//! lässt sich so nicht ansehen; dann gibt es eine Meldung statt einer leeren Liste.
+//! Everything goes through `oc exec` with a short `sh` script in the container. Paths go to the
+//! script as arguments and never into the script text, so no file name is read as a command. The
+//! scripts get by with what busybox and the GNU tools have in common (`stat -c`, `head -c`, `tar`).
+//! A container without a shell, for example from a distroless image, can't be looked at this way.
+//! Then there is a message instead of an empty list.
 
 use std::{
     collections::HashMap,
@@ -27,22 +27,22 @@ use crate::{
     Error, ErrorKind,
 };
 
-/// So viel liest die Ansicht höchstens; größere Dateien gibt es nur zum Herunterladen.
+/// The most the view reads. Larger files can only be downloaded.
 const READ_LIMIT: u64 = 2 * 1024 * 1024;
-/// Mehr Einträge zeigt ein Ordner nicht an.
+/// A folder shows no more entries than this.
 const MAX_ENTRIES: usize = 5000;
-/// So viel liest ein Download auf einmal aus `oc exec`.
+/// How much a download reads from `oc exec` at once.
 const CHUNK: usize = 64 * 1024;
-/// Wie lange ein Download-Link gilt.
+/// How long a download link is valid.
 const TICKET_LIFETIME: Duration = Duration::from_secs(60);
-/// Hochladen darf dauern; der Rest hat die übliche Wartezeit von `oc`.
+/// Uploading may take a while. The rest has the usual time limit of `oc`.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// Listet die Ordner aus den Argumenten. `.` steht für das Arbeitsverzeichnis des Containers.
-/// Je Ordner eine Zeile `D pfad`, dann `S modus größe zeit nutzer gruppe uid gid name` je Eintrag
-/// (ohne `stat`: `F art name`), dann `L art name` je Verweis mit dem, worauf er zeigt.
-/// `X grund`, wenn sich der Ordner nicht lesen lässt. Namen schreibt das Skript mit `printf`, weil
-/// `echo` in dash Backslashes in ihnen deutet.
+/// Lists the folders from the arguments. `.` stands for the container's working directory.
+/// Per folder one line `D path`, then `S mode size time user group uid gid name` per entry
+/// (without `stat`, `F kind name`), then `L kind name` per link with what it points to.
+/// `X reason` if the folder can't be read. The script writes names with `printf`, because `echo`
+/// in dash interprets backslashes in them.
 const LIST: &str = r#"w=$(pwd)
 for d do
   [ "$d" = . ] && d=$w
@@ -67,9 +67,9 @@ for d do
   done
 done"#;
 
-/// Liest eine Datei: zuerst eine Zeile `größe zeit beschreibbar`, danach höchstens `$2 + 1` Bytes
-/// Inhalt. Ist die Datei laut `stat` größer als `$2`, kommt kein Inhalt. Dateien unter /proc
-/// melden die Größe 0, deshalb entscheidet sonst die gelesene Menge.
+/// Reads a file. First a line `size time writable`, then at most `$2 + 1` bytes of content. If
+/// `stat` says the file is larger than `$2`, no content comes. Files under /proc report size 0, so
+/// otherwise the amount read decides.
 const READ: &str = r#"f=$1
 if [ -d "$f" ]; then echo ocdeck:isdir >&2; exit 3; fi
 if [ ! -e "$f" ]; then echo ocdeck:missing >&2; exit 3; fi
@@ -81,9 +81,9 @@ echo "$s $w"
 case ${s%% *} in ''|*[!0-9]*) ;; *) [ "${s%% *}" -gt "$2" ] && exit 0 ;; esac
 if command -v head >/dev/null 2>&1; then exec head -c "$(($2 + 1))" -- "$f"; else exec cat -- "$f"; fi"#;
 
-/// Schreibt die Standardeingabe in die Datei `$1`. `$2` ist die Änderungszeit, die die Datei noch
-/// haben muss (`-` = egal), `$3 = new` verlangt, dass es den Namen noch nicht gibt.
-/// Danach `größe zeit` der geschriebenen Datei.
+/// Writes the standard input to the file `$1`. `$2` is the modification time the file must still
+/// have (`-` means any). `$3 = new` requires that the name doesn't exist yet.
+/// Then prints `size time` of the written file.
 const WRITE: &str = r#"f=$1
 if [ -d "$f" ]; then echo ocdeck:isdir >&2; exit 3; fi
 if [ "$3" = new ] && { [ -e "$f" ] || [ -L "$f" ]; }; then echo ocdeck:exists >&2; exit 3; fi
@@ -91,7 +91,7 @@ if [ "$2" != - ] && command -v stat >/dev/null 2>&1 && [ "$(stat -L -c %Y -- "$f
 cat > "$f" || exit 3
 stat -L -c '%s %Y' -- "$f" 2>/dev/null || echo '- -'"#;
 
-/// Löscht `$1`; einen Ordner nur mit `$2 = 1`, dann samt Inhalt.
+/// Deletes `$1`. A folder only with `$2 = 1`, and then with its content.
 const DELETE: &str = r#"f=$1
 if [ ! -e "$f" ] && [ ! -L "$f" ]; then echo ocdeck:missing >&2; exit 3; fi
 if [ -d "$f" ] && [ ! -L "$f" ]; then
@@ -103,8 +103,8 @@ exec rm -f -- "$f""#;
 const MKDIR: &str = r#"if [ -e "$1" ] || [ -L "$1" ]; then echo ocdeck:exists >&2; exit 3; fi
 exec mkdir -- "$1""#;
 
-/// Gibt eine Datei aus (`$2 = 0`) oder einen Ordner als tar-Archiv (`$2 = 1`).
-/// Mit `$3 = 1` wird nur geprüft, ob das gehen würde.
+/// Prints a file (`$2 = 0`) or a folder as a tar archive (`$2 = 1`).
+/// With `$3 = 1` it only checks whether that would work.
 const OUT: &str = r#"f=$1
 if [ ! -e "$f" ]; then echo ocdeck:missing >&2; exit 3; fi
 if [ "$2" = 1 ]; then
@@ -118,19 +118,19 @@ fi
 if [ "$2" = 1 ]; then cd "$f/.." && exec tar cf - "./${f##*/}"; fi
 exec cat -- "$f""#;
 
-/// Der Befehl, der `script` mit `args` ausführt. Das `sh` nach dem Skript wird zu `$0`; die Pfade
-/// folgen als `$1`, `$2` ...
+/// The command that runs `script` with `args`. The `sh` after the script becomes `$0`. The paths
+/// follow as `$1`, `$2` ...
 fn sh<'a>(script: &'a str, args: &[&'a str]) -> Vec<&'a str> {
     [&["sh", "-c", script, "sh"], args].concat()
 }
 
-/// Ein absoluter Pfad ohne Steuerzeichen. Zeilenumbrüche würden die Ausgabe der Skripte zerlegen.
+/// An absolute path without control characters. Line breaks would break up the scripts' output.
 pub fn valid_path(path: &str) -> bool {
     path.starts_with('/') && path.len() <= 4096 && !path.chars().any(char::is_control)
 }
 
-/// Ein Pfad, an dem geschrieben, angelegt oder gelöscht werden darf: nicht die Wurzel, ohne
-/// `.` und `..` und ohne Schrägstrich am Ende, damit klar ist, was gemeint ist.
+/// A path where writing, creating or deleting is allowed. Not the root, without `.` and `..` and
+/// without a slash at the end, so it is clear what is meant.
 pub fn changeable_path(path: &str) -> bool {
     valid_path(path) && path.len() > 1 && path[1..].split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
@@ -140,22 +140,22 @@ pub fn changeable_path(path: &str) -> bool {
 pub enum Kind {
     Dir,
     File,
-    /// Gerät, Pipe, Socket.
+    /// Device, pipe, socket.
     Other,
-    /// Ein Verweis, dessen Ziel es nicht gibt.
+    /// A link whose target doesn't exist.
     Broken,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Entry {
     pub name: String,
-    /// Bei einem Verweis die Art seines Ziels.
+    /// For a link, the kind of its target.
     pub kind: Kind,
     pub link: bool,
     pub size: Option<u64>,
-    /// Sekunden seit 1970.
+    /// Seconds since 1970.
     pub modified: Option<u64>,
-    /// Rechte wie bei `ls -l`, etwa `rw-r--r--`.
+    /// Permissions as in `ls -l`, for example `rw-r--r--`.
     pub mode: Option<String>,
     pub user: Option<String>,
     pub group: Option<String>,
@@ -166,11 +166,11 @@ pub struct Listing {
     pub path: String,
     pub entries: Vec<Entry>,
     pub error: Option<String>,
-    /// Es gab mehr Einträge, als angezeigt werden.
+    /// There were more entries than are shown.
     pub truncated: bool,
 }
 
-/// Rechte wie bei `ls -l` aus dem Modus, den `stat -c %f` liefert.
+/// Permissions as in `ls -l` from the mode that `stat -c %f` returns.
 fn permissions(mode: u32) -> String {
     let mut out = String::with_capacity(9);
     for (shift, special, mark) in [(6, 0o4000, 's'), (3, 0o2000, 's'), (0, 0o1000, 't')] {
@@ -187,12 +187,12 @@ fn permissions(mode: u32) -> String {
     out
 }
 
-/// Der Name, oder die Nummer, wenn es zu ihr keinen Namen gibt (auf OpenShift die Regel).
+/// The name, or the number if it has no name (the rule on OpenShift).
 fn known(name: &str, id: &str) -> Option<String> {
     [name, id].into_iter().find(|f| !f.is_empty() && *f != "-" && *f != "UNKNOWN").map(str::to_string)
 }
 
-/// Eine Zeile `S modus größe zeit nutzer gruppe uid gid name`.
+/// A line `S mode size time user group uid gid name`.
 fn parse_stat(line: &str) -> Option<Entry> {
     let mut parts = line.splitn(8, ' ');
     let (mode, size, modified, user, group) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
@@ -201,7 +201,7 @@ fn parse_stat(line: &str) -> Option<Entry> {
     let (kind, link) = match mode & 0o170000 {
         0o040000 => (Kind::Dir, false),
         0o100000 => (Kind::File, false),
-        // Worauf der Verweis zeigt, steht in einer eigenen Zeile weiter unten.
+        // What the link points to is in a line of its own further down.
         0o120000 => (Kind::Broken, true),
         _ => (Kind::Other, false),
     };
@@ -217,7 +217,7 @@ fn parse_stat(line: &str) -> Option<Entry> {
     })
 }
 
-/// Eine Zeile `F art name`, wenn es im Container kein `stat` gibt.
+/// A line `F kind name`, when the container has no `stat`.
 fn parse_plain(line: &str) -> Option<Entry> {
     let (kind, name) = line.split_once(' ')?;
     let (kind, link) = match kind {
@@ -230,14 +230,14 @@ fn parse_plain(line: &str) -> Option<Entry> {
 
 fn listing_error(code: &str) -> String {
     match code {
-        "missing" => "Diesen Ordner gibt es nicht (mehr).",
-        "notdir" => "Das ist kein Ordner.",
-        _ => "Der Benutzer im Container darf diesen Ordner nicht lesen.",
+        "missing" => "This folder doesn't exist (any more).",
+        "notdir" => "This is not a folder.",
+        _ => "The user in the container may not read this folder.",
     }
     .to_string()
 }
 
-/// Zerlegt die Ausgabe von `LIST` in einzelne Ordner.
+/// Splits the output of `LIST` into single folders.
 fn parse_listing(out: &str) -> Vec<Listing> {
     let mut listings: Vec<Listing> = Vec::new();
     let mut targets: Vec<HashMap<String, Kind>> = Vec::new();
@@ -267,7 +267,7 @@ fn parse_listing(out: &str) -> Vec<Listing> {
         for entry in listing.entries.iter_mut().filter(|e| e.link) {
             entry.kind = links.get(&entry.name).copied().unwrap_or(Kind::Broken);
         }
-        // Ordner zuerst, dann nach Namen ohne Rücksicht auf Groß- und Kleinschreibung.
+        // Folders first, then by name, ignoring case.
         listing.entries.sort_by(|a, b| {
             (a.kind != Kind::Dir, a.name.to_lowercase(), &a.name).cmp(&(b.kind != Kind::Dir, b.name.to_lowercase(), &b.name))
         });
@@ -279,36 +279,36 @@ fn parse_listing(out: &str) -> Vec<Listing> {
     listings
 }
 
-/// Übersetzt die Fehlerausgabe der Skripte und von `oc exec` in eine Meldung.
+/// Turns the error output of the scripts and of `oc exec` into a message.
 fn explain(stderr: &str, status: ExitStatus) -> Error {
     let marker = stderr.lines().find_map(|l| l.trim().strip_prefix("ocdeck:"));
     let (kind, message) = match marker {
-        Some("missing") => (ErrorKind::NotFound, "Das gibt es im Container nicht (mehr)."),
-        Some("isdir") => (ErrorKind::Other, "Das ist ein Ordner."),
-        Some("notdir") => (ErrorKind::Other, "Das ist kein Ordner."),
-        Some("special") => (ErrorKind::Other, "Das ist keine gewöhnliche Datei, sondern zum Beispiel ein Gerät oder eine Pipe."),
-        Some("denied") => (ErrorKind::Forbidden, "Der Benutzer im Container darf diese Datei nicht lesen."),
-        Some("exists") => (ErrorKind::Conflict, "Unter diesem Namen gibt es schon etwas."),
-        Some("changed") => (ErrorKind::Conflict, "Die Datei wurde inzwischen im Container geändert."),
-        Some("notar") => (ErrorKind::Other, "Im Container fehlt tar, deshalb lassen sich Ordner nicht als Ganzes herunterladen."),
+        Some("missing") => (ErrorKind::NotFound, "This doesn't exist in the container (any more)."),
+        Some("isdir") => (ErrorKind::Other, "This is a folder."),
+        Some("notdir") => (ErrorKind::Other, "This is not a folder."),
+        Some("special") => (ErrorKind::Other, "This is not an ordinary file but, for example, a device or a pipe."),
+        Some("denied") => (ErrorKind::Forbidden, "The user in the container may not read this file."),
+        Some("exists") => (ErrorKind::Conflict, "Something with this name already exists."),
+        Some("changed") => (ErrorKind::Conflict, "The file was changed in the container in the meantime."),
+        Some("notar") => (ErrorKind::Other, "The container has no tar, so folders can't be downloaded as a whole."),
         _ => {
             let s = stderr.to_lowercase();
             if missing_shell(stderr) {
                 (
                     ErrorKind::Other,
-                    "Dieser Container hat keine Shell (sh), zum Beispiel weil sein Image distroless ist. Ohne Shell kann ocdeck seine Dateien nicht anzeigen.",
+                    "This container has no shell (sh), for example because its image is distroless. Without a shell ocdeck can't show its files.",
                 )
             } else if s.contains("read-only file system") {
                 (
                     ErrorKind::Forbidden,
-                    "Hier ist das Dateisystem schreibgeschützt. Eingebundene ConfigMaps und Secrets lassen sich im Pod nicht ändern.",
+                    "The file system is read-only here. Mounted ConfigMaps and Secrets can't be changed in the pod.",
                 )
             } else if s.contains("permission denied") || s.contains("operation not permitted") {
-                (ErrorKind::Forbidden, "Der Benutzer im Container darf das hier nicht.")
+                (ErrorKind::Forbidden, "The user in the container may not do that here.")
             } else if s.contains("no space left on device") || s.contains("disk quota exceeded") {
-                (ErrorKind::Other, "Im Container ist kein Platz mehr frei.")
+                (ErrorKind::Other, "There is no free space left in the container.")
             } else if s.contains("container not found") || s.contains("completed pod") || s.contains("is not running") {
-                (ErrorKind::Other, "Der Container läuft gerade nicht.")
+                (ErrorKind::Other, "The container is not running right now.")
             } else {
                 return crate::oc::explain(stderr, status);
             }
@@ -326,7 +326,7 @@ async fn exec(oc: &Oc, target: &PodContainer, script: &str, args: &[&str]) -> Re
     oc.run_raw(RUN_TIMEOUT, &target.exec(&[], &sh(script, args)), explain).await
 }
 
-/// Listet Ordner; ohne Pfad das Arbeitsverzeichnis des Containers.
+/// Lists folders. Without a path, the container's working directory.
 pub async fn list(oc: &Oc, target: &PodContainer, paths: &[&str]) -> Result<Vec<Listing>, Error> {
     let paths = if paths.is_empty() { &["."][..] } else { paths };
     let out = exec(oc, target, LIST, paths).await?;
@@ -338,16 +338,16 @@ pub struct Content {
     pub path: String,
     pub size: Option<u64>,
     pub modified: Option<u64>,
-    /// Darf der Benutzer im Container die Datei ändern?
+    /// May the user in the container change the file?
     pub writable: bool,
-    /// Größer als `READ_LIMIT`; dann fehlt `text`.
+    /// Larger than `READ_LIMIT`. Then `text` is missing.
     pub too_large: bool,
-    /// Kein Text (Nullbytes oder kein gültiges UTF-8); dann fehlt `text`.
+    /// Not text (null bytes or no valid UTF-8). Then `text` is missing.
     pub binary: bool,
     pub text: Option<String>,
 }
 
-/// Wertet die Ausgabe von `READ` aus.
+/// Reads the output of `READ`.
 fn parse_content(path: &str, out: &[u8]) -> Content {
     let (header, body) = match out.iter().position(|b| *b == b'\n') {
         Some(at) => (&out[..at], &out[at + 1..]),
@@ -361,7 +361,7 @@ fn parse_content(path: &str, out: &[u8]) -> Content {
     let text = if too_large || sample.contains(&0) { None } else { std::str::from_utf8(body).ok().map(str::to_string) };
     Content {
         path: path.to_string(),
-        // Dateien unter /proc melden 0 Bytes; dann zählt, was tatsächlich kam.
+        // Files under /proc report 0 bytes. Then the bytes that arrived count.
         size: match size {
             Some(0) if !body.is_empty() => Some(body.len() as u64),
             other => other,
@@ -385,8 +385,8 @@ pub struct Written {
     pub modified: Option<u64>,
 }
 
-/// Schreibt `body` in die Datei. `expect` ist die Änderungszeit, die die Datei beim Laden hatte:
-/// Hat sie sich seitdem geändert, wird nichts geschrieben. `new` verlangt eine neue Datei.
+/// Writes `body` to the file. `expect` is the modification time the file had when it was loaded.
+/// If it changed since then, nothing is written. `new` requires a new file.
 pub async fn write<S, E>(
     oc: &Oc,
     target: &PodContainer,
@@ -402,26 +402,26 @@ where
     let expect = expect.map(|e| e.to_string()).unwrap_or_else(|| "-".into());
     let args = target.exec(&["--stdin"], &sh(WRITE, &[path, &expect, if new { "new" } else { "replace" }]));
     let (mut child, mut entry) = oc.start(&args, with_stdin)?;
-    let mut stdin = child.stdin.take().expect("Standardeingabe ist umgeleitet");
-    // Der Inhalt fließt Stück für Stück durch, auch bei großen Dateien.
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    // The content flows through piece by piece, also for large files.
     let feed = tokio::spawn(async move {
         let mut body = body;
         while let Some(chunk) = body.next().await {
             let chunk = chunk.map_err(|e| e.to_string())?;
             if stdin.write_all(&chunk).await.is_err() {
-                // Das Skript hat schon aufgehört, etwa weil es die Datei schon gibt. Seine Meldung zählt.
+                // The script already stopped, for example because the file already exists. Its message counts.
                 return Ok(());
             }
         }
-        // Mit dem Schließen der Eingabe endet `cat` im Container.
+        // Closing the input ends `cat` in the container.
         drop(stdin);
         Ok::<(), String>(())
     });
-    let too_slow = format!("Nach {} Minuten abgebrochen", UPLOAD_TIMEOUT.as_secs() / 60);
+    let too_slow = format!("Cancelled after {} minutes", UPLOAD_TIMEOUT.as_secs() / 60);
     let output = wait_output(child, &mut entry, UPLOAD_TIMEOUT, too_slow, explain).await?;
     let code = output.status.code();
     if let Ok(Err(e)) = feed.await {
-        let message = format!("Die Übertragung brach ab, die Datei im Container ist unvollständig: {e}");
+        let message = format!("The transfer broke off and the file in the container is incomplete: {e}");
         return Err(entry.fail(code, Error::other(message)));
     }
     entry.finish(code, None);
@@ -437,19 +437,19 @@ pub async fn mkdir(oc: &Oc, target: &PodContainer, path: &str) -> Result<(), Err
     exec(oc, target, MKDIR, &[path]).await.map(|_| ())
 }
 
-/// Was ein Download-Link liefert.
+/// What a download link returns.
 #[derive(Clone, Debug)]
 pub struct Download {
     pub target: PodContainer,
     pub path: String,
-    /// Ein Ordner kommt als tar-Archiv.
+    /// A folder comes as a tar archive.
     pub dir: bool,
 }
 
 impl Download {
-    /// Dateiname für den Browser.
+    /// File name for the browser.
     pub fn file_name(&self) -> String {
-        let base = self.path.rsplit('/').find(|p| !p.is_empty()).unwrap_or("datei");
+        let base = self.path.rsplit('/').find(|p| !p.is_empty()).unwrap_or("file");
         if self.dir {
             format!("{base}.tar")
         } else {
@@ -457,14 +457,14 @@ impl Download {
         }
     }
 
-    /// Die Argumente für `OUT`; mit `dry` wird nur geprüft.
+    /// The arguments for `OUT`. With `dry` it only checks.
     fn out_args(&self, dry: bool) -> [&str; 3] {
         [&self.path, if self.dir { "1" } else { "0" }, if dry { "1" } else { "0" }]
     }
 }
 
-/// Download-Links für den Browser. Ein Link `<a download>` kann keinen Kopf mit dem Token tragen,
-/// deshalb gibt es je Download einen Schein, der nur einmal und nur kurz gilt.
+/// Download links for the browser. A link `<a download>` can't carry a header with the token, so
+/// each download gets a ticket that is valid only once and only briefly.
 #[derive(Default)]
 pub struct Tickets(Mutex<HashMap<String, (Instant, Download)>>);
 
@@ -483,25 +483,25 @@ impl Tickets {
     }
 }
 
-/// Prüft, ob sich der Download starten lässt, damit Fehler in der Oberfläche erscheinen und
-/// nicht erst als abgebrochener Download im Browser.
+/// Checks whether the download can start, so errors show in the UI and not only as a cancelled
+/// download in the browser.
 pub async fn check_download(oc: &Oc, download: &Download) -> Result<(), Error> {
     exec(oc, &download.target, OUT, &download.out_args(true)).await.map(|_| ())
 }
 
-/// Hält einen laufenden Download und trägt ihn ins Befehlsprotokoll ein, sobald er endet,
-/// auch wenn der Browser vorher abbricht.
+/// Holds a running download and records it in the command log as soon as it ends, also when the
+/// browser cancels before that.
 struct Pump {
     entry: LogEntry,
     child: Child,
     stdout: ChildStdout,
     stderr: Stderr,
-    /// `oc exec` ist beendet; der Strom liefert nichts mehr.
+    /// `oc exec` ended. The stream returns nothing more.
     done: bool,
 }
 
 impl Pump {
-    /// Wartet auf das Ende von `oc exec` und trägt es ein. Scheiterte der Befehl, gibt es den Fehler.
+    /// Waits for `oc exec` to end and records it. If the command failed, returns the error.
     async fn finish(&mut self) -> Option<Error> {
         self.done = true;
         let status = match self.child.wait().await {
@@ -523,7 +523,7 @@ impl Pump {
         let mut buffer = vec![0u8; CHUNK];
         match self.stdout.read(&mut buffer).await {
             Ok(0) => {
-                // Ein Fehler am Ende steht nur im Protokoll: Der Browser hat schon Daten bekommen.
+                // An error at the end only goes into the log, because the browser already got data.
                 self.finish().await;
                 None
             }
@@ -541,27 +541,27 @@ impl Pump {
 
 impl Drop for Pump {
     fn drop(&mut self) {
-        // Der Browser hat abgebrochen; `kill_on_drop` beendet `oc exec`. Steht das Ende schon im
-        // Protokoll, ändert das nichts mehr.
-        self.entry.finish(None, Some("Download abgebrochen".into()));
+        // The browser cancelled. `kill_on_drop` ends `oc exec`. If the end is already in the log,
+        // this changes nothing.
+        self.entry.finish(None, Some("Download cancelled".into()));
     }
 }
 
-/// Startet den Download und liefert den Inhalt als Strom. Scheitert der Befehl, bevor das erste
-/// Byte kommt, gibt es stattdessen den Fehler.
+/// Starts the download and returns the content as a stream. If the command fails before the
+/// first byte comes, returns the error instead.
 pub async fn download(
     oc: &Oc,
     download: &Download,
 ) -> Result<impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static, Error> {
     let (mut child, entry) = oc.start(&download.target.exec(&[], &sh(OUT, &download.out_args(false))), |_| {})?;
-    let mut stdout = child.stdout.take().expect("Ausgabe ist umgeleitet");
-    let stderr = Stderr::drain(child.stderr.take().expect("Fehlerausgabe ist umgeleitet"));
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = Stderr::drain(child.stderr.take().expect("stderr is piped"));
     let mut buffer = vec![0u8; CHUNK];
     let read = tokio::time::timeout(RUN_TIMEOUT, stdout.read(&mut buffer)).await;
     let mut pump = Pump { entry, child, stdout, stderr, done: false };
     let first = match read {
         Ok(Ok(0)) => {
-            // Leere Datei oder ein Fehler vor dem ersten Byte.
+            // Empty file or an error before the first byte.
             if let Some(error) = pump.finish().await {
                 return Err(error);
             }
@@ -571,16 +571,16 @@ pub async fn download(
             buffer.truncate(n);
             Some(Ok(Bytes::from(buffer)))
         }
-        Ok(Err(e)) => return Err(pump.entry.fail(None, Error::other(format!("Fehler beim Lesen von oc: {e}")))),
+        Ok(Err(e)) => return Err(pump.entry.fail(None, Error::other(format!("Error while reading from oc: {e}")))),
         Err(_) => {
-            let message = format!("Keine Antwort nach {} Sekunden", RUN_TIMEOUT.as_secs());
+            let message = format!("No answer after {} seconds", RUN_TIMEOUT.as_secs());
             return Err(pump.entry.fail(None, Error::new(ErrorKind::Unreachable, message)));
         }
     };
     Ok(stream::iter(first).chain(stream::unfold(pump, Pump::next)))
 }
 
-/// `Content-Disposition` für einen Dateinamen mit beliebigen Zeichen (RFC 6266 und 5987).
+/// `Content-Disposition` for a file name with any characters (RFC 6266 and 5987).
 pub fn content_disposition(name: &str) -> String {
     let plain: String =
         name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
@@ -603,12 +603,12 @@ mod tests {
     fn paths_are_absolute_and_free_of_control_characters() {
         assert!(valid_path("/"));
         assert!(valid_path("/app/config/application.yaml"));
-        assert!(valid_path("/data/mit leerzeichen/ä.txt"));
+        assert!(valid_path("/data/with spaces/é.txt"));
         assert!(!valid_path("app"));
         assert!(!valid_path("/a\nb"));
         assert!(!valid_path(""));
 
-        assert!(changeable_path("/app/data/neu.txt"));
+        assert!(changeable_path("/app/data/new.txt"));
         assert!(!changeable_path("/"));
         assert!(!changeable_path("/app/"));
         assert!(!changeable_path("/app/../etc"));
@@ -632,30 +632,30 @@ mod tests {
             S a1ff 23 1796158523 root UNKNOWN 0 1000 application.yaml\n\
             S 45ed 4096 1796158523 root UNKNOWN 0 1000 ..2026_12_01\n\
             S a1ff 32 1796158523 root UNKNOWN 0 1000 ..data\n\
-            S 81a4 52 1796158536 UNKNOWN UNKNOWN 1000680000 1000 Notes mit Leerzeichen.md\n\
+            S 81a4 52 1796158536 UNKNOWN UNKNOWN 1000680000 1000 Notes with spaces.md\n\
             S 2190 0 1796158536 root root 0 0 tty\n\
-            S a1ff 7 1796158536 root root 0 0 kaputt\n\
+            S a1ff 7 1796158536 root root 0 0 broken\n\
             L f application.yaml\n\
             L d ..data\n\
-            L x kaputt\n\
+            L x broken\n\
             D /root\n\
             X denied\n";
         let listings = parse_listing(out);
         assert_eq!(listings.len(), 2);
         let names: Vec<&str> = listings[0].entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["..2026_12_01", "..data", "application.yaml", "kaputt", "Notes mit Leerzeichen.md", "tty"]);
+        assert_eq!(names, ["..2026_12_01", "..data", "application.yaml", "broken", "Notes with spaces.md", "tty"]);
         let entry = |name: &str| listings[0].entries.iter().find(|e| e.name == name).unwrap();
         assert_eq!((entry("..data").kind, entry("..data").link), (Kind::Dir, true));
         assert_eq!((entry("application.yaml").kind, entry("application.yaml").link), (Kind::File, true));
-        assert_eq!(entry("kaputt").kind, Kind::Broken);
+        assert_eq!(entry("broken").kind, Kind::Broken);
         assert_eq!(entry("tty").kind, Kind::Other);
-        let notes = entry("Notes mit Leerzeichen.md");
+        let notes = entry("Notes with spaces.md");
         assert_eq!((notes.size, notes.modified, notes.mode.as_deref()), (Some(52), Some(1796158536), Some("rw-r--r--")));
         assert_eq!((notes.user.as_deref(), notes.group.as_deref()), (Some("1000680000"), Some("1000")));
         assert_eq!((entry("tty").user.as_deref(), entry("tty").group.as_deref()), (Some("root"), Some("root")));
         assert_eq!(entry("..2026_12_01").mode.as_deref(), Some("rwxr-sr-x"));
         assert!(listings[1].entries.is_empty());
-        assert!(listings[1].error.as_deref().unwrap().contains("nicht lesen"));
+        assert!(listings[1].error.as_deref().unwrap().contains("may not read"));
     }
 
     #[test]
@@ -675,11 +675,11 @@ mod tests {
         let dir = TempDir::new("files-list");
         fs::create_dir(dir.join("sub")).unwrap();
         std::os::unix::fs::symlink("sub", dir.join(r"a\cb")).unwrap();
-        // Ohne `stat` im PATH meldet das Skript die Einträge als `F`-Zeilen.
+        // Without `stat` in the PATH, the script reports the entries as `F` lines.
         let out = Command::new("/bin/sh")
             .args(&sh(LIST, &["/", "."])[1..])
             .current_dir(&*dir)
-            .env("PATH", "/ocdeck-ohne-programme")
+            .env("PATH", "/ocdeck-no-programs")
             .env_remove("PWD")
             .output()
             .unwrap();
@@ -719,23 +719,23 @@ mod tests {
         assert_eq!(msg("ocdeck:changed\n").kind, ErrorKind::Conflict);
         assert_eq!(msg("ocdeck:exists\n").kind, ErrorKind::Conflict);
         let ro = msg("sh: 1: cannot create /app/config/application.yaml: Read-only file system\ncommand terminated with exit code 2");
-        assert!(ro.message.contains("schreibgeschützt"));
+        assert!(ro.message.contains("read-only"));
         assert_eq!(msg("sh: can't create /app/x: Permission denied").kind, ErrorKind::Forbidden);
         let shell = msg(r#"error: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec "7a": OCI runtime exec failed: exec failed: unable to start container process: exec: "sh": executable file not found in $PATH"#);
-        assert!(shell.message.contains("keine Shell"));
-        assert!(msg(r#"error: unable to upgrade connection: container not found ("worker")"#).message.contains("läuft gerade nicht"));
+        assert!(shell.message.contains("no shell"));
+        assert!(msg(r#"error: unable to upgrade connection: container not found ("worker")"#).message.contains("not running right now"));
         assert_eq!(msg("error: You must be logged in to the server (Unauthorized)").kind, ErrorKind::Unauthorized);
     }
 
     #[test]
     fn download_names_and_headers() {
         let target = PodContainer::new("c", "n", "p", None).unwrap();
-        let file = Download { target: target.clone(), path: "/app/data/Bericht März.csv".into(), dir: false };
-        assert_eq!(file.file_name(), "Bericht März.csv");
+        let file = Download { target: target.clone(), path: "/app/data/Report café.csv".into(), dir: false };
+        assert_eq!(file.file_name(), "Report café.csv");
         assert_eq!(Download { target, path: "/app/config".into(), dir: true }.file_name(), "config.tar");
         assert_eq!(
-            content_disposition("Bericht März.csv"),
-            "attachment; filename=\"Bericht M_rz.csv\"; filename*=UTF-8''Bericht%20M%C3%A4rz.csv"
+            content_disposition("Report café.csv"),
+            "attachment; filename=\"Report caf_.csv\"; filename*=UTF-8''Report%20caf%C3%A9.csv"
         );
         assert_eq!(content_disposition("a\"b"), "attachment; filename=\"a_b\"; filename*=UTF-8''a%22b");
     }
@@ -747,6 +747,6 @@ mod tests {
         let ticket = tickets.issue(Download { target, path: "/x".into(), dir: false });
         assert_eq!(tickets.redeem(&ticket).map(|d| d.path), Some("/x".into()));
         assert!(tickets.redeem(&ticket).is_none());
-        assert!(tickets.redeem("unbekannt").is_none());
+        assert!(tickets.redeem("unknown").is_none());
     }
 }

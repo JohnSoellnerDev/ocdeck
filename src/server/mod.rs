@@ -1,12 +1,12 @@
-//! Lokale HTTP-Schnittstelle zwischen Kern und Oberfläche.
+//! Local HTTP API between the core and the UI.
 //!
-//! Lauscht nur auf 127.0.0.1. Jede Anfrage an `/api` braucht das Start-Token im Kopf
-//! `x-ocdeck-token`. Eine fremde Webseite im Browser kann diesen Kopf nicht setzen und
-//! damit keine `oc`-Befehle auslösen. Das Terminal läuft über einen WebSocket, der keine
-//! eigenen Köpfe kennt; dort kommt das Token als Parameter und die Herkunft wird geprüft.
-//! Downloads holt der Browser über einen Link; der trägt einen Schein, der nur einmal gilt.
-//! Alle drei Prüfungen stehen in dieser Datei: `guard` lässt das Terminal und den Download ohne
-//! Token-Kopf durch, und die beiden Handler, die das selbst prüfen, stehen gleich daneben.
+//! Listens only on 127.0.0.1. Every request to `/api` needs the start token in the header
+//! `x-ocdeck-token`. A foreign web page in the browser can't set this header, so it can't
+//! trigger any `oc` commands. The terminal runs over a WebSocket, which has no custom
+//! headers. There the token comes as a parameter and the origin is checked.
+//! The browser fetches downloads through a link that carries a ticket valid only once.
+//! All three checks are in this file. `guard` lets the terminal and the download through without
+//! the token header, and the two handlers that check it themselves are right next to it.
 
 mod cluster;
 mod debug;
@@ -47,7 +47,7 @@ type ApiResult<T = Value> = Result<Json<T>, Error>;
 #[folder = "ui/dist"]
 struct Assets;
 
-/// Die Antwort, wenn es nichts weiter zu melden gibt.
+/// The answer when there is nothing else to report.
 fn ok() -> ApiResult {
     Ok(Json(json!({"ok": true})))
 }
@@ -111,7 +111,7 @@ pub fn router(app: AppState) -> Router {
         .route("/events", get(events))
         .route("/open", post(open_url))
         .route("/quit", post(quit))
-        .fallback(|| async { Error::missing("Unbekannter Pfad.") })
+        .fallback(|| async { Error::missing("Unknown path.") })
         .layer(middleware::from_fn_with_state(app.clone(), guard));
     Router::new().nest("/api", api).fallback(static_file).with_state(app)
 }
@@ -122,11 +122,11 @@ impl App {
     }
 }
 
-/// Lässt nur Anfragen durch, die an diese Adresse gerichtet sind und das Start-Token tragen.
+/// Lets through only requests that are addressed to this address and carry the start token.
 async fn guard(State(app): State<AppState>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
-    // Das Terminal prüft sein Token selbst, weil ein WebSocket keine eigenen Köpfe senden kann.
-    // Ein Download kommt über einen Link aus dem Browser und trägt dafür einen eigenen Schein.
+    // The terminal checks its token itself, because a WebSocket can't send custom headers.
+    // A download comes through a link from the browser and carries its own ticket for that.
     let checks_itself = matches!(req.uri().path(), "/shell" | "/files/download");
     let token_ok = req.headers().get("x-ocdeck-token").and_then(|h| h.to_str().ok()) == Some(app.token.as_str());
     if !app.is_local(host) || !(token_ok || checks_itself) {
@@ -136,12 +136,12 @@ async fn guard(State(app): State<AppState>, req: Request, next: Next) -> Respons
 }
 
 fn denied() -> Error {
-    Error::new(ErrorKind::Token, "Zugriff nur mit dem Start-Link von ocdeck.")
+    Error::new(ErrorKind::Token, "Access only with ocdeck's start link.")
 }
 
 async fn open_shell(State(app): State<AppState>, upgrade: WebSocketUpgrade, Query(q): Query<Scope>, headers: HeaderMap) -> Result<Response, Error> {
-    // Ein WebSocket unterliegt nicht der Herkunftsprüfung des Browsers, also hier von Hand:
-    // Nur die eigene Oberfläche darf ihn öffnen, und nur mit dem Token.
+    // A WebSocket isn't subject to the browser's origin check, so it is checked here by hand.
+    // Only ocdeck's own UI may open it, and only with the token.
     let origin_ok = match headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
         Some(origin) => origin.strip_prefix("http://").is_some_and(|host| app.is_local(host)),
         None => true,
@@ -162,7 +162,7 @@ struct TicketQuery {
 
 async fn download_file(State(app): State<AppState>, Query(q): Query<TicketQuery>) -> Response {
     let Some(download) = app.downloads.redeem(&q.ticket) else {
-        return (StatusCode::GONE, "Der Download-Link ist abgelaufen. Bitte in ocdeck neu herunterladen.").into_response();
+        return (StatusCode::GONE, "The download link has expired. Start the download again in ocdeck.").into_response();
     };
     match files::download(&app.oc, &download).await {
         Ok(stream) => {
@@ -192,7 +192,7 @@ async fn commands(State(app): State<AppState>) -> ApiResult {
 
 async fn events(State(app): State<AppState>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let stream = BroadcastStream::new(app.events.subscribe()).map(|item| {
-        // Ein Fehler heißt hier: Die Oberfläche war zu langsam und hat Ereignisse verpasst.
+        // An error here means the UI was too slow and missed events.
         let event = item.unwrap_or(Event::Resync);
         Ok(SseEvent::default().data(serde_json::to_string(&event).unwrap_or_default()))
     });
@@ -204,12 +204,12 @@ struct OpenInput {
     url: String,
 }
 
-/// Öffnet eine Adresse im Standardbrowser. Die Fenster-Hülle braucht das, weil sie selbst keine neuen Fenster aufmacht.
+/// Opens an address in the default browser. The desktop app needs this, because it opens no new windows itself.
 async fn open_url(Json(input): Json<OpenInput>) -> ApiResult {
     if !(input.url.starts_with("http://") || input.url.starts_with("https://")) {
-        return Err(Error::invalid("Nur http- und https-Adressen."));
+        return Err(Error::invalid("Only http and https addresses."));
     }
-    open::that_detached(&input.url).map_err(|e| Error::io(format!("Der Browser ließ sich nicht öffnen: {e}")))?;
+    open::that_detached(&input.url).map_err(|e| Error::io(format!("The browser would not open: {e}")))?;
     ok()
 }
 
@@ -221,12 +221,12 @@ async fn quit(State(app): State<AppState>) -> ApiResult {
 async fn static_file(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-    // Unbekannte Pfade liefern die Startseite, alles Weitere regelt die Oberfläche.
+    // Unknown paths return the start page. The UI handles everything else.
     let (name, file) = match Assets::get(path) {
         Some(f) => (path, f),
         None => match Assets::get("index.html") {
             Some(f) => ("index.html", f),
-            None => return (StatusCode::NOT_FOUND, "Die Oberfläche fehlt in diesem Build.").into_response(),
+            None => return (StatusCode::NOT_FOUND, "The UI is missing from this build.").into_response(),
         },
     };
     let mime = mime_guess::from_path(name).first_or_octet_stream();

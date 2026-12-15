@@ -1,4 +1,4 @@
-//! Pfade im Pod und ihre Kopien auf dem Rechner, dazu wo ein lokaler Start seine Dateien ablegt.
+//! Paths in the pod and their copies on the machine, plus where a local run keeps its files.
 
 use std::{
     collections::BTreeSet,
@@ -9,16 +9,16 @@ use std::{
 use super::{jvm::OWN_PATHS, Draft, LocalFile};
 use crate::{disk, Error};
 
-/// Endungen von Dateien, in denen ocdeck Adressen und Pfade umschreibt.
+/// Endings of files in which ocdeck rewrites addresses and paths.
 const TEXT_FILES: &[&str] = &["properties", "yml", "yaml", "json", "xml", "conf", "cfg", "ini", "env", "txt", "toml"];
-/// Größere Dateien schreibt ocdeck nicht um.
+/// ocdeck doesn't rewrite larger files.
 const MAX_REWRITE: usize = 1 << 20;
 
-/// Wo ein lokaler Start auf dem Rechner liegt: die Env-Datei `local/<id>.env` und daneben der
-/// eigene Ordner `local/<id>/` mit den Kopien der Dateien aus dem Pod und dem Agenten für Kafka.
-/// Dort legt auch das Umleiten seine Zwischendateien ab.
+/// Where a local run lives on the machine. That is the env file `local/<id>.env` and next to it
+/// its own folder `local/<id>/` with the copies of the files from the pod and the agent for Kafka.
+/// The redirect keeps its temporary files there too.
 pub struct RunPaths {
-    /// Die Env-Datei, die IntelliJ beim Start liest.
+    /// The env file that IntelliJ reads at start.
     pub env_file: PathBuf,
     pub dir: PathBuf,
 }
@@ -29,25 +29,25 @@ impl RunPaths {
         RunPaths { env_file: local.join(format!("{id}.env")), dir: local.join(id) }
     }
 
-    /// Die Kopien der Dateien aus dem Pod, unter ihrem Pfad im Pod.
+    /// The copies of the files from the pod, under their path in the pod.
     pub fn files(&self) -> PathBuf {
         self.dir.join("files")
     }
 
-    /// Der Agent, der in der lokalen App die Namen von Kafka auflöst (siehe `hosts.rs`).
+    /// The agent that resolves the Kafka names in the local app (see `hosts.rs`).
     pub fn agent_jar(&self) -> PathBuf {
         self.dir.join("ocdeck-hosts.jar")
     }
 
-    /// Die Namen für den Agenten und wohin sie zeigen.
+    /// The names for the agent and where they point.
     pub fn hosts_list(&self) -> PathBuf {
         self.dir.join("hosts.txt")
     }
 
-    /// Schreibt die Dateien aus dem Pod unter `files`; was dort vorher lag, verschwindet.
+    /// Writes the files from the pod under `files`. Whatever was there before is removed.
     pub fn write_files(&self, files: &[LocalFile]) -> Result<(), Error> {
         let dir = self.files();
-        let failed = |e: io::Error| Error::io(format!("{} lässt sich nicht neu anlegen: {e}", dir.display()));
+        let failed = |e: io::Error| Error::io(format!("{} can't be created again: {e}", dir.display()));
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(failed)?;
         }
@@ -58,30 +58,30 @@ impl RunPaths {
         Ok(())
     }
 
-    /// Entfernt Env-Datei und Ordner.
+    /// Removes the env file and the folder.
     pub fn remove(&self) {
         let _ = fs::remove_file(&self.env_file);
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
-/// Wo im Container eine ConfigMap oder ein Secret eingebunden ist: ein Ordner oder, mit `subPath`,
-/// eine einzelne Datei.
+/// Where a ConfigMap or a Secret is mounted in the container. This is a folder or, with `subPath`,
+/// a single file.
 pub(super) struct Mount {
     pub(super) path: String,
     pub(super) dir: bool,
 }
 
-/// Die Kopien der Dateien aus dem Pod: Pfade unter den Mounts zeigen auf sie, wenn es die Datei
-/// auf dem Rechner gibt.
+/// The copies of the files from the pod. Paths under the mounts point to them if the file exists
+/// on the machine.
 pub(super) struct Copies {
-    /// Der Ordner der Kopien, ohne `/` am Ende.
+    /// The folder of the copies, without `/` at the end.
     dir: String,
-    /// Längere zuerst, damit `/config/certs` vor `/config` umgeschrieben wird.
+    /// Longer ones first, so `/config/certs` is rewritten before `/config`.
     mounts: Vec<Mount>,
-    /// Die Pfade der kopierten Dateien im Pod.
+    /// The paths of the copied files in the pod.
     copied: Vec<String>,
-    /// Die Mounts, auf die ein umgeschriebener Pfad zeigt.
+    /// The mounts that a rewritten path points to.
     referenced: BTreeSet<String>,
 }
 
@@ -92,21 +92,21 @@ impl Copies {
         Copies { dir: dir.trim_end_matches('/').to_string(), mounts, copied, referenced: BTreeSet::new() }
     }
 
-    /// Die Kopie eines Pfads im Pod.
+    /// The copy of a path in the pod.
     fn local_of(&self, pod_path: &str) -> String {
         format!("{}{pod_path}", self.dir)
     }
 
-    /// Gibt es den Pfad (Datei oder Ordner mit Dateien) auf dem Rechner?
+    /// Does the path (a file or a folder with files) exist on the machine?
     fn available(&self, path: &str) -> bool {
         let path = path.trim_end_matches('/');
         self.copied.iter().any(|f| f == path || f.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')))
     }
 
-    /// Ersetzt Pfade unter den Mounts durch die Kopien und merkt sich, welche Mounts vorkamen.
-    /// Pfade, deren Datei es auf dem Rechner nicht gibt, bleiben stehen und kommen als zweiter Wert zurück.
-    /// Ein Durchgang: Was schon ersetzt ist, wird nicht noch einmal ersetzt (etwa bei einem Mount
-    /// `/home`, unter dem auch der Ordner der Kopien liegt). Relative Pfade fasst ocdeck nicht an.
+    /// Replaces paths under the mounts with the copies and remembers which mounts came up.
+    /// Paths whose file doesn't exist on the machine stay as they are and come back as the second value.
+    /// It is one pass, so what is already replaced is not replaced again (like with a mount
+    /// `/home` that also holds the folder of the copies). ocdeck doesn't touch relative paths.
     pub(super) fn rewrite(&mut self, s: &str) -> (String, Vec<String>) {
         let mut out = String::with_capacity(s.len());
         let mut missing = Vec::new();
@@ -143,8 +143,8 @@ impl Copies {
 }
 
 impl Draft<'_> {
-    /// Pfade in den Variablen. Zeigt eine auf eine Datei, die ocdeck nicht hat (etwa aus einem
-    /// Secret, das der Nutzer nicht lesen darf), fällt sie weg: Dann gilt die Konfiguration der App.
+    /// Paths in the variables. If one points to a file that ocdeck doesn't have (like one from a
+    /// secret the user may not read), the variable is dropped. The app's own configuration applies then.
     pub(super) fn var_paths(&mut self) {
         self.vars.retain(|name, v| {
             if OWN_PATHS.contains(&name.as_str()) {
@@ -164,8 +164,8 @@ impl Draft<'_> {
         });
     }
 
-    /// Pfade in den Dateien selbst. In einer Spring-Konfiguration wird eine Zeile, deren Datei es auf
-    /// dem Rechner nicht gibt, auskommentiert: Sonst überdeckte sie den Wert aus den Ressourcen der App.
+    /// Paths in the files themselves. In a Spring configuration, a line whose file doesn't exist on
+    /// the machine is commented out. Otherwise it would hide the value from the app's resources.
     pub(super) fn file_paths(&mut self) {
         for f in self.files.iter_mut() {
             let Some(text) = rewritable(&f.pod_path, &f.content) else { continue };
@@ -174,13 +174,13 @@ impl Draft<'_> {
             if config && !missing.is_empty() {
                 out = comment_out(&out, &missing);
             }
-            // Die Pfade aus einer Datei aus einem Secret nennt der Hinweis nicht.
+            // The note doesn't name the paths from a file that comes from a secret.
             if f.secret && !missing.is_empty() {
-                let note = if config { "Zeilen mit Dateien, die auf dem Rechner fehlen, sind auskommentiert" } else { "verweist auf Dateien, die auf dem Rechner fehlen" };
+                let note = if config { "lines with files missing on this machine are commented out" } else { "points to files missing on this machine" };
                 self.report.note(f.pod_path.clone(), note);
             } else {
                 for path in &missing {
-                    let note = if config { format!("Zeile mit {path} auskommentiert, die Datei fehlt auf dem Rechner") } else { format!("verweist auf {path}, das auf dem Rechner fehlt") };
+                    let note = if config { format!("line with {path} commented out because the file is missing on this machine") } else { format!("points to {path}, which is missing on this machine") };
                     self.report.note(f.pod_path.clone(), note);
                 }
             }
@@ -190,7 +190,7 @@ impl Draft<'_> {
         }
     }
 
-    /// Eingebundene application.yml/.properties, auf die nichts verweist: Spring soll sie laden.
+    /// Mounted application.yml/.properties that nothing points to. Spring should load them.
     pub(super) fn spring_locations(&mut self) {
         let mut locations: Vec<String> = Vec::new();
         for mount in self.copies.mounts.iter().filter(|m| !self.copies.referenced.contains(&m.path)) {
@@ -199,28 +199,28 @@ impl Draft<'_> {
             }
             let local = self.copies.local_of(&mount.path);
             locations.push(if mount.dir { format!("optional:file:{local}/") } else { format!("optional:file:{local}") });
-            self.report.note("SPRING_CONFIG_ADDITIONAL_LOCATION", format!("lädt die Spring-Konfiguration aus {}", mount.path));
+            self.report.note("SPRING_CONFIG_ADDITIONAL_LOCATION", format!("loads the Spring configuration from {}", mount.path));
         }
         if locations.is_empty() {
             return;
         }
         let existing = self.vars.get("SPRING_CONFIG_ADDITIONAL_LOCATION").map(|v| v.value.clone()).filter(|v| !v.is_empty());
         let value = existing.into_iter().chain(locations).collect::<Vec<_>>().join(",");
-        self.set("SPRING_CONFIG_ADDITIONAL_LOCATION", value, "Dateien aus dem Pod");
+        self.set("SPRING_CONFIG_ADDITIONAL_LOCATION", value, "Files from the pod");
     }
 }
 
-/// Warum ocdeck etwas mit `path` nicht übernimmt; ein Pfad aus einem Secret bleibt ungenannt.
+/// Why ocdeck doesn't take over something with `path`. A path from a secret stays unnamed.
 pub(super) fn missing_file(path: &str, secret: bool) -> String {
     if secret {
-        "eine Datei daraus fehlt auf dem Rechner".to_string()
+        "a file it points to is missing on this machine".to_string()
     } else {
-        format!("Datei {path} fehlt auf dem Rechner")
+        format!("file {path} is missing on this machine")
     }
 }
 
-/// Ein absoluter Pfad im Pod, der unter dem Datei-Ordner bleibt, auch auf Windows: ohne `..`,
-/// ohne leere Teile, ohne `\\` und `:`.
+/// An absolute path in the pod that stays under the files folder, also on Windows. It has no `..`,
+/// no empty parts, no `\\` and no `:`.
 pub(super) fn safe_path(path: &str) -> bool {
     path.starts_with('/') && path.len() > 1 && !path.contains(['\\', ':']) && path[1..].split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
@@ -234,17 +234,17 @@ fn is_spring_config(path: &str) -> bool {
     name.starts_with("application") && matches!(extension(path), "properties" | "yml" | "yaml")
 }
 
-/// Der Inhalt als Text, wenn ocdeck darin umschreiben darf.
+/// The content as text, if ocdeck may rewrite in it.
 pub(super) fn rewritable(path: &str, content: &[u8]) -> Option<String> {
     (content.len() <= MAX_REWRITE && TEXT_FILES.contains(&extension(path))).then(|| String::from_utf8(content.to_vec()).ok()).flatten()
 }
 
-/// Kann an dieser Stelle (nach `before`) ein Pfad auf dem Dateisystem beginnen? Am Anfang, nach
-/// Leerzeichen, `=`, Komma, Anführungszeichen und Ähnlichem, nach `file:` und `configtree:` (auch mit
-/// `optional:` davor) und nach `file://`. Nicht hinter einem anderen Schema: `classpath:/ssl/a.p12`
-/// meint eine Ressource in der App, keinen Pfad, auch wenn im Pod zufällig `/ssl` eingebunden ist.
+/// Can a file system path start here (after `before`)? It can at the start, after spaces, `=`, commas,
+/// quotes and the like, after `file:` and `configtree:` (also with `optional:` before them) and
+/// after `file://`. Not after another scheme. `classpath:/ssl/a.p12` means a resource in the app and
+/// not a path, even if the pod happens to mount `/ssl`.
 fn path_may_start(before: &str) -> bool {
-    // Nur das Ende ansehen: Der Aufruf kommt für jedes Zeichen einer Datei.
+    // Only look at the end. This runs for every character of a file.
     let ends = |suffix: &str| {
         before.len() >= suffix.len() && before.as_bytes()[before.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
     };
@@ -256,12 +256,12 @@ fn path_may_start(before: &str) -> bool {
     }
 }
 
-/// Zeichen, an denen ein Pfad in einem Wert endet.
+/// Characters at which a path in a value ends.
 fn ends_path(c: char) -> bool {
     c.is_whitespace() || "\"',;:)]}<>|?&".contains(c)
 }
 
-/// Kommentiert in einer `.properties`- oder YAML-Datei die Zeilen aus, die einen der Pfade enthalten.
+/// Comments out the lines in a `.properties` or YAML file that contain one of the paths.
 fn comment_out(text: &str, paths: &[String]) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
@@ -269,7 +269,7 @@ fn comment_out(text: &str, paths: &[String]) -> String {
         let content = body.trim_start();
         if !content.starts_with('#') && paths.iter().any(|p| body.contains(p.as_str())) {
             let indent = &body[..body.len() - content.len()];
-            out.push_str(&format!("{indent}# ocdeck: Datei fehlt auf dem Rechner: {content}"));
+            out.push_str(&format!("{indent}# ocdeck: file missing on this machine: {content}"));
             out.push_str(&line[body.len()..]);
         } else {
             out.push_str(line);
@@ -290,7 +290,7 @@ mod tests {
         local::tests::{b64, fixture, plan_of, run, skipped, value, FILES},
     };
 
-    /// Kopien unter `dir` von den Dateien `copied`, eingebunden in den Ordnern `mounts`.
+    /// Copies under `dir` of the files `copied`, mounted in the folders `mounts`.
     fn copies(dir: &str, mounts: &[&str], copied: &[&str]) -> Copies {
         let files: Vec<LocalFile> = copied.iter().map(|p| LocalFile { pod_path: p.to_string(), secret: false, content: Vec::new() }).collect();
         Copies::new(dir, mounts.iter().map(|m| Mount { path: m.to_string(), dir: true }).collect(), &files)
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(value(&p, "TRUSTSTORE"), format!("{FILES}/etc/certs/truststore.jks"));
         let yml = p.files.iter().find(|f| f.pod_path == "/config/application.yml").unwrap();
         assert!(String::from_utf8_lossy(&yml.content).contains(&format!("store: {FILES}/etc/certs/truststore.jks")));
-        // Auf /config verweist nichts; Spring soll die application.yml daraus trotzdem laden.
+        // Nothing points to /config. Spring should still load the application.yml from it.
         assert_eq!(value(&p, "SPRING_CONFIG_ADDITIONAL_LOCATION"), format!("optional:file:{FILES}/config/"));
     }
 
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn paths_to_files_ocdeck_does_not_have_are_left_out() {
-        // Ein Secret, das der Nutzer nicht lesen darf, eine Datei, die im Secret fehlt, ein relativer Pfad.
+        // A secret the user may not read, a file missing from the secret, a relative path.
         let workload = json!({
             "metadata": {"name": "shop"},
             "spec": {"template": {"spec": {
@@ -329,16 +329,16 @@ mod tests {
                     "args": ["--server.ssl.key-store=file:/etc/tls/keystore.p12", "--server.ssl.trust-store=file:/etc/certs/trust.jks"],
                     "env": [
                         {"name": "SERVER_SSL_KEY_STORE", "value": "file:/etc/tls/keystore.p12"},
-                        {"name": "TRUST_MISSING", "value": "/etc/certs/fehlt.jks"},
+                        {"name": "TRUST_MISSING", "value": "/etc/certs/missing.jks"},
                         {"name": "TRUST", "value": "/etc/certs/trust.jks"},
                         {"name": "CERT_DIR", "value": "/etc/certs/"},
-                        {"name": "SSL_RELATIVE", "value": "file:ssl/zertifikat.p12"},
+                        {"name": "SSL_RELATIVE", "value": "file:ssl/certificate.p12"},
                         {"name": "SPRING_APPLICATION_JSON", "value": "{\"a.store\":\"/etc/tls/keystore.p12\",\"b.store\":\"/etc/certs/trust.jks\",\"n\":3}"}
                     ],
                     "volumeMounts": [{"name": "tls", "mountPath": "/etc/tls"}, {"name": "certs", "mountPath": "/etc/certs"}]
                 }],
                 "volumes": [
-                    {"name": "tls", "secret": {"secretName": "tls-unlesbar"}},
+                    {"name": "tls", "secret": {"secretName": "tls-unreadable"}},
                     {"name": "certs", "secret": {"secretName": "certs"}}
                 ]
             }}}
@@ -347,17 +347,17 @@ mod tests {
         let p = plan_of(&workload, &secrets);
         let names: Vec<&str> = p.vars.iter().map(|v| v.name.as_str()).collect();
         assert!(!names.contains(&"SERVER_SSL_KEY_STORE") && !names.contains(&"TRUST_MISSING"), "{names:?}");
-        let missing = Some("Datei /etc/tls/keystore.p12 fehlt auf dem Rechner");
+        let missing = Some("file /etc/tls/keystore.p12 is missing on this machine");
         assert_eq!(skipped(&p, "SERVER_SSL_KEY_STORE"), missing, "{:?}", p.skipped);
         assert_eq!(skipped(&p, "-Dkeystore"), missing);
         assert_eq!(skipped(&p, "server.ssl.key-store"), missing);
         assert_eq!(skipped(&p, "a.store"), missing);
-        assert!(p.notes.iter().any(|n| n.about == "/etc/tls" && n.text == "Secret tls-unlesbar fehlt oder ist nicht lesbar"), "{:?}", p.notes);
+        assert!(p.notes.iter().any(|n| n.about == "/etc/tls" && n.text == "Secret tls-unreadable is missing or can't be read"), "{:?}", p.notes);
         assert_eq!(value(&p, "TRUST"), "/l/files/etc/certs/trust.jks");
         assert_eq!(value(&p, "CERT_DIR"), "/l/files/etc/certs/");
-        assert_eq!(value(&p, "SSL_RELATIVE"), "file:ssl/zertifikat.p12", "relative Pfade bleiben, wie sie sind");
+        assert_eq!(value(&p, "SSL_RELATIVE"), "file:ssl/certificate.p12", "relative paths stay as they are");
         assert_eq!(value(&p, "JAVA_TOOL_OPTIONS"), "-Dtrust=/l/files/etc/certs/trust.jks");
-        assert_eq!(skipped(&p, "-Duser.dir"), Some("gilt nur im Pod"));
+        assert_eq!(skipped(&p, "-Duser.dir"), Some("only applies in the pod"));
         let json: Value = serde_json::from_str(value(&p, "SPRING_APPLICATION_JSON")).unwrap();
         assert_eq!(
             json,
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn classpath_resources_are_not_paths() {
         let mut c = copies("/l", &["/ssl"], &["/ssl/a", "/ssl/b", "/ssl/c"]);
-        assert_eq!(c.rewrite("classpath:/ssl/zertifikat.p12").0, "classpath:/ssl/zertifikat.p12");
+        assert_eq!(c.rewrite("classpath:/ssl/certificate.p12").0, "classpath:/ssl/certificate.p12");
         assert_eq!(c.rewrite("classpath*:/ssl/a").0, "classpath*:/ssl/a");
         assert_eq!(c.rewrite("http://host:80/ssl/a").0, "http://host:80/ssl/a");
         assert!(c.referenced.is_empty());
@@ -382,12 +382,12 @@ mod tests {
 
     #[test]
     fn config_lines_pointing_to_missing_files_are_commented_out() {
-        let yml = "server:\n  ssl:\n    key-store: file:/etc/tls/keystore.p12\n    key-store-type: PKCS12\n# file:/etc/tls/alt\n";
+        let yml = "server:\n  ssl:\n    key-store: file:/etc/tls/keystore.p12\n    key-store-type: PKCS12\n# file:/etc/tls/old\n";
         assert_eq!(
-            comment_out(yml, &["/etc/tls/keystore.p12".to_string(), "/etc/tls/alt".to_string()]),
-            "server:\n  ssl:\n    # ocdeck: Datei fehlt auf dem Rechner: key-store: file:/etc/tls/keystore.p12\n    key-store-type: PKCS12\n# file:/etc/tls/alt\n"
+            comment_out(yml, &["/etc/tls/keystore.p12".to_string(), "/etc/tls/old".to_string()]),
+            "server:\n  ssl:\n    # ocdeck: file missing on this machine: key-store: file:/etc/tls/keystore.p12\n    key-store-type: PKCS12\n# file:/etc/tls/old\n"
         );
-        assert_eq!(comment_out("a=/x\r\nb=2", &["/x".to_string()]), "# ocdeck: Datei fehlt auf dem Rechner: a=/x\r\nb=2");
+        assert_eq!(comment_out("a=/x\r\nb=2", &["/x".to_string()]), "# ocdeck: file missing on this machine: a=/x\r\nb=2");
     }
 
     #[test]

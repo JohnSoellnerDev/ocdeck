@@ -1,13 +1,13 @@
-//! Forwards auf Adressen außerhalb, die nur vom Cluster aus erreichbar sind.
+//! Forwards to external addresses that can only be reached from the cluster.
 //!
-//! Der Weg führt über einen Pod. Hat der Pod `socat`, startet ocdeck dort einen Lauscher und
-//! leitet mit `oc port-forward` auf ihn weiter: zwei Prozesse für beliebig viele Verbindungen.
-//! Fehlt `socat`, lauscht ocdeck selbst auf dem lokalen Port und startet je Verbindung ein
-//! `oc exec`, das im Pod mit `bash` oder `nc` zur Adresse verbindet.
+//! The way leads through a pod. If the pod has `socat`, ocdeck starts a listener there and forwards
+//! to it with `oc port-forward`. That is two processes for any number of connections. Without
+//! `socat`, ocdeck listens on the local port itself and starts one `oc exec` per connection, which
+//! connects to the address with `bash` or `nc` in the pod.
 //!
-//! Die Adresse geht ohne Anführungszeichen in die Befehle für den Pod. Deshalb prüft `via_pod`
-//! sie vor jedem Versuch (`profiles::valid_host`): Eine von Hand geänderte Profildatei kommt an
-//! der Prüfung beim Speichern vorbei.
+//! The address goes into the commands for the pod without quotes. That is why `via_pod` checks it
+//! before every attempt (`profiles::valid_host`). A profile file changed by hand gets past the
+//! check on save.
 
 use std::{sync::Arc, time::Duration};
 
@@ -27,25 +27,25 @@ use crate::{
     Error, ErrorKind,
 };
 
-/// Werkzeug im Pod suchen und die Adresse einmal ansprechen; der Verbindungsversuch selbst ist kürzer begrenzt.
+/// Find the tool in the pod and contact the address once. The connection attempt itself has a shorter limit.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
-/// So lange darf der Verbindungsversuch im Pod dauern.
+/// How long the connection attempt in the pod may take.
 const CONNECT_SECS: u32 = 5;
-/// So lange darf `socat` im Pod brauchen, bis es lauscht.
+/// How long `socat` in the pod may take until it listens.
 const LISTENER_START: Duration = Duration::from_secs(8);
-/// Zeile, mit der der Lauscher im Pod meldet, dass er bereit ist.
+/// Line the listener in the pod prints when it is ready.
 const READY: &str = "ocdeck-listening";
-/// Hat der Client geschlossen, bekommt die Gegenseite noch so lange Zeit für den Rest ihrer Antwort.
+/// After the client closed, the other end gets this much time for the rest of its answer.
 const LINGER: Duration = Duration::from_secs(2);
 
 impl Supervisor {
-    /// Forward auf eine Adresse außerhalb: prüft, womit der Pod sie erreicht, und wählt danach den Weg.
+    /// Forward to an external address. Checks what the pod reaches it with and picks the way based on that.
     pub(super) async fn via_pod(&mut self, host: &str) -> Ended {
         if !valid_host(host) {
-            return Ended::Hopeless(format!("„{host}“ ist keine gültige Adresse"));
+            return Ended::Hopeless(format!("“{host}” is not a valid address"));
         }
         let Some(in_pod) = self.pod.clone() else {
-            return Ended::Hopeless(format!("Für {} ließ sich kein Pod bestimmen, über den die Verbindung laufen kann", self.spec.target));
+            return Ended::Hopeless(format!("No pod found for {} that the connection can go through", self.spec.target));
         };
         let tool = match self.probe(&in_pod, host).await {
             Ok(tool) => tool,
@@ -67,7 +67,7 @@ impl Supervisor {
         }
     }
 
-    /// Fragt den Pod, womit er die Adresse erreicht, und ob sie von dort aus antwortet.
+    /// Asks the pod what it reaches the address with, and whether the address answers from there.
     async fn probe(&mut self, pod: &PodContainer, host: &str) -> Result<Tool, Ended> {
         let (name, address) = (pod.pod(), format!("{host}:{}", self.spec.remote_port));
         let args = pod.exec(&[], &["sh", "-c", &probe_script(host, self.spec.remote_port)]);
@@ -79,27 +79,27 @@ impl Supervisor {
         let output = match self.halt.interruptible(ran).await? {
             Ok(output) => String::from_utf8_lossy(&output).into_owned(),
             Err(e) if no_shell && !is_hopeless(e.kind) => {
-                return Err(Ended::Hopeless(format!("In {name} gibt es keine Shell; über diesen Pod ist {address} nicht erreichbar")));
+                return Err(Ended::Hopeless(format!("{name} has no shell, so {address} can't be reached through this pod")));
             }
             Err(e) => return Err(e.into()),
         };
         let Some(probe) = parse_probe(&output) else {
-            return Err(Ended::Hopeless(format!("In {name} fehlen socat, bash und nc; über diesen Pod ist {address} nicht erreichbar")));
+            return Err(Ended::Hopeless(format!("{name} has none of socat, bash and nc, so {address} can't be reached through this pod")));
         };
         match probe.reachable {
             Ok(()) => Ok(probe.tool),
-            Err(why) => Err(Ended::Broken(format!("{address} ist von {name} aus nicht erreichbar: {why}"))),
+            Err(why) => Err(Ended::Broken(format!("{address} can't be reached from {name} ({why})"))),
         }
     }
 
-    /// Ohne socat: ocdeck lauscht selbst und reicht jede Verbindung über ein eigenes `oc exec` in den Pod.
+    /// Without socat, ocdeck listens itself and hands each connection into the pod through its own `oc exec`.
     async fn stream(&mut self, pod: &PodContainer, pipe: Pipe, host: &str) -> Ended {
         let (local, remote) = (self.spec.local_port, self.spec.remote_port);
         let mut listeners = match TcpListener::bind(("127.0.0.1", local)).await {
             Ok(l) => vec![l],
-            Err(e) => return Ended::Broken(format!("Port {local} lässt sich nicht öffnen: {e}")),
+            Err(e) => return Ended::Broken(format!("Can't open port {local}: {e}")),
         };
-        // Wie `oc port-forward` auch auf ::1 lauschen, wo es das gibt.
+        // Like `oc port-forward`, also listen on ::1 where it exists.
         if let Ok(l) = TcpListener::bind(("::1", local)).await {
             listeners.push(l);
         }
@@ -113,7 +113,7 @@ impl Supervisor {
                 ended = self.halt.interrupted() => return ended,
                 message = &mut serving => return Ended::Broken(message),
                 Some(problem) = problems.recv() => {
-                    // Ist der Pod weg, ohne dass der Beobachter es gemeldet hat, wird neu ausgesucht.
+                    // If the pod is gone without the watcher reporting it, pick a pod again.
                     if is_hopeless(problem.kind) || problem.kind == ErrorKind::NotFound {
                         return problem.into();
                     }
@@ -124,23 +124,23 @@ impl Supervisor {
     }
 }
 
-/// `socat` im Pod, gestartet über `oc exec`. Es lauscht nur auf dem 127.0.0.1 des Pods.
+/// `socat` in the pod, started through `oc exec`. It only listens on the pod's 127.0.0.1.
 pub(super) struct PodListener {
     child: Child,
-    /// Solange die Eingabe offen ist, läuft der Lauscher im Pod.
+    /// While the input is open, the listener in the pod runs.
     stdin: Option<ChildStdin>,
-    /// Bleibt offen, damit `oc` nicht an einer geschlossenen Ausgabe scheitert.
+    /// Stays open so `oc` doesn't fail on a closed output.
     _out: Lines<BufReader<ChildStdout>>,
     err: Lines<BufReader<ChildStderr>>,
     port: u16,
-    /// `host:port`, wohin socat weiterreicht.
+    /// `host:port` that socat passes on to.
     address: String,
-    /// Der Eintrag im Befehlsprotokoll; er endet mit dem Lauscher.
+    /// The entry in the command log. It ends with the listener.
     _entry: LogEntry,
 }
 
 impl PodListener {
-    /// Schließt die Eingabe, worauf sich der Lauscher im Pod selbst beendet, und räumt `oc exec` ab.
+    /// Closes the input, so the listener in the pod ends itself, and cleans up `oc exec`.
     async fn stop(mut self) {
         drop(self.stdin.take());
         if tokio::time::timeout(Duration::from_millis(1500), self.child.wait()).await.is_err() {
@@ -149,8 +149,8 @@ impl PodListener {
     }
 }
 
-/// Nächstes Problem, das der Lauscher meldet: Eine Verbindung zur Adresse kam nicht zustande.
-/// `None`, sobald er beendet ist. Ohne Lauscher kommt nie etwas.
+/// Next problem the listener reports, that is a connection to the address that failed.
+/// `None` once it ended. Without a listener nothing ever comes.
 pub(super) async fn listener_problem(listener: &mut Option<&mut PodListener>) -> Option<String> {
     let Some(l) = listener else { return std::future::pending().await };
     loop {
@@ -161,16 +161,16 @@ pub(super) async fn listener_problem(listener: &mut Option<&mut PodListener>) ->
     }
 }
 
-/// Startet `socat` im Pod, das an `host:port` weiterreicht, und wartet, bis es lauscht. Ist der
-/// gewürfelte Port dort belegt, kommt der nächste dran.
+/// Starts `socat` in the pod, passing on to `host:port`, and waits until it listens. If the random
+/// port is taken there, the next one is tried.
 async fn start_listener(oc: &Oc, pod: &PodContainer, host: &str, port: u16) -> Result<PodListener, Error> {
     for _ in 0..3 {
         let listen = random_port();
         let script = listener_script(listen, host, port);
         let (mut child, mut entry) = oc.start(&pod.exec(&["-i"], &["sh", "-c", &script]), with_stdin)?;
         let stdin = child.stdin.take();
-        let mut out = BufReader::new(child.stdout.take().expect("stdout ist umgeleitet")).lines();
-        let stderr = child.stderr.take().expect("stderr ist umgeleitet");
+        let mut out = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
+        let stderr = child.stderr.take().expect("stderr is piped");
         let ready = tokio::time::timeout(LISTENER_START, async {
             while let Ok(Some(line)) = out.next_line().await {
                 if line.trim() == READY {
@@ -185,30 +185,30 @@ async fn start_listener(oc: &Oc, pod: &PodContainer, host: &str, port: u16) -> R
             let (err, address) = (BufReader::new(stderr).lines(), format!("{host}:{port}"));
             return Ok(PodListener { child, stdin, _out: out, err, port: listen, address, _entry: entry });
         }
-        // Nicht gestartet: Der Grund steht in der Fehlerausgabe.
+        // Not started. The reason is in the error output.
         drop(stdin);
         let _ = child.kill().await;
         let text = Stderr::drain(stderr).text().await;
-        let cause = explain_or(&text, Error::other("keine Rückmeldung"));
-        let message = format!("socat ließ sich im Pod nicht starten: {cause}");
+        let cause = explain_or(&text, Error::other("no response"));
+        let message = format!("socat would not start in the pod: {cause}");
         entry.finish(None, Some(message.clone()));
         if !text.contains("Address already in use") {
             return Err(Error::new(cause.kind, message));
         }
     }
-    Err(Error::other("Im Pod war kein Port für socat frei"))
+    Err(Error::other("No port was free for socat in the pod"))
 }
 
-/// Womit der Pod die Verbindung nach außen aufbaut.
+/// What the pod builds the connection to the outside with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
-    /// Ein Lauscher im Pod für alle Verbindungen (`listener_script`).
+    /// One listener in the pod for all connections (`listener_script`).
     Socat,
-    /// Je Verbindung ein eigenes `oc exec` (`stream_command`).
+    /// One `oc exec` per connection (`stream_command`).
     Pipe(Pipe),
 }
 
-/// Was im Pod eine einzelne Verbindung durchreicht.
+/// What passes a single connection through in the pod.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pipe {
     Bash,
@@ -218,13 +218,13 @@ enum Pipe {
 #[derive(Debug, PartialEq, Eq)]
 struct Probe {
     tool: Tool,
-    /// `Err` nennt den Grund, warum die Adresse vom Pod aus nicht erreichbar ist.
+    /// `Err` names the reason why the address can't be reached from the pod.
     reachable: Result<(), String>,
 }
 
-/// Findet heraus, welches Werkzeug der Pod hat, und versucht damit gleich eine Verbindung.
-/// Die Ausgabe wertet `parse_probe` aus. `nc` wird nicht probiert: Seine Varianten verstehen
-/// keine gemeinsame Option dafür.
+/// Finds out which tool the pod has and tries a connection with it right away.
+/// `parse_probe` reads the output. `nc` is not tried, because its variants share no option
+/// for that.
 fn probe_script(host: &str, port: u16) -> String {
     format!(
         "if command -v socat >/dev/null 2>&1; then echo tool=socat; \
@@ -238,7 +238,7 @@ fn probe_script(host: &str, port: u16) -> String {
     )
 }
 
-/// `None`: Im Pod gibt es keines der Werkzeuge.
+/// `None` means the pod has none of the tools.
 fn parse_probe(output: &str) -> Option<Probe> {
     let mut tool = None;
     let mut ok = false;
@@ -258,24 +258,24 @@ fn parse_probe(output: &str) -> Option<Probe> {
     Some(Probe { tool, reachable })
 }
 
-/// Macht aus der Fehlerausgabe von socat, bash oder nc einen kurzen Grund.
+/// Turns the error output of socat, bash or nc into a short reason.
 fn reason(text: &str) -> String {
     let t = text.to_lowercase();
     let known = if t.contains("refused") {
-        "Verbindung abgelehnt"
+        "connection refused"
     } else if ["not resolve", "not known", "name resolution", "bad address", "nodename nor servname"].iter().any(|p| t.contains(p)) {
-        "Name nicht auflösbar"
+        "name can't be resolved"
     } else if t.contains("no route") || t.contains("unreachable") {
-        "kein Weg dorthin"
+        "no route to host"
     } else if t.trim().is_empty() || t.contains("timed out") || t.contains("timeout") {
-        "keine Antwort"
+        "no answer"
     } else {
         ""
     };
     if !known.is_empty() {
         return known.to_string();
     }
-    // Unbekannte Meldung: die letzte Zeile, ohne den Vorspann von socat ("2026/11/17 07:56:45 socat[50] E ").
+    // Unknown message. Take the last line, without socat's prefix ("2026/11/17 07:56:45 socat[50] E ").
     let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).next_back().unwrap_or_default();
     match last.split_once("] ") {
         Some((head, rest)) if head.contains("socat[") => rest.trim_start_matches(['E', 'W', ' ']).to_string(),
@@ -283,14 +283,14 @@ fn reason(text: &str) -> String {
     }
 }
 
-/// Port für den Lauscher im Pod. Zufällig, damit ein liegengebliebener Lauscher den nächsten Start nicht blockiert.
+/// Port for the listener in the pod. Random, so a listener left behind doesn't block the next start.
 fn random_port() -> u16 {
     20000 + (uuid::Uuid::new_v4().as_u128() % 40000) as u16
 }
 
-/// Lauscher im Pod, nur auf dessen 127.0.0.1. Er endet, sobald die Eingabe von `oc exec` schließt,
-/// also auch dann, wenn ocdeck oder `oc` hart beendet werden. Die Eingabe liegt dafür auf einem
-/// eigenen Deskriptor: Hintergrundprozesse einer Shell lesen sonst aus /dev/null.
+/// Listener in the pod, only on its 127.0.0.1. It ends as soon as the input of `oc exec` closes,
+/// so also when ocdeck or `oc` are killed. For that the input sits on its own descriptor, because
+/// background processes of a shell otherwise read from /dev/null.
 fn listener_script(listen: u16, host: &str, port: u16) -> String {
     format!(
         "socat TCP-LISTEN:{listen},bind=127.0.0.1,reuseaddr,fork TCP:{host}:{port} & p=$!; \
@@ -299,11 +299,11 @@ fn listener_script(listen: u16, host: &str, port: u16) -> String {
     )
 }
 
-/// Befehl im Pod, der Ein- und Ausgabe von `oc exec` mit der Adresse verbindet.
+/// Command in the pod that connects the input and output of `oc exec` with the address.
 fn stream_command(pipe: Pipe, host: &str, port: u16) -> Vec<String> {
     match pipe {
         Pipe::Nc => vec!["nc".into(), host.into(), port.to_string()],
-        // `dd` statt `cat`: Das `cat` von busybox hält das Ende der Daten zurück, solange die Verbindung offen ist.
+        // `dd` instead of `cat`, because busybox's `cat` holds back the end of the data while the connection is open.
         Pipe::Bash => vec![
             "bash".into(),
             "-c".into(),
@@ -315,9 +315,9 @@ fn stream_command(pipe: Pipe, host: &str, port: u16) -> Vec<String> {
     }
 }
 
-/// Nimmt Verbindungen auf den lokalen Ports an und reicht jede über ein eigenes `oc exec` in den Pod.
-/// Was beim Weiterreichen einer Verbindung schiefgeht, kommt über `problems`. Läuft, bis das
-/// Annehmen scheitert; wer die Aufgabe fallen lässt, beendet auch alle Verbindungen.
+/// Accepts connections on the local ports and hands each into the pod through its own `oc exec`.
+/// What goes wrong while passing a connection on comes through `problems`. Runs until accepting
+/// fails. Dropping the task also ends all connections.
 async fn serve(listeners: Vec<TcpListener>, oc: Arc<Oc>, args: Vec<String>, problems: mpsc::UnboundedSender<Error>) -> String {
     let (accepted_tx, mut accepted) = mpsc::unbounded_channel::<std::io::Result<TcpStream>>();
     let mut tasks = JoinSet::new();
@@ -340,16 +340,16 @@ async fn serve(listeners: Vec<TcpListener>, oc: Arc<Oc>, args: Vec<String>, prob
                 Some(Ok(socket)) => {
                     tasks.spawn(pump(oc.clone(), args.clone(), socket, problems.clone()));
                 }
-                Some(Err(e)) => return format!("Der lokale Port nimmt keine Verbindungen mehr an: {e}"),
-                None => return "Der lokale Port wurde geschlossen".to_string(),
+                Some(Err(e)) => return format!("The local port no longer accepts connections: {e}"),
+                None => return "The local port was closed".to_string(),
             },
-            // Fertige Verbindungen abräumen, damit die Liste nicht wächst.
+            // Clean up finished connections so the list doesn't grow.
             Some(_) = tasks.join_next() => {}
         }
     }
 }
 
-/// Eine Verbindung: lokale Daten in die Eingabe von `oc exec`, dessen Ausgabe zurück.
+/// One connection. Local data goes into the input of `oc exec`, its output comes back.
 async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc::UnboundedSender<Error>) {
     let (mut child, mut entry) = match oc.start(&args, with_stdin) {
         Ok(started) => started,
@@ -359,14 +359,14 @@ async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc:
         }
     };
     let _ = socket.set_nodelay(true);
-    let mut to_pod = child.stdin.take().expect("stdin ist umgeleitet");
-    let mut from_pod = child.stdout.take().expect("stdout ist umgeleitet");
-    let mut stderr = Stderr::drain(child.stderr.take().expect("stderr ist umgeleitet"));
+    let mut to_pod = child.stdin.take().expect("stdin is piped");
+    let mut from_pod = child.stdout.take().expect("stdout is piped");
+    let mut stderr = Stderr::drain(child.stderr.take().expect("stderr is piped"));
     let (mut from_client, mut to_client) = socket.into_split();
 
     let up = async move {
         let _ = tokio::io::copy(&mut from_client, &mut to_pod).await;
-        // Fallenlassen schließt die Eingabe: Der Pod erfährt so, dass vom Client nichts mehr kommt.
+        // Dropping it closes the input. That tells the pod nothing more comes from the client.
     };
     let down = async move {
         let _ = tokio::io::copy(&mut from_pod, &mut to_client).await;
@@ -377,18 +377,18 @@ async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc:
         _ = &mut down => true,
         _ = up => tokio::time::timeout(LINGER, &mut down).await.is_ok(),
     };
-    // Hat der Pod die Verbindung beendet, folgt das Ende von `oc` samt Fehlercode gleich nach; so lange warten.
+    // If the pod ended the connection, the end of `oc` with its exit code follows right after. Wait that long.
     let ended_alone = ended_by_pod && tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_ok();
     if !ended_alone {
         let _ = child.start_kill();
     }
     let code = child.wait().await.ok().and_then(|s| s.code());
     let text = stderr.text().await;
-    // `oc` hängt bei jedem Fehler im Pod eine eigene Zeile an; die eigentliche Ursache steht davor.
+    // `oc` adds a line of its own for every error in the pod. The real cause comes before it.
     let cause: Vec<&str> =
         text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("command terminated with exit code")).collect();
     let failed = ended_alone && code.is_some_and(|c| c != 0);
-    let error = failed.then(|| if cause.is_empty() { "Verbindung kam nicht zustande".to_string() } else { reason(&cause.join("\n")) });
+    let error = failed.then(|| if cause.is_empty() { "The connection failed".to_string() } else { reason(&cause.join("\n")) });
     entry.finish(code, error.clone());
     if let Some(message) = error {
         let _ = problems.send(Error::new(classify(&text), message));
@@ -405,10 +405,10 @@ mod tests {
     fn the_probe_tells_tool_and_reachability() {
         assert_eq!(parse_probe("tool=socat\nreach=ok\n"), Some(Probe { tool: Tool::Socat, reachable: Ok(()) }));
         let refused = "tool=bash\nbash: connect: Connection refused\nbash: line 1: /dev/tcp/10.0.0.9/1521: Connection refused\n";
-        assert_eq!(parse_probe(refused), Some(Probe { tool: Tool::Pipe(Pipe::Bash), reachable: Err("Verbindung abgelehnt".into()) }));
-        // Von `timeout` abgebrochen: keine Meldung, also keine Antwort.
-        assert_eq!(parse_probe("tool=bash\n").unwrap().reachable, Err("keine Antwort".into()));
-        // nc wird nicht probiert und gilt deshalb als brauchbar.
+        assert_eq!(parse_probe(refused), Some(Probe { tool: Tool::Pipe(Pipe::Bash), reachable: Err("connection refused".into()) }));
+        // Cancelled by `timeout`. No message, so no answer.
+        assert_eq!(parse_probe("tool=bash\n").unwrap().reachable, Err("no answer".into()));
+        // nc is not tried and so counts as usable.
         assert_eq!(parse_probe("tool=nc\n"), Some(Probe { tool: Tool::Pipe(Pipe::Nc), reachable: Ok(()) }));
         assert_eq!(parse_probe("tool=none\n"), None);
         assert_eq!(parse_probe(""), None);
@@ -418,13 +418,13 @@ mod tests {
     fn error_texts_become_a_short_reason() {
         let timed_out = "2026/11/17 07:56:45 socat[50] W connecting to AF=2 10.96.211.102:7999: Operation timed out\n\
                          2026/11/17 07:56:45 socat[50] E TCP:10.96.211.102:7999: Operation in progress";
-        assert_eq!(reason(timed_out), "keine Antwort");
-        assert_eq!(reason("2026/11/17 07:56:45 socat[56] E _xioopen_ipapp_prepare(node=\"x.invalid\"): Name does not resolve"), "Name nicht auflösbar");
-        assert_eq!(reason("nc: can't connect to remote host (10.0.0.9): Connection refused"), "Verbindung abgelehnt");
-        assert_eq!(reason("nc: bad address 'x.invalid'"), "Name nicht auflösbar");
-        assert_eq!(reason("bash: connect: No route to host"), "kein Weg dorthin");
+        assert_eq!(reason(timed_out), "no answer");
+        assert_eq!(reason("2026/11/17 07:56:45 socat[56] E _xioopen_ipapp_prepare(node=\"x.invalid\"): Name does not resolve"), "name can't be resolved");
+        assert_eq!(reason("nc: can't connect to remote host (10.0.0.9): Connection refused"), "connection refused");
+        assert_eq!(reason("nc: bad address 'x.invalid'"), "name can't be resolved");
+        assert_eq!(reason("bash: connect: No route to host"), "no route to host");
         assert_eq!(reason("2026/11/17 07:56:45 socat[9] E something new"), "something new");
-        assert_eq!(reason("völlig unbekannt"), "völlig unbekannt");
+        assert_eq!(reason("entirely unknown"), "entirely unknown");
     }
 
     #[test]
@@ -440,11 +440,11 @@ mod tests {
         }
     }
 
-    // Die beiden folgenden Tests brauchen `cat` und `sh`; die gibt es auf Windows nicht verlässlich.
+    // The two tests below need `cat` and `sh`. Windows doesn't reliably have them.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_connection_is_handed_to_the_command_and_back() {
-        // Statt `oc exec` läuft hier `cat`: Was hineingeht, kommt unverändert zurück.
+        // `cat` runs here instead of `oc exec`. What goes in comes back unchanged.
         let (events, _) = tokio::sync::broadcast::channel(16);
         let oc = Arc::new(Oc::new("cat".into(), events));
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -460,14 +460,14 @@ mod tests {
         client.read_to_end(&mut back).await.unwrap();
         assert_eq!(back.len(), payload.len());
         assert!(back == payload);
-        assert!(seen.try_recv().is_err(), "eine saubere Verbindung meldet kein Problem");
+        assert!(seen.try_recv().is_err(), "a clean connection reports no problem");
         server.abort();
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_command_that_fails_is_reported_with_its_reason() {
-        // `sh -c` steht für ein `oc exec`, dessen Befehl im Pod die Adresse nicht erreicht.
+        // `sh -c` stands for an `oc exec` whose command in the pod doesn't reach the address.
         let (events, _) = tokio::sync::broadcast::channel(16);
         let oc = Arc::new(Oc::new("sh".into(), events));
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -482,7 +482,7 @@ mod tests {
         client.read_to_end(&mut back).await.unwrap();
         assert!(back.is_empty());
         let problem = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap().unwrap();
-        assert_eq!(problem.message, "Verbindung abgelehnt");
+        assert_eq!(problem.message, "connection refused");
         server.abort();
     }
 }

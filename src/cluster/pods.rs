@@ -1,4 +1,4 @@
-//! Pods: ihr Zustand wie in `oc get pods`, ihre Container und Ereignisse, und sie löschen.
+//! Pods. Their state as in `oc get pods`, their containers and events, and deleting them.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -10,7 +10,7 @@ use crate::{
     Error,
 };
 
-/// Wie die Oberfläche einen Zustand einfärbt.
+/// How the UI colors a state.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -19,13 +19,13 @@ pub enum Severity {
     Error,
 }
 
-/// Die Spalten STATUS, READY und RESTARTS von `oc get pods`.
+/// The columns STATUS, READY and RESTARTS of `oc get pods`.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct PodState {
     /// Running, CrashLoopBackOff, Init:0/1 ...
     pub status: String,
     pub severity: Severity,
-    /// Bereite Container von allen, etwa "1/2".
+    /// Ready containers out of all, for example "1/2".
     pub ready: String,
     pub restarts: u64,
 }
@@ -37,7 +37,7 @@ pub struct PodInfo {
     pub state: PodState,
     pub created: Option<String>,
     pub images: Vec<String>,
-    /// Name des Deployments/StatefulSets, zu dem der Pod gehört.
+    /// Name of the Deployment or StatefulSet the pod belongs to.
     pub workload: Option<String>,
 }
 
@@ -56,15 +56,15 @@ pub struct ContainerDetail {
     pub init: bool,
     pub ready: bool,
     pub restarts: u64,
-    /// Lesbarer Zustand, z. B. "läuft" oder "wartet: CrashLoopBackOff".
+    /// Readable state, for example "running" or "waiting: CrashLoopBackOff".
     pub state: String,
-    /// In Ordnung ist ein Container, der läuft oder regulär fertig ist.
+    /// A container is fine when it runs or finished normally.
     pub severity: Severity,
-    /// Wie der vorherige Lauf dieses Containers endete.
+    /// How the previous run of this container ended.
     pub last: Option<Termination>,
 }
 
-/// Ein Pod mit allem, was die Liste zeigt, und seinen Containern.
+/// A pod with everything the list shows, and its containers.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct PodDetail {
     #[serde(flatten)]
@@ -101,7 +101,7 @@ fn pod_state(pod: &Value) -> PodState {
         if i64_at(c, "/state/terminated/exitCode") == Some(0) {
             continue;
         }
-        // Sidecars (restartPolicy Always) laufen dauerhaft weiter und zählen nicht als "noch am Initialisieren".
+        // Sidecars (restartPolicy Always) keep running and don't count as "still initializing".
         if c.pointer("/state/running").is_some() && is_true(c, "/started") {
             continue;
         }
@@ -125,7 +125,7 @@ fn pod_state(pod: &Value) -> PodState {
     let mut ready = 0;
     let mut restarts = 0;
     let mut has_running = false;
-    // Rückwärts wie `kubectl get pods`: Der Grund des ersten Containers überschreibt die der übrigen.
+    // Backwards like `kubectl get pods`. The reason of the first container overrides those of the others.
     for c in containers.iter().rev() {
         restarts += u64_at(c, "/restartCount").unwrap_or(0);
         let is_ready = is_true(c, "/ready");
@@ -162,24 +162,24 @@ fn severity(status: &str, all_ready: bool) -> Severity {
     }
 }
 
-/// Wie ein Zustand oder Grund (`Completed`, `CrashLoopBackOff` …) eingefärbt wird, ohne zu wissen,
-/// ob alle Container bereit sind.
+/// How a state or reason (`Completed`, `CrashLoopBackOff` …) is colored, without knowing whether
+/// all containers are ready.
 fn reason_severity(reason: &str) -> Severity {
     match reason {
         "Completed" | "Succeeded" => Severity::Ok,
         "Running" | "Pending" | "ContainerCreating" | "PodInitializing" | "Terminating" | "NotReady" => Severity::Warn,
-        // Init:0/1 wartet nur auf die Init-Container; Init:Error und Init:CrashLoopBackOff sind Fehler.
+        // Init:0/1 only waits for the init containers. Init:Error and Init:CrashLoopBackOff are errors.
         s if s.strip_prefix("Init:").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) => Severity::Warn,
         _ => Severity::Error,
     }
 }
 
-/// Aus dem Besitzer des Pods den Namen des Deployments/StatefulSets ableiten.
+/// Derives the name of the Deployment or StatefulSet from the pod's owner.
 fn owner_workload(pod: &Value) -> Option<String> {
     let owner = list(pod, "/metadata/ownerReferences").next()?;
     let name = text(owner, "/name")?;
     match str_at(owner, "/kind") {
-        // ReplicaSets heißen "<deployment>-<hash>".
+        // ReplicaSets are named "<deployment>-<hash>".
         Some("ReplicaSet" | "ReplicationController") => Some(name.rsplit_once('-').map(|(base, _)| base.to_string()).unwrap_or(name)),
         _ => Some(name),
     }
@@ -203,34 +203,34 @@ fn parse_pods(v: &Value) -> Vec<PodInfo> {
 
 fn termination(t: &Value) -> Termination {
     Termination {
-        reason: text(t, "/reason").filter(|r| !r.is_empty()).unwrap_or_else(|| "Beendet".into()),
+        reason: text(t, "/reason").filter(|r| !r.is_empty()).unwrap_or_else(|| "Terminated".into()),
         exit_code: i64_at(t, "/exitCode"),
         finished: text(t, "/finishedAt"),
         message: str_at(t, "/message").map(str::trim).filter(|m| !m.is_empty()).map(str::to_string),
     }
 }
 
-/// Der Zustand eines Containers zum Anzeigen und wie er eingefärbt wird.
+/// The state of a container for display, and how it is colored.
 fn container_state(c: &Value) -> (String, Severity) {
     if c.pointer("/state/running").is_some() {
-        ("läuft".into(), Severity::Ok)
+        ("running".into(), Severity::Ok)
     } else if let Some(w) = c.pointer("/state/waiting") {
-        let reason = str_at(w, "/reason").unwrap_or("unbekannt");
-        (format!("wartet: {reason}"), reason_severity(reason))
+        let reason = str_at(w, "/reason").unwrap_or("unknown");
+        (format!("waiting: {reason}"), reason_severity(reason))
     } else if let Some(t) = c.pointer("/state/terminated") {
         let reason = termination(t).reason;
-        (format!("beendet: {reason}"), reason_severity(&reason))
+        (format!("terminated: {reason}"), reason_severity(&reason))
     } else {
-        ("unbekannt".into(), Severity::Warn)
+        ("unknown".into(), Severity::Warn)
     }
 }
 
-/// Ein Pod (Ausgabe von `oc get pod NAME -o json`) mit seinen Containern, auch denen, die noch nicht
-/// gestartet sind.
+/// A pod (output of `oc get pod NAME -o json`) with its containers, also those that haven't
+/// started yet.
 fn pod_detail(p: &Value) -> PodDetail {
     let containers = kube::containers(p)
         .map(|c| {
-            let (state, severity) = c.status.map_or_else(|| ("noch nicht gestartet".into(), Severity::Warn), container_state);
+            let (state, severity) = c.status.map_or_else(|| ("not started yet".into(), Severity::Warn), container_state);
             ContainerDetail {
                 name: c.name.to_string(),
                 image: c.image().to_string(),
@@ -246,7 +246,7 @@ fn pod_detail(p: &Value) -> PodDetail {
     PodDetail { pod: pod_info(p), node: text(p, "/spec/nodeName"), containers }
 }
 
-/// Ereignisse, neueste zuerst, höchstens 40.
+/// Events, newest first, at most 40.
 fn parse_events(v: &Value) -> Vec<EventInfo> {
     let mut out: Vec<EventInfo> = items(v)
         .map(|e| EventInfo {
@@ -269,24 +269,24 @@ pub async fn pods(oc: &Oc, context: &str, namespace: &str) -> Result<Vec<PodInfo
     Ok(parse_pods(&kube::get_json(oc, context, namespace, &["pods"]).await?))
 }
 
-/// Löscht einen Pod. Auf sein Ende wartet ocdeck nicht: Das kann bis zum Ablauf der Gnadenfrist dauern.
+/// Deletes a pod. ocdeck doesn't wait for it to end, because that can take until the grace period runs out.
 pub async fn delete_pod(oc: &Oc, pod: &PodContainer) -> Result<(), Error> {
     oc.run(&Oc::in_namespace(pod.context(), pod.namespace(), &["delete", "pod", pod.pod()], &["--wait=false"])).await.map(|_| ())
 }
 
-/// Details, Ereignisse und Diagnose eines Pods. Lassen sich die Ereignisse nicht lesen (etwa ohne
-/// Recht dazu), bleibt deren Liste leer.
+/// Details, events and diagnosis of a pod. If the events can't be read (for example without the
+/// right to), their list stays empty.
 pub async fn pod_report(oc: &Oc, pod: &PodContainer) -> Result<PodReport, Error> {
     let raw = kube::get_json(oc, pod.context(), pod.namespace(), &["pod", pod.pod()]).await?;
     let events = pod_events(oc, pod, str_at(&raw, "/metadata/uid")).await.unwrap_or_default();
     Ok(PodReport { pod: pod_detail(&raw), diagnosis: diagnose::pod(&raw, &events), events })
 }
 
-/// Ereignisse eines Pods. Mit `uid` nur die dieses Pods, nicht die eines gleichnamigen Vorgängers
-/// (StatefulSet-Pods heißen nach einem Neustart wieder gleich).
+/// Events of a pod. With `uid`, only those of this pod, not those of an earlier pod with the same
+/// name (StatefulSet pods keep their name after a restart).
 async fn pod_events(oc: &Oc, pod: &PodContainer, uid: Option<&str>) -> Result<Vec<EventInfo>, Error> {
     let mut field = format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={}", pod.pod());
-    // Die UID steht im Field-Selector: Ein Komma oder `=` darin hängte eine weitere Bedingung an.
+    // The UID goes into the field selector. A comma or `=` in it would add another condition.
     if let Some(uid) = uid.filter(|u| !u.is_empty() && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
         field.push_str(&format!(",involvedObject.uid={uid}"));
     }
@@ -320,7 +320,7 @@ mod tests {
         let p = only(pod(json!({"phase": "Running", "containerStatuses": [
             {"ready": true, "restartCount": 1, "state": {"running": {"startedAt": "x"}}}]})));
         assert_eq!(p.state, state("Running", Severity::Ok, "1/1", 1));
-        // Die Oberfläche liest den Zustand als Felder des Pods.
+        // The UI reads the state as fields of the pod.
         let wire = serde_json::to_value(&p).unwrap();
         assert_eq!((&wire["severity"], &wire["ready"]), (&json!("ok"), &json!("1/1")));
         assert_eq!(p.workload.as_deref(), Some("payment-api"));
@@ -379,7 +379,7 @@ mod tests {
                 "containerStatuses": [{"name": "worker", "ready": false, "restartCount": 7,
                     "state": {"waiting": {"reason": "CrashLoopBackOff"}},
                     "lastState": {"terminated": {"exitCode": 1, "reason": "Error", "finishedAt": "2026-11-13T11:40:57Z",
-                        "message": " SMTP_HOST fehlt\n"}}}]}
+                        "message": " SMTP_HOST missing\n"}}}]}
         });
         let d = pod_detail(&json);
         assert_eq!(d.pod.state, state("CrashLoopBackOff", Severity::Error, "0/1", 7));
@@ -387,11 +387,11 @@ mod tests {
         assert_eq!(d.containers.len(), 2);
         let migrate = &d.containers[0];
         assert!(migrate.init);
-        assert_eq!((migrate.state.as_str(), migrate.severity), ("beendet: Completed", Severity::Ok));
+        assert_eq!((migrate.state.as_str(), migrate.severity), ("terminated: Completed", Severity::Ok));
         let worker = &d.containers[1];
-        assert_eq!((worker.state.as_str(), worker.severity), ("wartet: CrashLoopBackOff", Severity::Error));
+        assert_eq!((worker.state.as_str(), worker.severity), ("waiting: CrashLoopBackOff", Severity::Error));
         let last = worker.last.as_ref().unwrap();
-        assert_eq!((last.reason.as_str(), last.exit_code, last.message.as_deref()), ("Error", Some(1), Some("SMTP_HOST fehlt")));
+        assert_eq!((last.reason.as_str(), last.exit_code, last.message.as_deref()), ("Error", Some(1), Some("SMTP_HOST missing")));
     }
 
     #[test]

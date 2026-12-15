@@ -1,9 +1,9 @@
-//! ocdeck als eigenes Fenster mit Icon in der Menüleiste.
+//! ocdeck in its own window with an icon in the menu bar.
 //!
-//! Die Hülle enthält keine eigene Logik. Sie startet den Kern im selben Prozess (oder hängt
-//! sich an ein schon laufendes ocdeck), zeigt dessen Oberfläche in einem Fenster und bietet
-//! in der Menüleiste die Profile zum An- und Ausschalten an. Alles läuft über dieselbe
-//! lokale Schnittstelle wie im Browser.
+//! The desktop app has no logic of its own. It starts the core in the same process (or attaches
+//! to an ocdeck that is already running), shows its UI in a window and offers the profiles in
+//! the menu bar to switch on and off. Everything goes through the same local interface as in the
+//! browser.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -19,12 +19,12 @@ use tauri::{
 
 struct Core {
     runtime: Runtime,
-    /// Der Kern, falls ihn diese Hülle selbst gestartet hat. Ein fremdes ocdeck läuft beim Beenden weiter.
+    /// The core, if this desktop app started it itself. An ocdeck started elsewhere keeps running on quit.
     own: Mutex<Option<ocdeck::Instance>>,
     tokio: tokio::runtime::Handle,
 }
 
-/// Ein Profil im Menü.
+/// A profile in the menu.
 #[derive(Clone, PartialEq)]
 struct Entry {
     id: String,
@@ -48,8 +48,8 @@ fn build_menu(app: &AppHandle, entries: &[Entry]) -> tauri::Result<Menu<Wry>> {
     if !entries.is_empty() {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
     }
-    menu.append(&MenuItem::with_id(app, "open", "ocdeck öffnen", true, None::<&str>)?)?;
-    menu.append(&MenuItem::with_id(app, "quit", "Beenden", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "open", "Open ocdeck", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?)?;
     Ok(menu)
 }
 
@@ -77,7 +77,7 @@ fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
-/// Programme, die aus dem Finder starten, erben den PATH der Shell nicht. Die üblichen Orte für `oc` kommen dazu.
+/// Programs started from the Finder don't inherit the shell's PATH. The usual places for `oc` are added.
 fn extend_path() {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -96,11 +96,11 @@ fn extend_path() {
 
 fn main() {
     extend_path();
-    let tokio = tokio::runtime::Runtime::new().expect("Die Laufzeit lässt sich nicht starten");
+    let tokio = tokio::runtime::Runtime::new().expect("The runtime can't be started");
 
     let started = tokio.block_on(async {
         let options = ocdeck::Options::from_env()?;
-        // Läuft schon ein ocdeck (etwa durch `ocdeck up`), zeigt das Fenster einfach dieses.
+        // If an ocdeck is already running (from `ocdeck up`, for example), the window shows that one.
         if let Some(rt) = runtime::running(&options.config_dir).await {
             return Ok((rt, None));
         }
@@ -119,14 +119,14 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(core)
         .setup(move |app| {
-            // `shell=app` sagt der Oberfläche, dass Links über ocdeck geöffnet werden müssen.
+            // `shell=app` tells the UI that links must be opened through ocdeck.
             let url = format!("{}&shell=app", rt.url());
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse().expect("gültige Adresse")))
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse().expect("valid address")))
                 .title("ocdeck")
                 .inner_size(1240.0, 800.0)
                 .min_inner_size(860.0, 560.0)
                 .build()?;
-            // Schließen blendet das Fenster nur aus; die Forwards laufen weiter, das Icon bleibt.
+            // Closing only hides the window. The forwards keep running and the icon stays.
             let hidden = window.clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::CloseRequested { api, .. } = event {
@@ -145,7 +145,7 @@ fn main() {
                 .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
                 .build(app)?;
 
-            // Das Menü folgt dem Zustand: neue Profile erscheinen, laufende bekommen ihren Haken.
+            // The menu follows the state. New profiles appear, and running ones get their check mark.
             let watched = rt.clone();
             app.state::<Core>().tokio.spawn(async move {
                 let mut shown: Option<Vec<Entry>> = None;
@@ -167,7 +167,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Das Fenster lässt sich nicht öffnen");
+        .expect("The window can't be opened");
 
     app.run(|app, event| match event {
         RunEvent::Exit => {
@@ -177,7 +177,7 @@ fn main() {
                 core.tokio.block_on(instance.shutdown());
             }
         }
-        // Klick auf das Dock-Icon holt das ausgeblendete Fenster zurück.
+        // A click on the Dock icon brings the hidden window back.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_window(app),
         _ => {}

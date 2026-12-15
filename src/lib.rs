@@ -1,4 +1,4 @@
-//! ocdeck als Bibliothek: der Kern, den das Programm und die Fenster-Hülle gemeinsam nutzen.
+//! ocdeck as a library, the core that the program and the desktop app share.
 
 mod actuator;
 mod app;
@@ -40,23 +40,23 @@ use tokio::{
 };
 
 pub struct Options {
-    /// Port der lokalen Oberfläche (0 wählt einen freien).
+    /// Port of the local UI (0 picks a free one).
     pub port: u16,
-    /// Pfad oder Name von `oc`.
+    /// Path or name of `oc`.
     pub oc: String,
-    /// Ordner für Profile, Einstellungen und die Laufzeit-Datei.
+    /// Folder for profiles, settings and the runtime file.
     pub config_dir: PathBuf,
 }
 
 impl Options {
     pub const DEFAULT_PORT: u16 = 4780;
     pub const DEFAULT_OC: &'static str = "oc";
-    // Die Umgebungsvariablen, aus denen `from_env` liest; die Befehlszeile nimmt sie für ihre Schalter.
+    // The environment variables `from_env` reads. The command line uses them for its flags.
     pub const PORT_VAR: &'static str = "OCDECK_PORT";
     pub const OC_VAR: &'static str = "OCDECK_OC";
     pub const CONFIG_DIR_VAR: &'static str = "OCDECK_CONFIG_DIR";
 
-    /// Ohne Befehlszeile, wie in der Fenster-Hülle: die Werte aus der Umgebung, sonst die Standardwerte.
+    /// Without a command line, as in the desktop app. Takes the values from the environment, otherwise the defaults.
     pub fn from_env() -> Result<Self, Error> {
         Ok(Self {
             port: std::env::var(Self::PORT_VAR).ok().and_then(|p| p.parse().ok()).unwrap_or(Self::DEFAULT_PORT),
@@ -66,37 +66,37 @@ impl Options {
     }
 }
 
-/// Der angegebene Ordner für Profile und Einstellungen, sonst der des Systems mit Unterordner `ocdeck`.
+/// The given folder for profiles and settings, otherwise the system's config folder with the subfolder `ocdeck`.
 pub fn config_dir(given: Option<PathBuf>) -> Result<PathBuf, Error> {
     given
         .or_else(|| dirs::config_dir().map(|d| d.join("ocdeck")))
-        .ok_or_else(|| Error::io(format!("Kein Ordner für die Einstellungen gefunden. Bitte --config-dir oder {} angeben.", Options::CONFIG_DIR_VAR)))
+        .ok_or_else(|| Error::io(format!("Found no folder for the settings. Pass --config-dir or set {}.", Options::CONFIG_DIR_VAR)))
 }
 
-/// Ein laufendes ocdeck.
+/// A running ocdeck.
 pub struct Instance {
     app: Arc<app::App>,
-    /// Wie Befehlszeile und Oberfläche es erreichen.
+    /// How the command line and the UI reach it.
     pub runtime: runtime::Runtime,
     serve: JoinHandle<Result<(), Error>>,
 }
 
-/// Lädt Profile und Einstellungen, öffnet die lokale Schnittstelle und setzt die zuletzt
-/// laufenden Forwards fort.
+/// Loads profiles and settings, opens the local API and resumes the forwards that ran
+/// last time.
 pub async fn launch(options: &Options) -> Result<Instance, Error> {
     let store = profiles::Store::load(&options.config_dir)?;
     let settings = settings::SettingsStore::load(&options.config_dir)?;
 
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], options.port))).await.map_err(|e| {
         Error::io(if e.kind() == std::io::ErrorKind::AddrInUse {
-            format!("Port {} ist belegt. Mit --port einen anderen wählen.", options.port)
+            format!("Port {} is in use. Pick another one with --port.", options.port)
         } else {
-            format!("Port {} lässt sich nicht öffnen: {e}", options.port)
+            format!("Can't open port {}: {e}", options.port)
         })
     })?;
     let port = listener.local_addr().map_err(|e| Error::io(e.to_string()))?.port();
 
-    // Fester Wert nur für automatische Tests; sonst bei jedem Start neu.
+    // A fixed value only for automated tests. Otherwise new on every start.
     let token = std::env::var("OCDECK_TOKEN")
         .ok()
         .filter(|t| !t.is_empty())
@@ -130,8 +130,8 @@ pub async fn launch(options: &Options) -> Result<Instance, Error> {
             }
         }
     }
-    // Die gemerkte Liste ist ab jetzt, was wirklich läuft: Forwards, deren Profil oder Forward es
-    // nicht mehr gibt, fallen heraus, und ohne `restore` alle.
+    // From now on the remembered list is what runs. Forwards whose profile or forward no
+    // longer exists drop out, and without `restore` all of them do.
     app.remember_running();
 
     let runtime = runtime::Runtime { port, token, pid: std::process::id(), version: Some(runtime::VERSION.into()) };
@@ -145,7 +145,7 @@ pub async fn launch(options: &Options) -> Result<Instance, Error> {
 }
 
 impl Instance {
-    /// Kehrt zurück, wenn ocdeck sich beenden soll: durch ein Signal, `ocdeck quit` oder einen Fehler der Schnittstelle.
+    /// Returns when ocdeck should quit, through a signal, `ocdeck quit` or an API error.
     pub async fn until_shutdown(&mut self) -> Result<(), Error> {
         tokio::select! {
             served = &mut self.serve => served.map_err(|e| Error::io(e.to_string()))?,
@@ -154,10 +154,10 @@ impl Instance {
         }
     }
 
-    /// Beendet alle Forwards. Die Schnittstelle wird ohne Warten geschlossen: Die
-    /// Ereignis-Verbindung der Oberfläche bleibt dauerhaft offen und würde das Beenden aufhalten.
+    /// Stops all forwards. The API closes without waiting, because the UI's event
+    /// connection stays open for good and would hold up the shutdown.
     pub async fn shutdown(self) {
-        // Umgeleitete Dienste zuerst zurückholen; ohne ocdeck wären sie für alle unerreichbar.
+        // Bring redirected services back first. Without ocdeck nobody could reach them.
         localrun::shutdown(&self.app).await;
         self.app.forwards.stop_all().await;
         runtime::remove(&self.app.config_dir, std::process::id());
@@ -172,7 +172,7 @@ async fn shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        // SIGHUP kommt, wenn das Terminalfenster geschlossen wird. Auch dann sollen die Forwards enden.
+        // SIGHUP comes when the terminal window closes. The forwards should end then too.
         match (signal(SignalKind::terminate()), signal(SignalKind::hangup())) {
             (Ok(mut term), Ok(mut hup)) => {
                 tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {}, _ = hup.recv() => {} }
@@ -183,7 +183,7 @@ async fn shutdown_signal() {
     #[cfg(windows)]
     {
         use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
-        // Schließen des Konsolenfensters und Abmelden sollen die Forwards ebenso beenden wie Strg+C.
+        // Closing the console window and logging off should end the forwards the same as Ctrl+C.
         match (ctrl_close(), ctrl_break(), ctrl_shutdown()) {
             (Ok(mut close), Ok(mut brk), Ok(mut down)) => {
                 tokio::select! { _ = ctrl_c => {}, _ = close.recv() => {}, _ = brk.recv() => {}, _ = down.recv() => {} }
