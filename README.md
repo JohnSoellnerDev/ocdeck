@@ -72,6 +72,8 @@ all forwards are up.
 - [Debugging in the pod](docs/debugging.md)
 - [Running a service locally](docs/run-locally.md)
 - [Command line](docs/cli.md)
+- [Changelog](CHANGELOG.md)
+- [Security](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 - [Roadmap](ROADMAP.md)
 

@@ -59,6 +59,11 @@ The Linux binaries are built on Ubuntu 22.04 and run on current distributions. F
 systems like RHEL 8, build ocdeck yourself.
 
 `SHA256SUMS.txt` next to the archives has their checksums, in case you want to check the files.
+Releases also include a GitHub build provenance attestation:
+
+```sh
+gh attestation verify ocdeck-<version>-<target>.tar.gz --repo JohnSoellnerDev/ocdeck
+```
 
 ## Build from source
 

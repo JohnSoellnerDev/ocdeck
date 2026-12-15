@@ -1,0 +1,36 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "Europe/Berlin",
+  "labels": ["dependencies"],
+  "commitMessagePrefix": "chore(deps):",
+  "semanticCommits": "enabled",
+  "prConcurrentLimit": 4,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* 0-5 1-7 * *"]
+  },
+  "packageRules": [
+    {
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "Rust dependencies",
+      "groupSlug": "rust-deps"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["ui/package.json"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "UI dependencies",
+      "groupSlug": "ui-deps",
+      "prBodyNotes": [
+        "If the UI check reports a diff in `ui/dist`, run `cd ui && npm ci && npm run build` and push `ui/dist`."
+      ]
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions"
+    }
+  ]
+}

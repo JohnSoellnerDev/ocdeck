@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a problem in ocdeck
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe what went wrong, how to trigger it, and what you expected instead.
+    validations:
+      required: true
+
+  - type: input
+    id: ocdeck_version
+    attributes:
+      label: ocdeck version
+      placeholder: ocdeck 0.9.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+        - Windows
+    validations:
+      required: true
+
+  - type: textarea
+    id: command_log
+    attributes:
+      label: Command log excerpt (optional)
+      description: Remove any Secrets, tokens or private hostnames.
+      render: text
+    validations:
+      required: false
