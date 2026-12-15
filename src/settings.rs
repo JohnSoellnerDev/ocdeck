@@ -237,4 +237,42 @@ mod tests {
         let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
         assert_eq!(written["local_ports"]["dev|shop|service/redis:6379"], 20001);
     }
+
+    #[test]
+    fn settings_from_past_releases_still_load_and_migrate() {
+        let load = |name: &str, content: &str| {
+            let dir = TempDir::new(name);
+            fs::write(dir.join("settings.json"), content).unwrap();
+            let store = SettingsStore::load(&dir).unwrap();
+            (dir, store)
+        };
+
+        let (_, v05_min) = load("compat-settings-v05-min", include_str!("../tests/fixtures/v0.5/settings-minimal.json"));
+        let s = v05_min.get();
+        assert!(s.prefs.notifications && s.prefs.restore && s.prefs.favorites.len() == 1);
+        assert!(s.debug_ports.is_empty() && s.local.is_empty() && s.local_ports.is_empty());
+
+        let (_, v05) = load("compat-settings-v05", include_str!("../tests/fixtures/v0.5/settings.json"));
+        let s = v05.get();
+        assert_eq!(s.prefs.protected_contexts, ["prod"]);
+        assert!(!s.prefs.notifications && s.prefs.restore);
+        assert_eq!(s.running, vec![("a1b2c3d4e5f6".to_string(), "f1f2f3f4f5f6".to_string())]);
+
+        let (_, v07) = load("compat-settings-v07", include_str!("../tests/fixtures/v0.7/settings.json"));
+        assert_eq!(v07.get().debug_ports.get("dev|payments-dev|deployment/orders-api"), Some(&18000));
+
+        let (dir, v09) = load("compat-settings-v09", include_str!("../tests/fixtures/v0.9/settings.json"));
+        let s = v09.get();
+        assert_eq!(s.local["orders-api"].ports, BTreeMap::from([(8080, 18080)]));
+        assert!(s.local["orders-api"].intercept);
+        assert_eq!(s.local["billing"].workload.target(), "deployment/billing");
+        assert_eq!(s.local_ports.get("dev|shop|service/redis:6379"), Some(&20001));
+        assert_eq!(s.local_ports.get("a/api:6443/b|shop|service/redis:6379"), Some(&20002));
+        assert_eq!(s.local_ports.get("dev|shop|pod/kafka-0:9443"), Some(&20004));
+
+        v09.update(|s| s.prefs.notifications = true).unwrap();
+        let reloaded = SettingsStore::load(&dir).unwrap().get();
+        assert!(reloaded.prefs.notifications);
+        assert_eq!((reloaded.debug_ports, reloaded.local, reloaded.local_ports), (s.debug_ports, s.local, s.local_ports));
+    }
 }

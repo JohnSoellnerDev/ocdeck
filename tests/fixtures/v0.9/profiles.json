@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "a1b2c3d4e5f6",
+      "name": "SIT payments",
+      "context": "dev",
+      "namespace": "payments-dev",
+      "properties_file": "~/dev/application-local.properties",
+      "forwards": [
+        {
+          "id": "f1f2f3f4f5f6",
+          "target": "svc/postgres",
+          "remote_port": 5432,
+          "local_port": 15432,
+          "property": "spring.datasource.url=jdbc:postgresql://localhost:{port}/payments"
+        }
+      ]
+    },
+    {
+      "id": "c3d4e5f60708",
+      "name": "External API",
+      "context": "dev",
+      "namespace": "payments-ext",
+      "properties_file": "",
+      "forwards": [
+        {
+          "id": "d4e5f6070809",
+          "target": "deploy/payment-api",
+          "remote_port": 1521,
+          "local_port": 11521,
+          "property": "",
+          "host": "10.20.30.40"
+        }
+      ]
+    }
+  ]
+}

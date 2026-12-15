@@ -384,4 +384,28 @@ mod tests {
         assert!(Store::load(&dir).err().unwrap().message.contains("is damaged"));
         assert_eq!(fs::read_to_string(dir.join("profiles.json")).unwrap(), "{ broken");
     }
+
+    #[test]
+    fn profiles_from_past_releases_still_load_and_save() {
+        for (name, content) in [
+            ("compat-profiles-v05", include_str!("../tests/fixtures/v0.5/profiles.json")),
+            ("compat-profiles-v09", include_str!("../tests/fixtures/v0.9/profiles.json")),
+        ] {
+            let dir = TempDir::new(name);
+            fs::write(dir.join("profiles.json"), content).unwrap();
+            let store = Store::load(&dir).unwrap();
+            let list = store.list();
+            assert_eq!(list.len(), 2, "{name}");
+            assert_eq!(list[0].properties_file, "~/dev/application-local.properties");
+            assert!(list[0].forwards[0].host.is_empty());
+            assert_eq!(list[1].forwards[0].host, "10.20.30.40");
+
+            // Force a save round-trip and check that ordinary forwards omit empty `host`.
+            let tmp = store.create(input(vec![])).unwrap();
+            store.delete(&tmp.id).unwrap();
+            let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("profiles.json")).unwrap()).unwrap();
+            assert!(saved["profiles"][0]["forwards"][0].get("host").is_none(), "{name}");
+            assert_eq!(Store::load(&dir).unwrap().list(), list, "{name}");
+        }
+    }
 }

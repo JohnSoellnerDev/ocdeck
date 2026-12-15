@@ -1,0 +1,90 @@
+name: Integration
+
+# Runs the full integration suite against a local kind cluster in Docker.
+on:
+  push:
+    branches: ['**']
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && github.ref != 'refs/heads/main' }}
+
+jobs:
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Raise inotify limits and allow browser sandbox
+        run: |
+          sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build ocdeck
+        run: cargo build --locked -p ocdeck
+
+      - name: Install Playwright and Chromium
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" "$RUNNER_TEMP/e2e-shots"
+          npm --prefix "$RUNNER_TEMP/pw" install --no-save playwright-core
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright-core" install chromium
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright-core" install-deps chromium
+          chromium_bin=$(node -e "console.log(require('$RUNNER_TEMP/pw/node_modules/playwright-core').chromium.executablePath())")
+          echo "PLAYWRIGHT_CORE=$RUNNER_TEMP/pw/node_modules/playwright-core" >> "$GITHUB_ENV"
+          echo "CHROMIUM_BIN=$chromium_bin" >> "$GITHUB_ENV"
+          echo "SHOTS=$RUNNER_TEMP/e2e-shots" >> "$GITHUB_ENV"
+
+      - name: Start practice cluster
+        run: dev/cluster-up.sh
+
+      - name: Run API tests
+        run: node tests/api.cjs
+
+      - name: Run local tests
+        run: node tests/local.cjs
+
+      - name: Run Kafka tests
+        run: node tests/kafka.cjs
+
+      - name: Run e2e tests
+        run: node tests/e2e.cjs
+
+      - name: Cluster diagnostics on failure
+        if: failure()
+        run: |
+          if [ -x .dev/bin/oc ] && [ -f .dev/kubeconfig ]; then
+            export KUBECONFIG="$PWD/.dev/kubeconfig"
+            .dev/bin/oc get pods -A -o wide || true
+            .dev/bin/oc get events -A --sort-by=.lastTimestamp | tail -100 || true
+          fi
+
+      - name: Upload e2e screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-screenshots
+          path: ${{ runner.temp }}/e2e-shots
+          retention-days: 7
+          if-no-files-found: ignore
