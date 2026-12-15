@@ -357,7 +357,7 @@ where
                 }
             }
         }
-        if round % CLUSTER_EVERY == 0 {
+        if round.is_multiple_of(CLUSTER_EVERY) {
             if let Some(text) = no_longer_ours(&deps, &w, &r).await {
                 let _ = finish(&deps, &id, false, text).await;
                 return;
@@ -390,7 +390,7 @@ async fn restore_reason(deps: &Deps, w: &WorkloadRef, r: &Redirect, app_up: bool
         };
         return Some(format!("{name} is running in the cluster again. Your local app did not answer for {how_long}."));
     }
-    if r.phase == Phase::Starting && round % RELAY_EVERY == 0 {
+    if r.phase == Phase::Starting && round.is_multiple_of(RELAY_EVERY) {
         let workload = w.get(&deps.oc).await.ok()?;
         let pods = w.pods(&deps.oc, &workload).await.unwrap_or_default();
         return super::relay_problem(&pods).map(|problem| format!("{name} is running in the cluster again. {problem}"));

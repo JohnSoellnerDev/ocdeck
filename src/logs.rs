@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn a_previous_run_that_is_gone_is_recognised() {
         let gone = parse_line("unable to retrieve container logs for containerd://88ff08310a9d", "worker-1");
-        assert!(previous_is_gone(&[gone.clone()]));
+        assert!(previous_is_gone(std::slice::from_ref(&gone)));
         let real = parse_line("[pod/worker-1/worker] 2026-12-01T21:39:33.1Z SMTP_HOST is not set", "worker-1");
         assert!(!previous_is_gone(&[gone, real]));
         assert!(!previous_is_gone(&[]));

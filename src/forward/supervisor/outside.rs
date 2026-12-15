@@ -276,7 +276,7 @@ fn reason(text: &str) -> String {
         return known.to_string();
     }
     // Unknown message. Take the last line, without socat's prefix ("2026/11/17 07:56:45 socat[50] E ").
-    let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).next_back().unwrap_or_default();
+    let last = text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default();
     match last.split_once("] ") {
         Some((head, rest)) if head.contains("socat[") => rest.trim_start_matches(['E', 'W', ' ']).to_string(),
         _ => last.to_string(),

@@ -1,11 +1,16 @@
 [package]
 name = "ocdeck-app"
-version = "0.9.0"
-edition = "2021"
-authors = ["John Söllner"]
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "ocdeck in its own window with an icon in the menu bar"
 publish = false
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "ocdeck-app"

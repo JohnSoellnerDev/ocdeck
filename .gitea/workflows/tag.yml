@@ -1,13 +1,7 @@
 name: Tag
 
-# When the version in Cargo.toml changes, this workflow creates the tag v<version> on Gitea. The
-# push mirror carries it to GitHub, and there .github/workflows/release.yml builds the release.
-#
-# The tag must be created on Gitea, not on GitHub. The mirror pushes with --mirror and deletes
-# on GitHub whatever does not exist on Gitea.
-#
-# It lives under .gitea/workflows so GitHub does not run it. Gitea then reads only this
-# directory. The workflows under .github/workflows only run on GitHub anyway.
+# When the version in Cargo.toml changes on main, creates the tag v<version> on Gitea. The push
+# mirror carries it to GitHub, where .github/workflows/release.yml builds the release.
 on:
   push:
     branches: [main]
@@ -32,31 +26,20 @@ jobs:
           cd work
           git fetch -q --depth=1 "$repo" "$GITHUB_SHA"
 
-          # Write to disk first. The runner uses pipefail, and if a reader stopped before
-          # `git show` finished, the step would fail with SIGPIPE.
-          for f in Cargo.toml Cargo.lock app/Cargo.toml app/tauri.conf.json; do
-            mkdir -p "$(dirname "$f")"
+          for f in Cargo.toml Cargo.lock; do
             git show "FETCH_HEAD:$f" > "$f"
           done
-          # The version from the [package] section of a Cargo.toml.
-          package_version() {
-            sed -n '/^\[package\]/,/^\[/ s/^version *= *"\([^"]*\)".*/\1/p' "$1"
-          }
-          version=$(package_version Cargo.toml)
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)
           lock=$(awk '$0 == "name = \"ocdeck\"" { getline; print; exit }' Cargo.lock | sed 's/^version = "\(.*\)"$/\1/')
-          app=$(package_version app/Cargo.toml)
-          tauri=$(sed -n '0,/"version"/ s/^ *"version": *"\([^"]*\)".*/\1/p' app/tauri.conf.json)
 
           if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "::error::No valid version in Cargo.toml: '$version'"
+            echo "::error::No valid version in [workspace.package] of Cargo.toml: '$version'"
             exit 1
           fi
-          # The release builds with --locked. With an outdated Cargo.lock it would only fail there.
-          if [ "$lock" != "$version" ] || [ "$app" != "$version" ] || [ "$tauri" != "$version" ]; then
-            echo "::error::The versions do not match. Cargo.toml $version, Cargo.lock $lock, app/Cargo.toml $app, app/tauri.conf.json $tauri. No tag created."
+          if [ "$lock" != "$version" ]; then
+            echo "::error::Cargo.lock ($lock) does not match Cargo.toml ($version). Run 'cargo check' first."
             exit 1
           fi
-
           if git ls-remote --exit-code --tags "$repo" "refs/tags/v$version" >/dev/null; then
             echo "v$version exists already. Nothing to do."
             exit 0
@@ -64,4 +47,4 @@ jobs:
           git -c user.name=swoopy -c user.email=112830912+JohnSoellnerDev@users.noreply.github.com \
             tag -a "v$version" -m "ocdeck $version" FETCH_HEAD
           git push -q "$repo" "refs/tags/v$version"
-          echo "Created v$version. The mirror carries the tag to GitHub, where the release is built."
+          echo "Created v$version."

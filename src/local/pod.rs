@@ -175,9 +175,9 @@ pub(super) fn expand(s: &str, defined: &BTreeMap<String, Var>) -> (String, bool)
     while let Some(pos) = rest.find('$') {
         out.push_str(&rest[..pos]);
         let after = &rest[pos..];
-        if after.starts_with("$$") {
+        if let Some(stripped) = after.strip_prefix("$$") {
             out.push('$');
-            rest = &after[2..];
+            rest = stripped;
         } else if let Some(end) = after.strip_prefix("$(").and_then(|r| r.find(')')) {
             match defined.get(&after[2..2 + end]) {
                 Some(v) => {

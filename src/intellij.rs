@@ -429,7 +429,7 @@ pub fn recent_projects() -> Vec<String> {
             }
         }
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut out: Vec<String> = Vec::new();
     for (_, path) in found {
         if !out.contains(&path) && Path::new(&path).is_dir() {
@@ -609,7 +609,7 @@ mod tests {
           <entry key="$USER_HOME$/projects/new &amp; more"><value><RecentProjectMetaInfo><option name="activationTimestamp" value="200" /></RecentProjectMetaInfo></value></entry>
         </map></option></component></application>"#;
         let mut found = parse_recent(text, "/home/me");
-        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.sort_by_key(|a| std::cmp::Reverse(a.0));
         assert_eq!(found, vec![(200, "/home/me/projects/new & more".to_string()), (100, "/home/me/projects/old".to_string())]);
     }
 
