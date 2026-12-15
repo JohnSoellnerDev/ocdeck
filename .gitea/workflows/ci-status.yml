@@ -25,17 +25,24 @@ jobs:
           GH_API_TOKEN: ${{ secrets.GH_STATUS_TOKEN }}
         run: |
           set -euo pipefail
-          url="https://api.github.com/repos/JohnSoellnerDev/ocdeck/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&per_page=10"
+          # Filter by head_sha in jq: GitHub's ?head_sha= query parameter can miss runs after a force-push.
+          url="https://api.github.com/repos/JohnSoellnerDev/ocdeck/actions/workflows/ci.yml/runs?per_page=20"
           auth=()
           [ -n "$GH_API_TOKEN" ] && auth=(-H "Authorization: Bearer ${GH_API_TOKEN}")
 
           sleep 15
           while true; do
             body=$(curl -fsS --max-time 20 -H "Accept: application/vnd.github+json" -H "User-Agent: ocdeck-ci-bridge" "${auth[@]}" "$url") || {
-              sleep 30
+              sleep 60
               continue
             }
-            info=$(jq -r '(.workflow_runs // []) | sort_by(.created_at, .id) | last | if . == null then "" else "\(.status)|\(.conclusion // "")|\(.html_url)" end' <<< "$body")
+            info=$(jq -r --arg sha "$TARGET_SHA" '
+              (.workflow_runs // [])
+              | map(select(.head_sha == $sha))
+              | sort_by(.created_at, .id)
+              | last
+              | if . == null then "" else "\(.status)|\(.conclusion // "")|\(.html_url)" end
+            ' <<< "$body")
             if [ -z "$info" ]; then
               sleep 25
               continue
