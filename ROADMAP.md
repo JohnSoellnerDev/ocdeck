@@ -1,54 +1,58 @@
-# Ideen für später
+# Ideas for later
 
-Alles hier geht allein mit `oc`. Aufwand grob: klein, mittel, groß.
+Everything here works with `oc` alone. The effort is a rough guess of small, medium or large.
 
-## Fehlersuche
+## Troubleshooting
 
-- **Shell in einem Pod, der sofort abstürzt** – `oc debug deployment/x` startet eine Kopie, die
-  wartet statt die App zu starten. Klein.
-- **Thread- und Heap-Dump per Klick** – `oc exec -- jcmd 1 Thread.print` bzw. `GC.heap_dump`,
-  danach `oc cp` auf den Rechner. Klein, wenn `jcmd` im Image ist.
-- **Erreicht der Pod X?** – DNS, TCP und HTTP aus dem Pod heraus prüfen; die Werkzeuge dafür nutzt
-  `src/forward/supervisor/outside.rs` schon. Klein.
+- **A shell in a pod that crashes right away.** `oc debug deployment/x` starts a copy that waits
+  instead of starting the app. Small.
+- **Thread and heap dumps with one click.** Run `oc exec -- jcmd 1 Thread.print` or
+  `GC.heap_dump`, then `oc cp` the result to your machine. Small, if `jcmd` is in the image.
+- **Does the pod reach X?** Check DNS, TCP and HTTP from inside the pod. `src/forward/supervisor/outside.rs`
+  already uses the tools for this. Small.
 
-## Lokale Entwicklung
+## Local development
 
-- **Live-Sync** – `oc rsync --watch ./target pod:/deployments`. Klein, hilft nur mit Hot-Reload.
-- **Lokalen Stand in den Dev-Namespace** – `oc start-build bc/x --from-dir=. --follow`, danach
-  Rollout. Mittel, nur mit BuildConfigs.
+- **Live sync.** `oc rsync --watch ./target pod:/deployments`. Small, and it only helps with hot
+  reload.
+- **Local code in the dev namespace.** `oc start-build bc/x --from-dir=. --follow`, then a
+  rollout. Medium, and only with BuildConfigs.
 
-## Deployen und Versionen
+## Deploying and versions
 
-- **Rollout-Verlauf mit Rückweg** – `oc rollout history`, `oc rollout undo --to-revision`. Klein bis mittel.
-- **Promotion per Klick** – im Vergleich „SIT auf DEV-Stand“ über `oc tag` oder `oc set image`,
-  mit Vorschau. Mittel.
-- **Was hat sich seit gestern geändert?** – regelmäßige Schnappschüsse (`oc get -o yaml`) als
-  Zeitleiste mit Diff. Mittel.
-- **Eigene Umgebung je Feature-Branch** – `oc new-project`, Deployments aus Dev kopieren, eigenes
-  Image, nach dem Merge wieder weg. Groß.
+- **Rollout history with a way back.** `oc rollout history` and `oc rollout undo --to-revision`.
+  Small to medium.
+- **Promotion with one click.** In the comparison, bring SIT to the state of DEV with `oc tag` or
+  `oc set image`, with a preview. Medium.
+- **What changed since yesterday?** Regular snapshots (`oc get -o yaml`) as a timeline with a
+  diff. Medium.
+- **An environment for each feature branch.** `oc new-project`, copy the deployments from dev,
+  use a separate image, and remove it all after the merge. Large.
 
-## Überblick
+## Overview
 
-- **CPU und Speicher je Pod** – `oc adm top pods` als kleine Kurve, Warnung vor dem Limit. Braucht
-  die Metrics-API.
-- **Routes als Links** mit Ablaufdatum des TLS-Zertifikats. Klein.
-- **CronJobs** – letzter Lauf, Logs, „jetzt ausführen“ (`oc create job --from=cronjob/x`). Klein.
-- **Was darf ich hier?** – `oc auth can-i --list`; Knöpfe, die scheitern würden, ausgrauen. Klein.
-- **Anmeldung läuft bald ab** – `oc get useroauthaccesstokens`, vorher warnen. Klein, nur OpenShift.
+- **CPU and memory per pod.** `oc adm top pods` as a small chart, with a warning before the limit.
+  Needs the metrics API.
+- **Routes as links**, with the expiry date of the TLS certificate. Small.
+- **CronJobs.** Last run, logs and "run now" (`oc create job --from=cronjob/x`). Small.
+- **What am I allowed to do here?** `oc auth can-i --list`, and gray out buttons that would fail.
+  Small.
+- **Login expires soon.** Read `oc get useroauthaccesstokens` and warn before it happens. Small,
+  OpenShift only.
 
 ## Logs
 
-- **Einen Request über alle Dienste verfolgen** – JSON-Logs erkennen, Klick auf eine `traceId`
-  zeigt die Zeilen aller Pods dazu. Mittel.
-- **Log-Wächter** – Benachrichtigung, wenn ein Muster auftaucht. Klein.
+- **Follow one request through all services.** Recognize JSON logs, and a click on a `traceId`
+  shows the lines of all pods for it. Medium.
+- **Log watcher.** A notification when a pattern shows up. Small.
 
-## Konfiguration
+## Config
 
-- **ConfigMap bearbeiten mit Diff** und danach die Deployments neu starten, die sie nutzen. Mittel.
+- **Edit a ConfigMap with a diff**, then restart the deployments that use it. Medium.
 
-## Werkzeuge
+## Tools
 
-- **ocdeck als MCP-Server** – KI-Agenten lesen Logs, Pod-Status und Ereignisse über ocdeck, mit
-  Schreibschutz und Befehlsverlauf. Mittel.
-- **`ocdeck up` wartet auf Health** – bis `/actuator/health` `UP` meldet, nicht nur bis der Forward
-  steht. Klein.
+- **ocdeck as an MCP server.** AI agents read logs, pod states and events through ocdeck, with
+  read-only mode and the command history. Medium.
+- **`ocdeck up` waits for health.** Wait until `/actuator/health` reports `UP`, not only until the
+  forward is up. Small.
