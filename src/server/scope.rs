@@ -193,5 +193,5 @@ impl Scope {
 }
 
 #[cfg(test)]
-#[path = "scope.tests.rs"]
+#[path = "../../tests/unit/server/scope.tests.rs"]
 mod tests;

@@ -253,5 +253,5 @@ async fn static_file(uri: Uri) -> Response {
 }
 
 #[cfg(test)]
-#[path = "server.tests.rs"]
+#[path = "../../tests/unit/server/server.tests.rs"]
 mod tests;
