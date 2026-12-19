@@ -1,0 +1,1 @@
+{"current-context":"dev/api-example:6443/ben","contexts":[{"name":"dev/api-example:6443/ben","context":{"cluster":"api-example:6443","namespace":"dev","user":"ben/api-example:6443"}},{"name":"kind-kind","context":{"cluster":"kind-kind","user":"kind-kind"}}],"clusters":[{"name":"api-example:6443","cluster":{"server":"https://api.example:6443"}}]}

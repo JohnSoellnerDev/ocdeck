@@ -193,7 +193,7 @@ fn known(name: &str, id: &str) -> Option<String> {
 }
 
 /// A line `S mode size time user group uid gid name`.
-fn parse_stat(line: &str) -> Option<Entry> {
+pub(crate) fn parse_stat(line: &str) -> Option<Entry> {
     let mut parts = line.splitn(8, ' ');
     let (mode, size, modified, user, group) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     let (uid, gid, name) = (parts.next()?, parts.next()?, parts.next()?);
@@ -218,7 +218,7 @@ fn parse_stat(line: &str) -> Option<Entry> {
 }
 
 /// A line `F kind name`, when the container has no `stat`.
-fn parse_plain(line: &str) -> Option<Entry> {
+pub(crate) fn parse_plain(line: &str) -> Option<Entry> {
     let (kind, name) = line.split_once(' ')?;
     let (kind, link) = match kind {
         "d" => (Kind::Dir, false),
@@ -238,7 +238,7 @@ fn listing_error(code: &str) -> String {
 }
 
 /// Splits the output of `LIST` into single folders.
-fn parse_listing(out: &str) -> Vec<Listing> {
+pub(crate) fn parse_listing(out: &str) -> Vec<Listing> {
     let mut listings: Vec<Listing> = Vec::new();
     let mut targets: Vec<HashMap<String, Kind>> = Vec::new();
     for line in out.lines() {
@@ -314,7 +314,7 @@ fn explain(stderr: &str, status: ExitStatus) -> Error {
     Error::new(kind, message)
 }
 
-fn split_stat(line: &str) -> (Option<u64>, Option<u64>) {
+pub(crate) fn split_stat(line: &str) -> (Option<u64>, Option<u64>) {
     let mut parts = line.split_whitespace();
     (parts.next().and_then(|s| s.parse().ok()), parts.next().and_then(|s| s.parse().ok()))
 }
@@ -345,7 +345,7 @@ pub struct Content {
 }
 
 /// Reads the output of `READ`.
-fn parse_content(path: &str, out: &[u8]) -> Content {
+pub(crate) fn parse_content(path: &str, out: &[u8]) -> Content {
     let (header, body) = match out.iter().position(|b| *b == b'\n') {
         Some(at) => (&out[..at], &out[at + 1..]),
         None => (out, &[][..]),

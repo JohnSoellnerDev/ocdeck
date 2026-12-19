@@ -1,0 +1,1 @@
+{"levels":["OFF","ERROR","WARN","INFO","DEBUG","TRACE"],"loggers":{"ROOT":{"configuredLevel":"INFO","effectiveLevel":"INFO"},"com.example":{"effectiveLevel":"INFO"}},"groups":{"web":{"configuredLevel":null,"members":["org.springframework.web"]}}}

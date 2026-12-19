@@ -108,7 +108,7 @@ fn without_agent(current: &ToolOptions) -> Option<Option<String>> {
 
 /// The state before debugging, as far as ocdeck changes it, stored as JSON in the annotation.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
-struct Before {
+pub(crate) struct Before {
     /// The container with the agent.
     container: String,
     #[serde(skip_serializing_if = "Option::is_none")]

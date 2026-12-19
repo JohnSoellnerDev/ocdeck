@@ -1,0 +1,3 @@
+tool=bash
+bash: connect: Connection refused
+bash: /dev/tcp/db/5432: Connection refused

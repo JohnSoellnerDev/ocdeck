@@ -90,7 +90,7 @@ impl Endpoints {
 
 /// A service's loggers, the way the UI shows them.
 #[derive(Debug)]
-struct Loggers {
+pub(crate) struct Loggers {
     levels: Vec<String>,
     loggers: Vec<Logger>,
 }
@@ -144,7 +144,7 @@ pub fn valid_level(level: &str) -> bool {
 }
 
 /// Reads the answer to `GET /actuator/loggers`. `None` if it doesn't come from there.
-fn parse_loggers(body: &str) -> Option<Loggers> {
+pub(crate) fn parse_loggers(body: &str) -> Option<Loggers> {
     let body: LoggersBody = serde_json::from_str(body).ok()?;
     let logger = |(name, l): (String, Levels), group| Logger { name, configured: l.configured_level, effective: l.effective_level, group };
     let mut loggers: Vec<Logger> = body.loggers.into_iter().map(|l| logger(l, false)).collect();
@@ -156,7 +156,7 @@ fn parse_loggers(body: &str) -> Option<Loggers> {
 
 /// The exposed endpoints from `GET /actuator`, like `health` and `info`. `None` if the answer doesn't
 /// come from the actuator.
-fn parse_exposure(body: &str) -> Option<Vec<String>> {
+pub(crate) fn parse_exposure(body: &str) -> Option<Vec<String>> {
     let index: Index = serde_json::from_str(body).ok()?;
     // Next to each endpoint there are templates like `health-path`. They are not endpoints of their own.
     let endpoints = index.links.into_iter().filter(|(id, link)| id != "self" && !link.templated).map(|(id, _)| id);
@@ -173,7 +173,7 @@ fn exposure_with_loggers(exposed: &[String]) -> String {
 /// The value of `EXPOSURE_VAR` on the container before the exposure, or `None` if the variable was not
 /// there. In the annotation it is plain text, empty for `None`.
 #[derive(Debug, PartialEq)]
-struct Before(Option<String>);
+pub(crate) struct Before(Option<String>);
 
 impl Remembered for Before {
     const KEY: &'static str = "ocdeck/exposure-before";

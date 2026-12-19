@@ -1,0 +1,1 @@
+{"container":"app","replicas":2,"livenessProbe":{"httpGet":{"path":"/health","port":8080}},"readinessProbe":null}

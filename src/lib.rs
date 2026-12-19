@@ -9,6 +9,8 @@ mod error;
 mod events;
 mod files;
 mod forward;
+#[doc(hidden)]
+pub mod fuzz;
 mod hosts;
 mod http;
 mod intellij;

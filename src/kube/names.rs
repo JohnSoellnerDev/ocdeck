@@ -53,7 +53,7 @@ pub enum WorkloadKind {
 }
 
 impl WorkloadKind {
-    const ALL: [Self; 3] = [Self::Deployment, Self::StatefulSet, Self::DeploymentConfig];
+    pub(crate) const ALL: [Self; 3] = [Self::Deployment, Self::StatefulSet, Self::DeploymentConfig];
 
     /// The short name the UI knows the kind by. `oc` understands it too.
     fn short(self) -> &'static str {

@@ -1,0 +1,10 @@
+D /app/config
+S a1ff 23 1796158523 root UNKNOWN 0 1000 application.yaml
+S 45ed 4096 1796158523 root UNKNOWN 0 1000 ..2026_12_01
+S 81a4 52 1796158536 UNKNOWN UNKNOWN 1000680000 1000 Notes with spaces.md
+S 2190 0 1796158536 root root 0 0 tty
+L f application.yaml
+L d ..data
+L x broken
+D /root
+X denied

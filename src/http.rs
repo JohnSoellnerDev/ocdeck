@@ -54,7 +54,7 @@ pub async fn request(
     answer.map_err(Error::other)
 }
 
-fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
+pub(crate) fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Not a complete HTTP response.")?;
     let head = String::from_utf8_lossy(&raw[..split]);
     let status =

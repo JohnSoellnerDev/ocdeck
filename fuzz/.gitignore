@@ -1,0 +1,6 @@
+# The corpus grows with every run, and dev/check.sh copies Cargo.lock from the main workspace.
+/target
+/corpus
+/artifacts
+/coverage
+/Cargo.lock

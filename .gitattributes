@@ -1,3 +1,6 @@
 # The UI is embedded byte for byte as it is stored here. Git must not convert its line endings,
 # not even with core.autocrlf (the default on Windows).
 ui/dist/** -text
+# Fuzz inputs are read as bytes. A converted line ending would make them a different input.
+fuzz/seeds/** -text
+fuzz/regressions/** -text

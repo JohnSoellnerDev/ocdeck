@@ -1,0 +1,53 @@
+# Fuzz targets for cargo-fuzz. Run them with `dev/check.sh fuzz`, see CONTRIBUTING.md.
+# The code they call is in src/fuzz.rs.
+[package]
+name = "ocdeck-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ocdeck = { path = ".." }
+
+# Not part of the main workspace, because it needs nightly Rust.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "http_response"
+path = "fuzz_targets/http_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pod_files"
+path = "fuzz_targets/pod_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pod_output"
+path = "fuzz_targets/pod_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cluster_json"
+path = "fuzz_targets/cluster_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "annotations"
+path = "fuzz_targets/annotations.rs"
+test = false
+doc = false
+bench = false

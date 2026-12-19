@@ -8,7 +8,7 @@
 //! A forward that points to an external address goes through the chosen pod. How is described in
 //! `supervisor::outside`.
 
-mod supervisor;
+pub(crate) mod supervisor;
 
 use std::{
     collections::HashMap,

@@ -78,7 +78,7 @@ fn parse_tasklist(text: &str) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn parse_lsof(text: &str) -> Option<String> {
+pub(crate) fn parse_lsof(text: &str) -> Option<String> {
     let pid = text.lines().find_map(|l| l.strip_prefix('p'))?;
     match text.lines().find_map(|l| l.strip_prefix('c')) {
         Some(name) => Some(format!("{name} (PID {pid})")),

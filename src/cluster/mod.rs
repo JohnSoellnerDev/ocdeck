@@ -2,10 +2,10 @@
 //! contexts, namespaces and workloads (restart, scale) are here. Pods (also deleting them), network
 //! and config are in the submodules. Reading goes through `kube`.
 
-mod config;
-mod diagnose;
-mod network;
-mod pods;
+pub(crate) mod config;
+pub(crate) mod diagnose;
+pub(crate) mod network;
+pub(crate) mod pods;
 
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
@@ -55,7 +55,7 @@ pub struct WorkloadInfo {
     pub problem: Option<Diagnosis>,
 }
 
-fn parse_contexts(v: &Value) -> Vec<ContextInfo> {
+pub(crate) fn parse_contexts(v: &Value) -> Vec<ContextInfo> {
     let current = str_at(v, "/current-context").unwrap_or_default();
     let mut out: Vec<ContextInfo> = list(v, "/contexts")
         .filter_map(|c| {
@@ -77,13 +77,13 @@ fn parse_contexts(v: &Value) -> Vec<ContextInfo> {
 }
 
 /// The names, sorted. Works for projects (OpenShift) and for namespaces, both have the same shape.
-fn parse_namespaces(v: &Value) -> Vec<String> {
+pub(crate) fn parse_namespaces(v: &Value) -> Vec<String> {
     let mut out: Vec<String> = items(v).filter_map(|i| text(i, "/metadata/name")).collect();
     out.sort();
     out
 }
 
-fn parse_workloads(v: &Value, kind: WorkloadKind) -> Vec<WorkloadInfo> {
+pub(crate) fn parse_workloads(v: &Value, kind: WorkloadKind) -> Vec<WorkloadInfo> {
     items(v)
         .filter_map(|w| {
             let name = text(w, "/metadata/name")?;

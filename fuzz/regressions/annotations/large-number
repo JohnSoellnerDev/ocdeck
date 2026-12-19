@@ -1,0 +1,1 @@
+{"container":"app","*user":"ben","since":11,"tunnelenm":19,"02h0ealth":1907777777777777777777777777777777703,"env":[{"name":"JAVA_TOOL_OPTIONS","value":"-Xmx512m"}],"command":["java","-ja-jar","app.jar"],"livenessProbe":null}
