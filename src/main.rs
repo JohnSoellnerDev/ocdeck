@@ -124,6 +124,7 @@ async fn serve(options: &Options, open_browser: bool) -> Result<(), Error> {
 
 /// Returns the running ocdeck or starts one in the background. It refuses an ocdeck of another
 /// version, because `up` and `local` trigger something and only read the answer afterwards.
+#[expect(clippy::disallowed_methods, reason = "starts this program again in the background")]
 async fn ensure_running(options: &Options) -> Result<Runtime, Error> {
     let dir = &options.config_dir;
     if let Some(rt) = runtime::running(dir).await {

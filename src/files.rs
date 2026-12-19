@@ -667,6 +667,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test runs the list script in a real shell")]
     fn the_list_script_finds_the_working_directory_after_other_folders_and_keeps_backslashes() {
         use crate::disk::TempDir;
         use std::{fs, path::Path, process::Command};

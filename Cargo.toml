@@ -26,8 +26,18 @@ authors = ["John Söllner"]
 license = "MIT"
 repository = "https://github.com/JohnSoellnerDev/ocdeck"
 
+[workspace.lints.rust]
+# Safe Rust only. The one exception, a Windows console call in src/oc.rs, says why.
+unsafe_code = "deny"
+
 [workspace.lints.clippy]
 type_complexity = "allow"
+# An exception to a lint has to say why, so a reviewer can judge it.
+allow_attributes_without_reason = "warn"
+# Leftovers from debugging and unfinished code.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
