@@ -1,0 +1,15 @@
+# Settings for cargo-mutants, which `dev/check.sh mutants` and `mutants-all` run. A mutant is a small
+# change to the code, like `<` to `<=` or a function that returns a default value. A good test fails
+# for it. Keep this list short. Every exclusion is code whose mistakes no test would see.
+
+exclude_globs = [
+    # Generators for the property tests.
+    "src/strategies.rs",
+    # Entry points for the fuzz targets in fuzz/. They only pass input on.
+    "src/fuzz.rs",
+]
+
+exclude_re = [
+    # Debug output, which only shows up in logs and test failures.
+    "impl Debug",
+]

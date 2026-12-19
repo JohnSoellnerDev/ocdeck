@@ -93,7 +93,7 @@ and links to routes open your browser on addresses of the cluster. The tests che
   Linux needs `notify-send`. On Windows they come through PowerShell and show up as "Windows
   PowerShell". Where PowerShell is blocked, there are none.
 - The Windows build is built and tested automatically, but it has seen little daily use yet. The
-  terminal, notifications and the note about busy ports work differently there (ConPTY,
+  terminal, notifications and the note about ports in use work differently there (ConPTY,
   PowerShell, `netstat`). Feedback helps.
 - **Log in** runs `oc login --web`, which needs `oc` 4.14 or newer.
 

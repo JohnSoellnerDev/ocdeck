@@ -1,0 +1,44 @@
+# Paths where a change needs a careful human review, even when every check passes. They hold the
+# security boundaries of ocdeck: names and values that go into `oc` arguments and shell scripts in
+# pods, the access check of the local API, the patches that change workloads, and the checks
+# themselves. `dev/check.sh review` lists changed files that match, and CI shows them in its summary.
+# One shell pattern per line. `*` also matches `/`.
+
+# Names, paths and addresses that end up in commands
+src/kube/names.rs
+src/profiles.rs
+src/files.rs
+src/forward/supervisor/outside.rs
+src/local/paths.rs
+src/localrun/setup.rs
+src/actuator.rs
+src/shell.rs
+src/oc.rs
+
+# Access to the local API and the files with secrets
+src/server/mod.rs
+src/server/scope.rs
+src/runtime.rs
+src/disk.rs
+
+# Patches that change workloads in the cluster
+src/rework.rs
+src/debug/mod.rs
+src/takeover/*
+src/hosts.rs
+relay/*
+agent/*
+
+# The checks themselves
+dev/check.sh
+dev/hooks/*
+dev/review-paths.txt
+.githooks/*
+.claude/*
+.github/workflows/*
+.gitea/workflows/*
+.gitleaks.toml
+.cargo/mutants.toml
+clippy.toml
+deny.toml
+Cargo.toml

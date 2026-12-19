@@ -1,0 +1,9 @@
+# Secret scanning with gitleaks. dev/check.sh runs it on staged files, on the changes compared to main,
+# and in CI on the whole history. Add a made-up value here only if it can never be a real secret.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up tokens in tests and fixtures"
+regexes = ['''^(0123456789abcdef)+$''']

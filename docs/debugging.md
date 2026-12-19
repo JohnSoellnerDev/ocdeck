@@ -60,6 +60,6 @@ can. Whoever connects can run any code in the JVM. Only debug in dev environment
 - If `JAVA_TOOL_OPTIONS` is set somewhere other than `env` (a ConfigMap, a Secret, `envFrom`,
   the image), ocdeck leaves it alone, so that nothing gets hidden. It checks the image with
   `printenv` in the running pod. Without `printenv`, a value from the image goes unnoticed.
-- If the container starts several JVMs, every JVM after the first fails on the busy port 5005.
+- If the container starts several JVMs, every JVM after the first fails because port 5005 is in use.
 - If a HorizontalPodAutoscaler raises the number of pods again, each additional pod waits for a
   debugger.

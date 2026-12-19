@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Lints, tests and the checks that fit what changed compared to main, before anything leaves the
+# machine. A pushed branch is public right away through the mirror.
+exec "$(git rev-parse --show-toplevel)/dev/check.sh" fast
