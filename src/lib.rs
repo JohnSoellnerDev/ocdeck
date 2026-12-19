@@ -26,6 +26,8 @@ pub mod runtime;
 mod server;
 mod settings;
 mod shell;
+#[cfg(test)]
+mod strategies;
 mod takeover;
 mod watch;
 

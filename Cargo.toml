@@ -65,6 +65,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Sys
 # The tests use fake time (`start_paused`), so deadlines of several minutes expire at once.
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# Property tests. They try many generated inputs and keep failing ones in proptest-regressions/.
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 # On Unix only for the tests. This way the Windows path of the terminal (threads instead of tokio) runs here too.
 [target.'cfg(unix)'.dev-dependencies]
