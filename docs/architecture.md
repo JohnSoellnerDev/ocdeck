@@ -315,3 +315,8 @@ says how to rebuild them.
   `dev/hooks/` and CI. [CONTRIBUTING.md](../CONTRIBUTING.md#checks) lists its steps.
 - `src/fuzz.rs` holds what the fuzz targets in `fuzz/` call. `src/strategies.rs` holds the inputs
   the property tests draw from.
+- `tests/unit/` and `tests/property/` mirror the Rust module folders. For example,
+  `tests/unit/local/jvm.tests.rs` and `tests/property/local/jvm.proptests.rs` belong to
+  `src/local/jvm.rs`. Each source file loads its test modules with `#[cfg(test)]` and `#[path]`
+  so they can call private functions.
+- The scripts in `tests/` run integration tests. `tests/fixtures/` holds data from past releases.

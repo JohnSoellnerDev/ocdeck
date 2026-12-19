@@ -227,7 +227,15 @@ check_text() {
     return $bad
 }
 
-# Rules for lines that the changes add. Tests must not be switched off quietly.
+# Rust test files use the module name, like tests/unit/oc.tests.rs for src/oc.rs.
+check_test_files() {
+    if git ls-files -co --exclude-standard -- '*.rs' | grep -E '(^|/)(tests|proptests)\.rs$' | sed "s|$|  <- Name the test file after its module, like tests/unit/oc.tests.rs (see AGENTS.md).|" | grep .; then
+        return 1
+    fi
+}
+
+# Rules for lines that the changes add. Tests must not be switched off quietly, and Rust tests sit in
+# their own files.
 check_added_lines() {
     local f added bad=0
     for f in $(changed_files); do
@@ -242,6 +250,9 @@ check_added_lines() {
             bad=1
         fi
         if printf '%s\n' "$added" | grep -E '(^|[^[:alnum:]_])(it|test|describe)\.(skip|only)\(' | sed "s|^+|$f: |; s|$|  <- Don't skip tests or run only some of them.|" | grep .; then
+            bad=1
+        fi
+        if [ "${f%.rs}" != "$f" ] && printf '%s\n' "$added" | grep -E '^\+[[:space:]]*(pub(\([a-z]+\))? )?mod (tests|proptests)[[:space:]]*\{' | sed "s|^+|$f: |; s|$|  <- Put the tests in their own file, like tests/unit/oc.tests.rs (see AGENTS.md).|" | grep .; then
             bad=1
         fi
     done
@@ -296,8 +307,9 @@ step_rules() {
     local bad=0
     git ls-files -co --exclude-standard | check_text || bad=1
     check_added_lines || bad=1
+    check_test_files || bad=1
     check_commits || bad=1
-    [ $bad = 0 ] && say "The text, the new lines and the commit messages follow the rules."
+    [ $bad = 0 ] && say "The text, the files, the new lines and the commit messages follow the rules."
     return $bad
 }
 

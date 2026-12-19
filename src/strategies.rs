@@ -1,9 +1,14 @@
-//! Input generators for the property tests, the `proptests` modules next to the code they test. They
-//! make the kind of input that breaks checks and parsers: any text, text with the characters that
-//! matter to a shell, paths with odd parts, and JSON.
+//! Input generators for the property tests in tests/property/. They generate text, shell characters,
+//! paths with unusual components and JSON.
 
-use proptest::prelude::*;
+use proptest::{prelude::*, test_runner::FileFailurePersistence};
 use serde_json::Value;
+
+/// The default looks for lib.rs above the test file. Our tests live outside src/, so give
+/// each module a fixed regression file and keep the case count from PROPTEST_CASES.
+pub fn config(regressions: &'static str) -> ProptestConfig {
+    ProptestConfig::with_failure_persistence(FileFailurePersistence::Direct(regressions))
+}
 
 /// Characters with a meaning in a POSIX shell, and white space. A value that goes into a command
 /// line or a script must not contain them.
