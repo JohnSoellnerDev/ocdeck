@@ -79,9 +79,11 @@ build and test threads.
 
 ### Property tests, fuzzing and mutants
 
-Property tests sit in `proptests` modules next to the code and use the strategies in
+Property tests sit in `<module>.proptests.rs` files next to the code and use the strategies in
 `src/strategies.rs`. `cargo test` runs 256 cases each, `dev/check.sh proptests` runs 20000. A
-failing case is saved in `proptest-regressions/`. Commit it with the fix, so it runs in every test.
+failing case is saved in `proptest-regressions/` under the path of its test file. For example
+`src/http.proptests.rs` saves to `proptest-regressions/http.proptests.txt`. Commit it with the
+fix, so it runs in every test.
 
 The fuzz targets in `fuzz/fuzz_targets/` call the functions in `src/fuzz.rs`. `dev/check.sh fuzz`
 runs each target for 60 seconds (`OCDECK_FUZZ_SECONDS`), starting from the inputs in
@@ -142,6 +144,20 @@ node tests/e2e.cjs       # drives the real UI against the practice cluster
 dev/cluster-stop.sh      # stop the practice cluster
 dev/cluster-down.sh      # remove the practice cluster
 ```
+
+The unit tests of a Rust module sit next to it in a file named after the module. `src/oc.rs` ends
+with these lines:
+
+```rust
+#[cfg(test)]
+#[path = "oc.tests.rs"]
+mod tests;
+```
+
+The tests are in `src/oc.tests.rs`. A `mod.rs` uses the folder name, like
+`src/takeover/takeover.tests.rs`. Property tests sit in `<module>.proptests.rs` the same way. The
+tests stay a child module of the code, so they still reach its private functions. The UI tests
+sit next to their code as `*.test.ts` files.
 
 The UI test needs `playwright-core` (path in `PLAYWRIGHT_CORE`) and Chromium (path in
 `CHROMIUM_BIN`). It saves screenshots to the folder in `SHOTS`. The Kafka test creates its own
