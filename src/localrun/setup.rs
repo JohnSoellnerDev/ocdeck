@@ -31,21 +31,29 @@ const PLAN_ROUNDS: u32 = 4;
 /// How values from secrets look in the preview.
 const HIDDEN: &str = "••••••";
 
-/// An id for a new local run. It is the name of the workload, with the namespace if needed.
+/// The longest id of a local run.
+const MAX_ID: usize = 120;
+
+/// An id for a new local run. It is the name of the workload, with the namespace if needed. A long
+/// name is cut so the id still fits in `MAX_ID`.
 pub fn new_id(setups: &BTreeMap<String, LocalSetup>, w: &WorkloadRef) -> String {
     if let Some((id, _)) = setups.iter().find(|(_, s)| s.workload == *w) {
         return id.clone();
     }
     let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>();
-    let base = clean(w.name());
-    let mut candidates = vec![base.clone(), format!("{base}-{}", clean(w.namespace()))];
-    candidates.extend((2..100).map(|n| format!("{base}-{n}")));
-    candidates.into_iter().find(|c| !setups.contains_key(c)).unwrap_or(base)
+    let with = |suffix: &str| {
+        let mut base = clean(w.name());
+        base.truncate(MAX_ID - suffix.len());
+        format!("{}{suffix}", base.trim_end_matches('-'))
+    };
+    let mut candidates = vec![with(""), with(&format!("-{}", clean(w.namespace())))];
+    candidates.extend((2..100).map(|n| with(&format!("-{n}"))));
+    candidates.into_iter().find(|c| !setups.contains_key(c)).unwrap_or_else(|| with(""))
 }
 
 /// The id ends up in file names (env file, own folder) and in run configurations.
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 120 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    !id.is_empty() && id.len() <= MAX_ID && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// The result of the computation, with the paths where it lands.
@@ -438,5 +446,18 @@ mod tests {
         setups.insert("orders-api-orders".to_string(), setup(orders_api("test")));
         assert_eq!(new_id(&setups, &orders_api("prod")), "orders-api-2");
         assert!(valid_id("orders-api-2") && !valid_id("../x") && !valid_id(""));
+    }
+
+    /// Found by the property test. A long name with the namespace gave an id that `valid_id` refused.
+    #[test]
+    fn ids_of_long_names_are_cut_to_fit() {
+        let name = format!("a{}", "b".repeat(200));
+        let w = WorkloadRef::new("dev", "orders", &format!("deployment/{name}")).unwrap();
+        let first = new_id(&BTreeMap::new(), &w);
+        assert_eq!(first, name[..120]);
+        let setups = BTreeMap::from([(first.clone(), setup(WorkloadRef::new("test", "orders", &format!("deployment/{name}")).unwrap()))]);
+        let second = new_id(&setups, &w);
+        assert_eq!(second, format!("{}-orders", &name[..113]));
+        assert!(valid_id(&second));
     }
 }

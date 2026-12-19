@@ -81,11 +81,10 @@ fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
         if size == 0 {
             return Ok(out);
         }
-        if rest.len() < size + 2 {
-            return Err(broken());
-        }
-        out.extend_from_slice(&rest[..size]);
-        rest = &rest[size + 2..];
+        // The size comes from the other side and can be anything. Only a size that fits in `rest`
+        // gets as far as the addition.
+        out.extend_from_slice(rest.get(..size).ok_or_else(broken)?);
+        rest = rest.get(size + 2..).ok_or_else(broken)?;
     }
 }
 
@@ -103,6 +102,13 @@ mod tests {
         assert_eq!(parse_response(chunked).unwrap(), (200, "{\"a\":1}".to_string()));
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nshort").is_err());
         assert!(parse_response(b"nonsense").is_err());
+    }
+
+    /// Found by the property test. A size that overflowed when 2 was added made the client panic.
+    #[test]
+    fn a_chunk_larger_than_any_memory_is_an_incomplete_response() {
+        let raw = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\nabc", usize::MAX);
+        assert_eq!(parse_response(raw.as_bytes()), Err("The response is incomplete.".to_string()));
     }
 
     #[tokio::test]
