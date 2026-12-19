@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Old `ocdeck-profil:` share lines and German IntelliJ prepare configurations remain supported.
 - Declared Rust 1.90 as the minimum supported Rust version (MSRV) and added `rustfmt`, Clippy,
   `cargo-deny` and kind-based integration tests to CI.
+- Added `dev/check.sh`, which the Git hooks, the Claude Code hooks and CI share. It adds secret
+  scanning, property tests, fuzz targets and mutation tests, and a weekly run of the long checks.
 
 ### Fixed
 
@@ -27,6 +29,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Fixed stale-response races in the container file browser, dialogs and uploads.
 - Added the Windows `.ico` icon so the experimental desktop app (`ocdeck-app`) builds on Windows.
 - Updated `serde_json`, `cookie` and `url` in `Cargo.lock` to resolve RustSec advisories.
+- Fixed a panic on a chunked HTTP answer from a pod with a huge chunk size, and local run IDs that
+  were too long for workloads with long names.
+- Read numbers in JSON exactly, so large numbers in the state ocdeck saves on a workload stay the
+  same.
 
 ## [0.9.0] - 2026-12-04
 

@@ -441,7 +441,7 @@ pub fn recent_projects() -> Vec<String> {
 }
 
 /// Paths from `recentProjects.xml` with the time they were last active.
-fn parse_recent(text: &str, home: &str) -> Vec<(u64, String)> {
+pub(crate) fn parse_recent(text: &str, home: &str) -> Vec<(u64, String)> {
     text.split("<entry key=\"")
         .skip(1)
         .filter_map(|chunk| {

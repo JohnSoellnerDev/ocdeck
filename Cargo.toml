@@ -26,8 +26,18 @@ authors = ["John Söllner"]
 license = "MIT"
 repository = "https://github.com/JohnSoellnerDev/ocdeck"
 
+[workspace.lints.rust]
+# Safe Rust only. The one exception, a Windows console call in src/oc.rs, says why.
+unsafe_code = "deny"
+
 [workspace.lints.clippy]
 type_complexity = "allow"
+# An exception to a lint has to say why, so a reviewer can judge it.
+allow_attributes_without_reason = "warn"
+# Leftovers from debugging and unfinished code.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
@@ -39,7 +49,8 @@ mime_guess = "2"
 open = "5"
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Reads every number exactly, so JSON that ocdeck reads and writes back stays the same (fuzz/annotations).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "net", "time", "sync", "signal", "io-util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 uuid = { version = "1", features = ["v4"] }
@@ -55,6 +66,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Sys
 # The tests use fake time (`start_paused`), so deadlines of several minutes expire at once.
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# Property tests. They try many generated inputs and keep failing ones in proptest-regressions/.
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 # On Unix only for the tests. This way the Windows path of the terminal (threads instead of tokio) runs here too.
 [target.'cfg(unix)'.dev-dependencies]

@@ -35,7 +35,7 @@ pub struct Network {
     pub routes: Vec<RouteInfo>,
 }
 
-fn parse_services(v: &Value) -> Vec<ServiceInfo> {
+pub(crate) fn parse_services(v: &Value) -> Vec<ServiceInfo> {
     let mut out: Vec<ServiceInfo> = items(v)
         .filter_map(|s| {
             Some(ServiceInfo {
@@ -50,7 +50,7 @@ fn parse_services(v: &Value) -> Vec<ServiceInfo> {
     out
 }
 
-fn parse_routes(v: &Value) -> Vec<RouteInfo> {
+pub(crate) fn parse_routes(v: &Value) -> Vec<RouteInfo> {
     let mut out: Vec<RouteInfo> = items(v)
         .filter_map(|r| {
             let host = str_at(r, "/spec/host").filter(|h| !h.is_empty())?;

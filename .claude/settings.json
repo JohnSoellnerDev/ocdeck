@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Edit(/ui/dist/**)",
+      "Edit(/**/*.class)",
+      "Edit(/Cargo.lock)",
+      "Edit(/ui/package-lock.json)",
+      "Read(~/.kube/**)",
+      "Read(~/.config/ocdeck/local/**)",
+      "Read(~/Library/Application Support/ocdeck/local/**)",
+      "Bash(git commit *--no-verify*)",
+      "Bash(git commit -n*)",
+      "Bash(git push *--no-verify*)"
+    ],
+    "ask": [
+      "Edit(/dev/check.sh)",
+      "Edit(/dev/hooks/**)",
+      "Edit(/dev/review-paths.txt)",
+      "Edit(/.githooks/**)",
+      "Edit(/.claude/**)",
+      "Edit(/.github/workflows/**)",
+      "Edit(/.gitea/workflows/**)",
+      "Edit(/deny.toml)",
+      "Edit(/.gitleaks.toml)",
+      "Edit(/clippy.toml)",
+      "Edit(/.cargo/mutants.toml)",
+      "Edit(/tests/fixtures/**)",
+      "Bash(git push *--force*)",
+      "Bash(git push -f*)",
+      "Bash(oc *)",
+      "Bash(kubectl *)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/dev/hooks/claude-session-start.sh" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/dev/hooks/claude-post-edit.sh", "timeout": 120 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/dev/hooks/claude-stop.sh", "timeout": 1800 }
+        ]
+      }
+    ]
+  }
+}

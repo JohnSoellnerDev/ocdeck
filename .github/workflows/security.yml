@@ -1,5 +1,7 @@
 name: Security
 
+# Known vulnerabilities in all dependencies, also those that did not change. The checks on a push
+# only look at lock files that changed (dev/check.sh advisories).
 on:
   schedule:
     - cron: '0 5 * * 1'
@@ -9,32 +11,20 @@ permissions:
   contents: read
 
 jobs:
-  cargo-deny:
-    name: cargo-deny advisories
+  advisories:
+    name: Advisories (Rust and UI)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
         with:
-          command: check
-          arguments: --workspace
-          command-arguments: advisories
-
-  npm-audit:
-    name: npm audit (UI)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: ui
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+          # renovate: datasource=crate depName=cargo-deny
+          tool: cargo-deny@0.22.3
       - uses: actions/setup-node@v7
         with:
           node-version: 26
-      - run: npm audit --package-lock-only
+      - run: dev/check.sh advisories-all

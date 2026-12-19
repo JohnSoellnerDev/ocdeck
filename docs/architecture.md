@@ -308,3 +308,10 @@ says how to rebuild them.
 - `src/runtime.rs` and `src/main.rs` are the command line.
 - `ui/` is the UI. Its build gets embedded into the program.
 - `app/` is the desktop window.
+
+### Checks
+
+- `dev/check.sh` runs every check, for the Git hooks in `.githooks/`, the Claude Code hooks in
+  `dev/hooks/` and CI. [CONTRIBUTING.md](../CONTRIBUTING.md#checks) lists its steps.
+- `src/fuzz.rs` holds what the fuzz targets in `fuzz/` call. `src/strategies.rs` holds the inputs
+  the property tests draw from.

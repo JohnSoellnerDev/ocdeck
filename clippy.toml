@@ -1,0 +1,7 @@
+# Starting a program is allowed in a few places only, each marked with
+# `#[expect(clippy::disallowed_methods, reason = "...")]`. Everything that talks to the cluster goes
+# through `crate::oc::Oc`, so it shows up in the command log.
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "run `oc` through `crate::oc::Oc`, and other programs only where an `expect` says why" },
+    { path = "tokio::process::Command::new", reason = "run `oc` through `crate::oc::Oc`, and other programs only where an `expect` says why" },
+]

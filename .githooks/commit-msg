@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Conventional Commits, no em dashes, and the author address from `git config ocdeck.authorEmail`.
+exec "$(git rev-parse --show-toplevel)/dev/check.sh" commit-msg "$1"

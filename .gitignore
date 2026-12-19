@@ -3,3 +3,4 @@
 /ui/node_modules
 *.log
 /app/gen
+/.claude/settings.local.json

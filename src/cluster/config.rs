@@ -31,7 +31,7 @@ pub struct SecretValue {
 }
 
 /// ConfigMaps without the certificate bundles the cluster adds by itself.
-fn parse_configmaps(v: &Value) -> Vec<ConfigMapInfo> {
+pub(crate) fn parse_configmaps(v: &Value) -> Vec<ConfigMapInfo> {
     let mut out: Vec<ConfigMapInfo> = items(v)
         .filter_map(|c| {
             let name = text(c, "/metadata/name")?;
@@ -50,7 +50,7 @@ fn parse_configmaps(v: &Value) -> Vec<ConfigMapInfo> {
 }
 
 /// Secrets with names and keys only, without values. Account tokens the cluster created are left out.
-fn parse_secrets(v: &Value) -> Vec<SecretInfo> {
+pub(crate) fn parse_secrets(v: &Value) -> Vec<SecretInfo> {
     let mut out: Vec<SecretInfo> = items(v)
         .filter_map(|s| {
             if matches!(str_at(s, "/type"), Some("kubernetes.io/service-account-token" | "kubernetes.io/dockercfg")) {

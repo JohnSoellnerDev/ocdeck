@@ -200,6 +200,7 @@ mod tests {
 
     /// Relay and its other end together, with a real JVM if there is one.
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test runs the relay in a real JVM")]
     async fn a_connection_travels_through_the_relay_to_the_local_app() {
         if std::process::Command::new("java").arg("-version").output().is_err() {
             eprintln!("no java, skipped");

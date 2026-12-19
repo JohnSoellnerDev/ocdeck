@@ -29,6 +29,7 @@ pub async fn in_use(port: u16) -> Option<String> {
 
 /// Asks `lsof` which process listens on the port. Works on macOS and Linux.
 #[cfg(not(windows))]
+#[expect(clippy::disallowed_methods, reason = "lsof only tells which local process holds the port")]
 async fn owner(port: u16) -> Option<String> {
     let output = quick_output(Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"])).await?;
     parse_lsof(&output)
@@ -36,6 +37,7 @@ async fn owner(port: u16) -> Option<String> {
 
 /// On Windows, `netstat` names the process ID and `tasklist` the name for it.
 #[cfg(windows)]
+#[expect(clippy::disallowed_methods, reason = "netstat and tasklist only tell which local process holds the port")]
 async fn owner(port: u16) -> Option<String> {
     let pid = parse_netstat(&quick_output(Command::new("netstat").args(["-a", "-n", "-o"])).await?, port)?;
     let names = quick_output(Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])).await;
@@ -76,7 +78,7 @@ fn parse_tasklist(text: &str) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn parse_lsof(text: &str) -> Option<String> {
+pub(crate) fn parse_lsof(text: &str) -> Option<String> {
     let pid = text.lines().find_map(|l| l.strip_prefix('p'))?;
     match text.lines().find_map(|l| l.strip_prefix('c')) {
         Some(name) => Some(format!("{name} (PID {pid})")),

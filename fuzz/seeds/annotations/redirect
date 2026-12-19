@@ -1,0 +1,1 @@
+{"container":"app","user":"ben","since":1796158495000,"replicas":2,"ports":[8080,8443],"ready":19001,"tunnel":19002,"health":19003,"env":[{"name":"JAVA_TOOL_OPTIONS","value":"-Xmx512m"}],"command":["java","-jar","app.jar"],"livenessProbe":null}

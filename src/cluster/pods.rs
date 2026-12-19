@@ -193,7 +193,7 @@ fn pod_info(p: &Value) -> PodInfo {
     }
 }
 
-fn parse_pods(v: &Value) -> Vec<PodInfo> {
+pub(crate) fn parse_pods(v: &Value) -> Vec<PodInfo> {
     let mut out: Vec<PodInfo> = items(v).map(pod_info).filter(|p| !p.name.is_empty()).collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
@@ -225,7 +225,7 @@ fn container_state(c: &Value) -> (String, Severity) {
 
 /// A pod (output of `oc get pod NAME -o json`) with its containers, also those that haven't
 /// started yet.
-fn pod_detail(p: &Value) -> PodDetail {
+pub(crate) fn pod_detail(p: &Value) -> PodDetail {
     let containers = kube::containers(p)
         .map(|c| {
             let (state, severity) = c.status.map_or_else(|| ("not started yet".into(), Severity::Warn), container_state);
@@ -245,7 +245,7 @@ fn pod_detail(p: &Value) -> PodDetail {
 }
 
 /// Events, newest first, at most 40.
-fn parse_events(v: &Value) -> Vec<EventInfo> {
+pub(crate) fn parse_events(v: &Value) -> Vec<EventInfo> {
     let mut out: Vec<EventInfo> = items(v)
         .map(|e| EventInfo {
             warning: str_at(e, "/type") == Some("Warning"),

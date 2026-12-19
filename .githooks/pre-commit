@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Formatting, secrets and project rules for the staged files. Turn the hooks on once with
+# `git config core.hooksPath .githooks` (see CONTRIBUTING.md).
+exec "$(git rev-parse --show-toplevel)/dev/check.sh" quick

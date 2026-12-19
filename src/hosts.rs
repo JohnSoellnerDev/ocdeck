@@ -521,6 +521,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test reads the archive with the JDK's jar tool")]
     fn java_reads_the_agent_jar() {
         // Only if a JDK is there. `jar` must be able to read the archive.
         if std::process::Command::new("jar").arg("--version").output().is_err() {

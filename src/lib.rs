@@ -9,6 +9,8 @@ mod error;
 mod events;
 mod files;
 mod forward;
+#[doc(hidden)]
+pub mod fuzz;
 mod hosts;
 mod http;
 mod intellij;
@@ -26,6 +28,8 @@ pub mod runtime;
 mod server;
 mod settings;
 mod shell;
+#[cfg(test)]
+mod strategies;
 mod takeover;
 mod watch;
 

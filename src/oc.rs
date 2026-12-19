@@ -272,6 +272,7 @@ impl Oc {
         s
     }
 
+    #[expect(clippy::disallowed_methods, reason = "this is the runner that every `oc` call goes through")]
     fn command(&self, args: &[String]) -> Command {
         let mut cmd = Command::new(&self.bin);
         cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -481,6 +482,7 @@ pub(crate) fn hide_window(cmd: &mut Command) {
 
 /// On Windows, tells whether ocdeck has a console window.
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "the Windows API has no safe wrapper for GetConsoleWindow")]
 fn has_console() -> bool {
     // SAFETY: GetConsoleWindow has no preconditions and only returns a value.
     !unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() }.is_null()

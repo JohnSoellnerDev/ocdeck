@@ -1,6 +1,6 @@
 //! The supervisor of a forward (see `forward`).
 
-mod outside;
+pub(crate) mod outside;
 
 use std::{future::Future, process::Stdio, sync::Arc, time::Duration};
 

@@ -22,6 +22,7 @@ $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
 "#;
 
+#[expect(clippy::disallowed_methods, reason = "starts the notification command the user set")]
 pub fn send(title: &str, body: &str) {
     let mut cmd = match std::env::var("OCDECK_NOTIFY_CMD").ok().filter(|c| !c.is_empty()) {
         Some(custom) => {
@@ -42,6 +43,7 @@ pub fn send(title: &str, body: &str) {
 }
 
 #[cfg(target_os = "macos")]
+#[expect(clippy::disallowed_methods, reason = "starts the system's notification tool")]
 fn system_command(title: &str, body: &str) -> Command {
     // Title and text arrive as arguments, not as part of the script, so no text can change the script.
     let mut c = Command::new("osascript");
@@ -50,6 +52,7 @@ fn system_command(title: &str, body: &str) -> Command {
 }
 
 #[cfg(windows)]
+#[expect(clippy::disallowed_methods, reason = "starts the system's notification tool")]
 fn system_command(title: &str, body: &str) -> Command {
     let mut c = Command::new("powershell.exe");
     c.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(TOAST)])
@@ -59,6 +62,7 @@ fn system_command(title: &str, body: &str) -> Command {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
+#[expect(clippy::disallowed_methods, reason = "starts the system's notification tool")]
 fn system_command(title: &str, body: &str) -> Command {
     let mut c = Command::new("notify-send");
     c.args(["--app-name=ocdeck", title, body]);

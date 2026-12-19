@@ -193,7 +193,7 @@ fn known(name: &str, id: &str) -> Option<String> {
 }
 
 /// A line `S mode size time user group uid gid name`.
-fn parse_stat(line: &str) -> Option<Entry> {
+pub(crate) fn parse_stat(line: &str) -> Option<Entry> {
     let mut parts = line.splitn(8, ' ');
     let (mode, size, modified, user, group) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     let (uid, gid, name) = (parts.next()?, parts.next()?, parts.next()?);
@@ -218,7 +218,7 @@ fn parse_stat(line: &str) -> Option<Entry> {
 }
 
 /// A line `F kind name`, when the container has no `stat`.
-fn parse_plain(line: &str) -> Option<Entry> {
+pub(crate) fn parse_plain(line: &str) -> Option<Entry> {
     let (kind, name) = line.split_once(' ')?;
     let (kind, link) = match kind {
         "d" => (Kind::Dir, false),
@@ -238,7 +238,7 @@ fn listing_error(code: &str) -> String {
 }
 
 /// Splits the output of `LIST` into single folders.
-fn parse_listing(out: &str) -> Vec<Listing> {
+pub(crate) fn parse_listing(out: &str) -> Vec<Listing> {
     let mut listings: Vec<Listing> = Vec::new();
     let mut targets: Vec<HashMap<String, Kind>> = Vec::new();
     for line in out.lines() {
@@ -314,7 +314,7 @@ fn explain(stderr: &str, status: ExitStatus) -> Error {
     Error::new(kind, message)
 }
 
-fn split_stat(line: &str) -> (Option<u64>, Option<u64>) {
+pub(crate) fn split_stat(line: &str) -> (Option<u64>, Option<u64>) {
     let mut parts = line.split_whitespace();
     (parts.next().and_then(|s| s.parse().ok()), parts.next().and_then(|s| s.parse().ok()))
 }
@@ -345,7 +345,7 @@ pub struct Content {
 }
 
 /// Reads the output of `READ`.
-fn parse_content(path: &str, out: &[u8]) -> Content {
+pub(crate) fn parse_content(path: &str, out: &[u8]) -> Content {
     let (header, body) = match out.iter().position(|b| *b == b'\n') {
         Some(at) => (&out[..at], &out[at + 1..]),
         None => (out, &[][..]),
@@ -667,6 +667,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test runs the list script in a real shell")]
     fn the_list_script_finds_the_working_directory_after_other_folders_and_keeps_backslashes() {
         use crate::disk::TempDir;
         use std::{fs, path::Path, process::Command};
@@ -752,5 +753,44 @@ mod tests {
         assert_eq!(tickets.redeem(&ticket).map(|d| d.path), Some("/x".into()));
         assert!(tickets.redeem(&ticket).is_none());
         assert!(tickets.redeem("unknown").is_none());
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::strategies::path;
+
+    proptest! {
+        /// Paths go into the scripts as arguments. A line break would break up the scripts' output.
+        #[test]
+        fn accepted_paths_are_absolute_and_on_one_line(p in path()) {
+            if valid_path(&p) {
+                prop_assert!(p.starts_with('/') && !p.contains(['\n', '\r', '\0']), "{p:?}");
+            }
+        }
+
+        /// A path to change names exactly one file below the root, written the one way it can be.
+        #[cfg(unix)]
+        #[test]
+        fn changeable_paths_name_one_file(p in path()) {
+            use std::path::{Component, Path, PathBuf};
+            if changeable_path(&p) {
+                let path = Path::new(&p);
+                prop_assert!(path.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_))), "{p:?}");
+                let normal: PathBuf = path.components().collect();
+                prop_assert!(normal.to_str() == Some(p.as_str()) && p != "/", "{p:?}");
+                prop_assert!(valid_path(&p), "{p:?}");
+            }
+        }
+
+        /// What comes back from the pod can be anything. Reading it never panics.
+        #[test]
+        fn any_output_from_the_pod_can_be_read(out in any::<Vec<u8>>(), listing in any::<String>()) {
+            let _ = parse_content("/x", &out);
+            let _ = parse_listing(&listing);
+        }
     }
 }

@@ -54,7 +54,7 @@ pub async fn request(
     answer.map_err(Error::other)
 }
 
-fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
+pub(crate) fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Not a complete HTTP response.")?;
     let head = String::from_utf8_lossy(&raw[..split]);
     let status =
@@ -81,11 +81,10 @@ fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
         if size == 0 {
             return Ok(out);
         }
-        if rest.len() < size + 2 {
-            return Err(broken());
-        }
-        out.extend_from_slice(&rest[..size]);
-        rest = &rest[size + 2..];
+        // The size comes from the other side and can be anything. Only a size that fits in `rest`
+        // gets as far as the addition.
+        out.extend_from_slice(rest.get(..size).ok_or_else(broken)?);
+        rest = rest.get(size + 2..).ok_or_else(broken)?;
     }
 }
 
@@ -103,6 +102,13 @@ mod tests {
         assert_eq!(parse_response(chunked).unwrap(), (200, "{\"a\":1}".to_string()));
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nshort").is_err());
         assert!(parse_response(b"nonsense").is_err());
+    }
+
+    /// Found by the property test. A size that overflowed when 2 was added made the client panic.
+    #[test]
+    fn a_chunk_larger_than_any_memory_is_an_incomplete_response() {
+        let raw = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\nabc", usize::MAX);
+        assert_eq!(parse_response(raw.as_bytes()), Err("The response is incomplete.".to_string()));
     }
 
     #[tokio::test]
@@ -139,5 +145,48 @@ mod tests {
         let error = request(port, "GET", "/api/session", &[], None, Some(Duration::from_millis(200))).await.unwrap_err();
         assert_eq!(error.message, "No answer in time.");
         silent.abort();
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn chunked(body: &[u8]) -> Vec<u8> {
+        let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        raw.extend_from_slice(body);
+        raw
+    }
+
+    /// A chunk size in hex, also at the edges of what fits in a number, and hex that doesn't fit.
+    fn chunk_size() -> impl Strategy<Value = String> {
+        prop_oneof![
+            (0..64usize).prop_map(|n| format!("{n:x}")),
+            ((usize::MAX - 4)..=usize::MAX).prop_map(|n| format!("{n:x}")),
+            any::<usize>().prop_map(|n| format!("{n:x}")),
+            "[0-9a-fA-F]{1,20}",
+        ]
+    }
+
+    proptest! {
+        /// Anything that listens on the port can answer. Reading the answer never panics.
+        #[test]
+        fn any_answer_can_be_read(raw in any::<Vec<u8>>(), size in chunk_size(), rest in any::<Vec<u8>>()) {
+            let _ = parse_response(&raw);
+            let _ = parse_response(&chunked(&[size.as_bytes(), b"\r\n", &rest].concat()));
+        }
+
+        /// A body sent in pieces reads back as the whole body.
+        #[test]
+        fn pieces_join_to_the_body(pieces in prop::collection::vec("[ -~]{1,30}", 0..5)) {
+            let mut body = Vec::new();
+            for piece in &pieces {
+                body.extend_from_slice(format!("{:x}\r\n{piece}\r\n", piece.len()).as_bytes());
+            }
+            body.extend_from_slice(b"0\r\n\r\n");
+            prop_assert_eq!(parse_response(&chunked(&body)), Ok((200, pieces.concat())));
+        }
     }
 }

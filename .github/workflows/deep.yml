@@ -1,0 +1,93 @@
+name: Deep checks
+
+# The checks that take hours, as `dev/check.sh deep` runs them: every mutant, long fuzz runs and
+# property tests with many cases. They report gaps in the tests and inputs that break the code.
+on:
+  schedule:
+    - cron: '0 2 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mutants:
+    name: Mutants (${{ matrix.shard }}/8)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      OCDECK_MUTANTS_SHARD: ${{ matrix.shard }}/8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          # renovate: datasource=crate depName=cargo-mutants
+          tool: cargo-mutants@27.1.0
+      - uses: Swatinem/rust-cache@v2
+      # Lists the missed mutants in the job summary. Fails only if the run itself fails.
+      - run: dev/check.sh mutants-all
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: target/mutants-all/mutants.out
+          if-no-files-found: ignore
+
+  fuzz:
+    name: Fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      OCDECK_FUZZ_SECONDS: 1200
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Install cargo-fuzz
+        # renovate: datasource=crate depName=cargo-fuzz
+        run: cargo install --locked cargo-fuzz@0.13.2
+      # Each run starts from the corpus of the last one and saves what it adds. The pushes in ci.yml
+      # start from it too.
+      - uses: actions/cache@v6
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - run: dev/check.sh fuzz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
+  proptests:
+    name: Property tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: dev/check.sh proptests
+      # A failing case is saved in proptest-regressions/. Commit it with the fix, so it runs in every test.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: proptest-regressions
+          path: proptest-regressions
+          if-no-files-found: ignore

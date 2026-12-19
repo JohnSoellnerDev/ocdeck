@@ -216,7 +216,7 @@ enum Pipe {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Probe {
+pub(crate) struct Probe {
     tool: Tool,
     /// `Err` names the reason why the address can't be reached from the pod.
     reachable: Result<(), String>,
@@ -239,7 +239,7 @@ fn probe_script(host: &str, port: u16) -> String {
 }
 
 /// `None` means the pod has none of the tools.
-fn parse_probe(output: &str) -> Option<Probe> {
+pub(crate) fn parse_probe(output: &str) -> Option<Probe> {
     let mut tool = None;
     let mut ok = false;
     let mut noise = Vec::new();
