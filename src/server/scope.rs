@@ -191,3 +191,7 @@ impl Scope {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/server/scope.tests.rs"]
+mod tests;

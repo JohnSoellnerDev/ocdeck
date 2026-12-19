@@ -209,9 +209,14 @@ struct OpenInput {
     url: String,
 }
 
+/// Only web addresses. Any other kind could start a program on this machine.
+fn openable(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
 /// Opens an address in the default browser. The desktop app needs this, because it opens no new windows itself.
 async fn open_url(Json(input): Json<OpenInput>) -> ApiResult {
-    if !(input.url.starts_with("http://") || input.url.starts_with("https://")) {
+    if !openable(&input.url) {
         return Err(Error::invalid("Only http and https addresses."));
     }
     open::that_detached(&input.url).map_err(|e| Error::io(format!("The browser would not open: {e}")))?;
@@ -246,3 +251,7 @@ async fn static_file(uri: Uri) -> Response {
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     response
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/server/server.tests.rs"]
+mod tests;
