@@ -191,3 +191,7 @@ impl Scope {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "scope.tests.rs"]
+mod tests;
