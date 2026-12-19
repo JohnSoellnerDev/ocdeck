@@ -421,87 +421,9 @@ pub async fn remove(app: &Arc<App>, id: &str) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    pub(super) fn setup(workload: WorkloadRef) -> LocalSetup {
-        LocalSetup {
-            workload,
-            project: String::new(),
-            main_class: String::new(),
-            module: String::new(),
-            intercept: false,
-            ports: BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn ids_are_short_and_unique() {
-        let orders_api = |context: &str| WorkloadRef::new(context, "orders", "deployment/orders-api").unwrap();
-        let mut setups = BTreeMap::new();
-        assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api");
-        setups.insert("orders-api".to_string(), setup(orders_api("dev")));
-        assert_eq!(new_id(&setups, &orders_api("dev")), "orders-api", "the same workload keeps its id");
-        assert_eq!(new_id(&setups, &orders_api("test")), "orders-api-orders");
-        setups.insert("orders-api-orders".to_string(), setup(orders_api("test")));
-        assert_eq!(new_id(&setups, &orders_api("prod")), "orders-api-2");
-        assert!(valid_id("orders-api-2") && !valid_id("../x") && !valid_id(""));
-    }
-
-    /// Found by the property test. A long name with the namespace gave an id that `valid_id` refused.
-    #[test]
-    fn ids_of_long_names_are_cut_to_fit() {
-        let name = format!("a{}", "b".repeat(200));
-        let w = WorkloadRef::new("dev", "orders", &format!("deployment/{name}")).unwrap();
-        let first = new_id(&BTreeMap::new(), &w);
-        assert_eq!(first, name[..120]);
-        let setups = BTreeMap::from([(first.clone(), setup(WorkloadRef::new("test", "orders", &format!("deployment/{name}")).unwrap()))]);
-        let second = new_id(&setups, &w);
-        assert_eq!(second, format!("{}-orders", &name[..113]));
-        assert!(valid_id(&second));
-    }
-}
+#[path = "setup.tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod proptests {
-    use std::path::{Component, Path};
-
-    use proptest::prelude::*;
-
-    use super::*;
-    use crate::strategies::{text, SHELL_SPECIAL};
-
-    proptest! {
-        /// The ID becomes a file name, a folder name and part of a run configuration. An accepted ID
-        /// is one plain name.
-        #[test]
-        fn accepted_ids_are_one_file_name(id in text()) {
-            if valid_id(&id) {
-                let mut parts = Path::new(&id).components();
-                prop_assert!(matches!(parts.next(), Some(Component::Normal(n)) if n == id.as_str()), "{id:?}");
-                prop_assert!(parts.next().is_none(), "{id:?}");
-                prop_assert!(!id.contains(|c: char| SHELL_SPECIAL.contains(c) || "<>&\"".contains(c)), "{id:?}");
-            }
-        }
-
-        /// Every workload gets an ID that ocdeck accepts, however long its name is.
-        #[test]
-        fn every_workload_gets_a_valid_id(
-            name in "[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?",
-            namespace in "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?",
-            taken in prop::collection::vec(0..3usize, 0..3),
-        ) {
-            let w = WorkloadRef::new("dev", &namespace, &format!("deployment/{name}")).unwrap();
-            let mut setups = BTreeMap::new();
-            for _ in taken {
-                let id = new_id(&setups, &w);
-                prop_assert!(valid_id(&id), "{id:?} for {name:?}");
-                let other = WorkloadRef::new("other", &namespace, &format!("deployment/{name}")).unwrap();
-                setups.insert(id, tests::setup(other));
-            }
-            let id = new_id(&setups, &w);
-            prop_assert!(valid_id(&id), "{id:?} for {name:?}");
-            prop_assert!(!setups.contains_key(&id), "{id:?} is taken");
-        }
-    }
-}
+#[path = "setup.proptests.rs"]
+mod proptests;
