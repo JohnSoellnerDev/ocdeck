@@ -421,9 +421,9 @@ pub async fn remove(app: &Arc<App>, id: &str) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-#[path = "setup.tests.rs"]
+#[path = "../../tests/unit/localrun/setup.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "setup.proptests.rs"]
+#[path = "../../tests/property/localrun/setup.proptests.rs"]
 mod proptests;

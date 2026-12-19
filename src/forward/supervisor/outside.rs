@@ -396,5 +396,5 @@ async fn pump(oc: Arc<Oc>, args: Vec<String>, socket: TcpStream, problems: mpsc:
 }
 
 #[cfg(test)]
-#[path = "outside.tests.rs"]
+#[path = "../../../tests/unit/forward/supervisor/outside.tests.rs"]
 mod tests;

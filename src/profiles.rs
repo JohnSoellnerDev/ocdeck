@@ -266,9 +266,9 @@ fn missing() -> Error {
 }
 
 #[cfg(test)]
-#[path = "profiles.tests.rs"]
+#[path = "../tests/unit/profiles.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "profiles.proptests.rs"]
+#[path = "../tests/property/profiles.proptests.rs"]
 mod proptests;

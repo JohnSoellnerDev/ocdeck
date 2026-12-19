@@ -78,5 +78,5 @@ pub async fn network(oc: &Oc, openshift: &OpenShift, context: &str, namespace: &
 }
 
 #[cfg(test)]
-#[path = "network.tests.rs"]
+#[path = "../../tests/unit/cluster/network.tests.rs"]
 mod tests;

@@ -101,5 +101,5 @@ fn reads_back<T: Remembered + PartialEq + std::fmt::Debug>(text: &str) {
 }
 
 #[cfg(test)]
-#[path = "fuzz.tests.rs"]
+#[path = "../tests/unit/fuzz.tests.rs"]
 mod tests;

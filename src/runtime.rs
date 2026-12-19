@@ -169,5 +169,5 @@ fn unexpected() -> Error {
 }
 
 #[cfg(test)]
-#[path = "runtime.tests.rs"]
+#[path = "../tests/unit/runtime.tests.rs"]
 mod tests;

@@ -227,9 +227,9 @@ check_text() {
     return $bad
 }
 
-# Rust tests sit next to their module in a file named after it, like src/oc.tests.rs for src/oc.rs.
+# Rust test files use the module name, like tests/unit/oc.tests.rs for src/oc.rs.
 check_test_files() {
-    if git ls-files -co --exclude-standard -- '*.rs' | grep -E '(^|/)(tests|proptests)\.rs$' | sed "s|$|  <- Name the test file after its module, like oc.tests.rs next to oc.rs (see AGENTS.md).|" | grep .; then
+    if git ls-files -co --exclude-standard -- '*.rs' | grep -E '(^|/)(tests|proptests)\.rs$' | sed "s|$|  <- Name the test file after its module, like tests/unit/oc.tests.rs (see AGENTS.md).|" | grep .; then
         return 1
     fi
 }
@@ -252,7 +252,7 @@ check_added_lines() {
         if printf '%s\n' "$added" | grep -E '(^|[^[:alnum:]_])(it|test|describe)\.(skip|only)\(' | sed "s|^+|$f: |; s|$|  <- Don't skip tests or run only some of them.|" | grep .; then
             bad=1
         fi
-        if [ "${f%.rs}" != "$f" ] && printf '%s\n' "$added" | grep -E '^\+[[:space:]]*(pub(\([a-z]+\))? )?mod (tests|proptests)[[:space:]]*\{' | sed "s|^+|$f: |; s|$|  <- Put the tests in their own file, like oc.tests.rs next to oc.rs (see AGENTS.md).|" | grep .; then
+        if [ "${f%.rs}" != "$f" ] && printf '%s\n' "$added" | grep -E '^\+[[:space:]]*(pub(\([a-z]+\))? )?mod (tests|proptests)[[:space:]]*\{' | sed "s|^+|$f: |; s|$|  <- Put the tests in their own file, like tests/unit/oc.tests.rs (see AGENTS.md).|" | grep .; then
             bad=1
         fi
     done

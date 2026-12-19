@@ -191,5 +191,5 @@ async fn serve_tunnel(mut stream: TcpStream, ports: &BTreeMap<u16, u16>, mut cou
 }
 
 #[cfg(test)]
-#[path = "tunnel.tests.rs"]
+#[path = "../../tests/unit/takeover/tunnel.tests.rs"]
 mod tests;

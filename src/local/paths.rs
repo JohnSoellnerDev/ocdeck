@@ -293,9 +293,9 @@ fn comment_out(text: &str, paths: &[String]) -> String {
 }
 
 #[cfg(test)]
-#[path = "paths.tests.rs"]
+#[path = "../../tests/unit/local/paths.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "paths.proptests.rs"]
+#[path = "../../tests/property/local/paths.proptests.rs"]
 mod proptests;

@@ -64,7 +64,7 @@ fn another_version_is_named_with_the_way_out() {
 
 #[test]
 fn runtime_from_past_release_without_version_still_loads() {
-    let rt: Runtime = serde_json::from_str(include_str!("../tests/fixtures/v0.9/runtime.json")).unwrap();
+    let rt: Runtime = serde_json::from_str(include_str!("../fixtures/v0.9/runtime.json")).unwrap();
     assert_eq!((rt.port, rt.pid, rt.version.as_deref()), (4780, 12345, None));
     assert!(rt.same_version().is_err());
 }

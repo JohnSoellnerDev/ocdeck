@@ -392,5 +392,5 @@ fn shorten(s: &str, max: usize) -> String {
 }
 
 #[cfg(test)]
-#[path = "diagnose.tests.rs"]
+#[path = "../../tests/unit/cluster/diagnose.tests.rs"]
 mod tests;

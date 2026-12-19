@@ -289,5 +289,5 @@ mod threaded_pty {
 }
 
 #[cfg(test)]
-#[path = "shell.tests.rs"]
+#[path = "../tests/unit/shell.tests.rs"]
 mod tests;

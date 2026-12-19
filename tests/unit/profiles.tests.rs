@@ -109,8 +109,8 @@ fn a_damaged_file_is_reported_instead_of_overwritten() {
 #[test]
 fn profiles_from_past_releases_still_load_and_save() {
     for (name, content) in [
-        ("compat-profiles-v05", include_str!("../tests/fixtures/v0.5/profiles.json")),
-        ("compat-profiles-v09", include_str!("../tests/fixtures/v0.9/profiles.json")),
+        ("compat-profiles-v05", include_str!("../fixtures/v0.5/profiles.json")),
+        ("compat-profiles-v09", include_str!("../fixtures/v0.9/profiles.json")),
     ] {
         let dir = TempDir::new(name);
         fs::write(dir.join("profiles.json"), content).unwrap();

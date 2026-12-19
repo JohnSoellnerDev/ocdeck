@@ -4,6 +4,8 @@ use super::*;
 use crate::strategies::{text, SHELL_SPECIAL};
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/kube/names.txt"))]
+
     /// An accepted name stays one plain word for `oc` and for a shell. It can't turn into an
     /// option, a second argument or a path.
     #[test]

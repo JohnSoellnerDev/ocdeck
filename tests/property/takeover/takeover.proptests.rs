@@ -17,6 +17,8 @@ prop_compose! {
 }
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/takeover/takeover.txt"))]
+
     /// The state from before the redirect reads back the same from its annotation. A relay
     /// without ports reads back as none, which every version of ocdeck does.
     #[test]

@@ -255,9 +255,9 @@ impl PodContainer {
 }
 
 #[cfg(test)]
-#[path = "names.tests.rs"]
+#[path = "../../tests/unit/kube/names.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "names.proptests.rs"]
+#[path = "../../tests/property/kube/names.proptests.rs"]
 mod proptests;

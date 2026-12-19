@@ -6,6 +6,8 @@ use super::*;
 use crate::strategies::{text, SHELL_SPECIAL};
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/localrun/setup.txt"))]
+
     /// The ID becomes a file name, a folder name and part of a run configuration. An accepted ID
     /// is one plain name.
     #[test]

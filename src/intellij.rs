@@ -461,5 +461,5 @@ pub(crate) fn parse_recent(text: &str, home: &str) -> Vec<(u64, String)> {
 }
 
 #[cfg(test)]
-#[path = "intellij.tests.rs"]
+#[path = "../tests/unit/intellij.tests.rs"]
 mod tests;

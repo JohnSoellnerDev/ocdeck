@@ -375,5 +375,5 @@ pub async fn shutdown(app: &Arc<App>) {
 }
 
 #[cfg(test)]
-#[path = "localrun.tests.rs"]
+#[path = "../../tests/unit/localrun/localrun.tests.rs"]
 mod tests;

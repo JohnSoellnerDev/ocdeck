@@ -4,6 +4,8 @@ use super::*;
 use crate::strategies::path;
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/files.txt"))]
+
     /// Paths go into the scripts as arguments. A line break would break up the scripts' output.
     #[test]
     fn accepted_paths_are_absolute_and_on_one_line(p in path()) {

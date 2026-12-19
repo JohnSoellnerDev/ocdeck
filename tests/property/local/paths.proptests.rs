@@ -4,6 +4,8 @@ use super::*;
 use crate::strategies::path;
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/local/paths.txt"))]
+
     /// A file copied from the pod lands inside the files folder of the local run, never next to
     /// it or above it. `\` and `:` stay out, so this also holds on Windows.
     #[cfg(unix)]

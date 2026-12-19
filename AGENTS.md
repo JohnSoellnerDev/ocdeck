@@ -30,13 +30,13 @@ and the tools it needs.
   maintainer.
 - After three failed rounds on the same check, stop and tell the maintainer what fails.
 - A bug fix comes with a test that fails without the fix.
-- Tests sit next to their module in a file named after it. `src/oc.rs` ends with
-  `#[cfg(test)] #[path = "oc.tests.rs"] mod tests;` and its tests are in `src/oc.tests.rs`. A
-  `mod.rs` uses the folder name, like `src/takeover/takeover.tests.rs`. `dev/check.sh rules`
-  refuses `mod tests { ... }` blocks and files named only `tests.rs`.
+- Put Rust unit tests in `tests/unit/<module>.tests.rs` and property tests in
+  `tests/property/<module>.proptests.rs`. Mirror the folders under `src/`. For a `mod.rs`, use
+  the folder name. Load the files as child modules with `#[cfg(test)]` and `#[path]`, as in
+  [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 - Code that reads input from pods, the cluster or files gets a property test in a `proptests`
-  module, in `<module>.proptests.rs`. If it parses text, it also gets a fuzz target in
-  `src/fuzz.rs`.
+  module. Set the regression file with `crate::strategies::config`. If the code parses text,
+  it also gets a fuzz target in `src/fuzz.rs`.
 - Where a lint must give way, write `#[expect(lint, reason = "...")]`.
 - Lock files, `ui/dist` and the `.class` files come from cargo, npm, the UI build and javac.
   Fixtures in `tests/fixtures/` are saved data of past releases. Add new ones next to them.

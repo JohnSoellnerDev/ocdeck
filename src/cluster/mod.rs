@@ -200,5 +200,5 @@ pub async fn scale(oc: &Oc, w: &WorkloadRef, replicas: u32) -> Result<(), Error>
 }
 
 #[cfg(test)]
-#[path = "cluster.tests.rs"]
+#[path = "../../tests/unit/cluster/cluster.tests.rs"]
 mod tests;

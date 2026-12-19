@@ -4,6 +4,8 @@ use super::*;
 use crate::strategies::{text, SHELL_SPECIAL};
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/profiles.txt"))]
+
     /// The host goes into a shell script in the pod (`forward/supervisor/outside.rs`). An
     /// accepted host has no character with a meaning to the shell and can't become an option.
     #[test]

@@ -318,5 +318,5 @@ impl ForwardManager {
 }
 
 #[cfg(test)]
-#[path = "forward.tests.rs"]
+#[path = "../../tests/unit/forward/forward.tests.rs"]
 mod tests;

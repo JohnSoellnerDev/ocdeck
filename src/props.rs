@@ -163,5 +163,5 @@ fn write_file(path: &str, profile_name: &str, body: &str, sensitive: bool) -> Re
 }
 
 #[cfg(test)]
-#[path = "props.tests.rs"]
+#[path = "../tests/unit/props.tests.rs"]
 mod tests;

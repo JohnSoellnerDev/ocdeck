@@ -449,9 +449,9 @@ fn runs_relay(container: &Value) -> bool {
 }
 
 #[cfg(test)]
-#[path = "takeover.tests.rs"]
+#[path = "../../tests/unit/takeover/takeover.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "takeover.proptests.rs"]
+#[path = "../../tests/property/takeover/takeover.proptests.rs"]
 mod proptests;

@@ -292,5 +292,5 @@ async fn pod_events(oc: &Oc, pod: &PodContainer, uid: Option<&str>) -> Result<Ve
 }
 
 #[cfg(test)]
-#[path = "pods.tests.rs"]
+#[path = "../../tests/unit/cluster/pods.tests.rs"]
 mod tests;

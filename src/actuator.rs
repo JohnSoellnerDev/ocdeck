@@ -592,9 +592,9 @@ async fn set_level_in(oc: &Oc, pod: &PodContainer, endpoint: &Endpoint, logger: 
 }
 
 #[cfg(test)]
-#[path = "actuator.tests.rs"]
+#[path = "../tests/unit/actuator.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "actuator.proptests.rs"]
+#[path = "../tests/property/actuator.proptests.rs"]
 mod proptests;

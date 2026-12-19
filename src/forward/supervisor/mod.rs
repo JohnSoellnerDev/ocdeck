@@ -380,5 +380,5 @@ impl Supervisor {
 }
 
 #[cfg(test)]
-#[path = "supervisor.tests.rs"]
+#[path = "../../../tests/unit/forward/supervisor/supervisor.tests.rs"]
 mod tests;

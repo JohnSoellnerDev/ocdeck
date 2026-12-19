@@ -380,5 +380,5 @@ async fn pass_on(mut socket: TcpStream, targets: &RwLock<Vec<Target>>) -> std::i
 }
 
 #[cfg(test)]
-#[path = "hosts.tests.rs"]
+#[path = "../tests/unit/hosts.tests.rs"]
 mod tests;

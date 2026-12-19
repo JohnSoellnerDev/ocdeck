@@ -191,9 +191,9 @@ fn previous_is_gone(lines: &[LogLine]) -> bool {
 }
 
 #[cfg(test)]
-#[path = "logs.tests.rs"]
+#[path = "../tests/unit/logs.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "logs.proptests.rs"]
+#[path = "../tests/property/logs.proptests.rs"]
 mod proptests;

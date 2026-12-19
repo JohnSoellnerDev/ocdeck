@@ -190,5 +190,5 @@ pub async fn undo(oc: &Oc, w: &WorkloadRef, stop: fn(&Value) -> Option<Value>) -
 }
 
 #[cfg(test)]
-#[path = "rework.tests.rs"]
+#[path = "../tests/unit/rework.tests.rs"]
 mod tests;

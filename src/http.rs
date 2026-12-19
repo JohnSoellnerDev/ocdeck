@@ -89,9 +89,9 @@ fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(test)]
-#[path = "http.tests.rs"]
+#[path = "../tests/unit/http.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "http.proptests.rs"]
+#[path = "../tests/property/http.proptests.rs"]
 mod proptests;

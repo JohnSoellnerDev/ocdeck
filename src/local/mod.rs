@@ -359,5 +359,5 @@ impl<'a> Draft<'a> {
 
 /// The tests of `plan` and what the tests of the steps share with them.
 #[cfg(test)]
-#[path = "local.tests.rs"]
+#[path = "../../tests/unit/local/local.tests.rs"]
 mod tests;

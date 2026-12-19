@@ -4,6 +4,8 @@ use super::*;
 use crate::strategies::json;
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/debug/debug.txt"))]
+
     /// The state from before debugging reads back the same from its annotation.
     #[test]
     fn the_remembered_state_reads_back_the_same(

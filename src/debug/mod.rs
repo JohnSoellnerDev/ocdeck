@@ -289,9 +289,9 @@ async fn set_elsewhere(oc: &Oc, w: &WorkloadRef, container: &Value, pod: Option<
 }
 
 #[cfg(test)]
-#[path = "debug.tests.rs"]
+#[path = "../../tests/unit/debug/debug.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "debug.proptests.rs"]
+#[path = "../../tests/property/debug/debug.proptests.rs"]
 mod proptests;

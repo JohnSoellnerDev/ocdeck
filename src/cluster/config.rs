@@ -87,5 +87,5 @@ pub async fn secret(oc: &Oc, context: &str, namespace: &str, name: &str, key: &s
 }
 
 #[cfg(test)]
-#[path = "config.tests.rs"]
+#[path = "../../tests/unit/cluster/config.tests.rs"]
 mod tests;

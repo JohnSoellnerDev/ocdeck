@@ -582,9 +582,9 @@ pub fn content_disposition(name: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "files.tests.rs"]
+#[path = "../tests/unit/files.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "files.proptests.rs"]
+#[path = "../tests/property/files.proptests.rs"]
 mod proptests;

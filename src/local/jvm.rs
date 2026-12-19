@@ -229,9 +229,9 @@ fn spring_arg(word: &str) -> Option<(String, String)> {
 }
 
 #[cfg(test)]
-#[path = "jvm.tests.rs"]
+#[path = "../../tests/unit/local/jvm.tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "jvm.proptests.rs"]
+#[path = "../../tests/property/local/jvm.proptests.rs"]
 mod proptests;

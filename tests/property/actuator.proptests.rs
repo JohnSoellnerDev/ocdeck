@@ -4,6 +4,8 @@ use super::*;
 use crate::strategies::text;
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/actuator.txt"))]
+
     /// The logger name becomes one segment of the URL path `/loggers/NAME`. An accepted name
     /// can't leave that segment or start a query.
     #[test]

@@ -79,5 +79,5 @@ fn encoded(script: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "notify.tests.rs"]
+#[path = "../tests/unit/notify.tests.rs"]
 mod tests;

@@ -79,11 +79,17 @@ build and test threads.
 
 ### Property tests, fuzzing and mutants
 
-Property tests sit in `<module>.proptests.rs` files next to the code and use the strategies in
-`src/strategies.rs`. `cargo test` runs 256 cases each, `dev/check.sh proptests` runs 20000. A
-failing case is saved in `proptest-regressions/` under the path of its test file. For example
-`src/http.proptests.rs` saves to `proptest-regressions/http.proptests.txt`. Commit it with the
-fix, so it runs in every test.
+Property tests live in `tests/property/` and use the strategies in `src/strategies.rs`.
+`cargo test` runs 256 cases each and `dev/check.sh proptests` runs 20000. Proptest normally
+locates regression files from the path to `src/lib.rs`. Our tests live outside `src/`, so
+set the path at the start of each `proptest!` block. For example, in
+`tests/property/localrun/setup.proptests.rs` use the following attribute.
+
+```rust
+#![proptest_config(crate::strategies::config("proptest-regressions/localrun/setup.txt"))]
+```
+
+Commit any new regression file with the fix so each run replays the case.
 
 The fuzz targets in `fuzz/fuzz_targets/` call the functions in `src/fuzz.rs`. `dev/check.sh fuzz`
 runs each target for 60 seconds (`OCDECK_FUZZ_SECONDS`), starting from the inputs in
@@ -145,19 +151,32 @@ dev/cluster-stop.sh      # stop the practice cluster
 dev/cluster-down.sh      # remove the practice cluster
 ```
 
-The unit tests of a Rust module sit next to it in a file named after the module. `src/oc.rs` ends
-with these lines:
+Rust unit tests live in `tests/unit/` and property tests in `tests/property/`. Mirror the folders
+under `src/` and use the module name in the file name. For a `mod.rs`, use the folder name.
+
+| Module | Unit tests | Property tests |
+| --- | --- | --- |
+| `src/http.rs` | `tests/unit/http.tests.rs` | `tests/property/http.proptests.rs` |
+| `src/local/jvm.rs` | `tests/unit/local/jvm.tests.rs` | `tests/property/local/jvm.proptests.rs` |
+| `src/debug/mod.rs` | `tests/unit/debug/debug.tests.rs` | `tests/property/debug/debug.proptests.rs` |
+
+Load each file as a child module so the tests can call private functions. The path starts in
+the folder of the source file. For example, `src/local/jvm.rs` ends with these lines.
 
 ```rust
 #[cfg(test)]
-#[path = "oc.tests.rs"]
+#[path = "../../tests/unit/local/jvm.tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/property/local/jvm.proptests.rs"]
+mod proptests;
 ```
 
-The tests are in `src/oc.tests.rs`. A `mod.rs` uses the folder name, like
-`src/takeover/takeover.tests.rs`. Property tests sit in `<module>.proptests.rs` the same way. The
-tests stay a child module of the code, so they still reach its private functions. The UI tests
-sit next to their code as `*.test.ts` files.
+Run `cargo test local::jvm::` for both files or `cargo test proptests::` for all property tests.
+Cargo builds each Rust file directly under `tests/` as an integration test. Keep unit and
+property tests in their subfolders so that Cargo only builds them as part of the library.
+UI tests sit next to their code as `*.test.ts` files.
 
 The UI test needs `playwright-core` (path in `PLAYWRIGHT_CORE`) and Chromium (path in
 `CHROMIUM_BIN`). It saves screenshots to the folder in `SHOTS`. The Kafka test creates its own

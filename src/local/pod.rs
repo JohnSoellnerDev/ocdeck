@@ -271,5 +271,5 @@ pub(super) fn mounted_files(inputs: &Inputs, report: &mut Report) -> (Vec<LocalF
 }
 
 #[cfg(test)]
-#[path = "pod.tests.rs"]
+#[path = "../../tests/unit/local/pod.tests.rs"]
 mod tests;

@@ -153,5 +153,5 @@ impl SettingsStore {
 }
 
 #[cfg(test)]
-#[path = "settings.tests.rs"]
+#[path = "../tests/unit/settings.tests.rs"]
 mod tests;

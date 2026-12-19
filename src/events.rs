@@ -27,5 +27,5 @@ pub enum Event {
 }
 
 #[cfg(test)]
-#[path = "events.tests.rs"]
+#[path = "../tests/unit/events.tests.rs"]
 mod tests;

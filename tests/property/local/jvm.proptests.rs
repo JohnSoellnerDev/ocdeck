@@ -3,6 +3,8 @@ use proptest::prelude::*;
 use super::*;
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/local/jvm.txt"))]
+
     /// Words written for `JAVA_TOOL_OPTIONS` read back as the same words. The JVM reads quotes
     /// there the way `split_words` does, as long as there is no backslash.
     #[test]

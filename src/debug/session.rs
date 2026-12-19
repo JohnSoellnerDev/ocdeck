@@ -326,5 +326,5 @@ async fn attach(link: &Link) -> Attach {
 }
 
 #[cfg(test)]
-#[path = "session.tests.rs"]
+#[path = "../../tests/unit/debug/session.tests.rs"]
 mod tests;

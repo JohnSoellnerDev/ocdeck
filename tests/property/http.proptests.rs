@@ -19,6 +19,8 @@ fn chunk_size() -> impl Strategy<Value = String> {
 }
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/http.txt"))]
+
     /// Anything that listens on the port can answer. Reading the answer never panics.
     #[test]
     fn any_answer_can_be_read(raw in any::<Vec<u8>>(), size in chunk_size(), rest in any::<Vec<u8>>()) {

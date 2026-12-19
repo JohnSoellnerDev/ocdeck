@@ -477,5 +477,5 @@ pub async fn back(deps: &Deps, id: &str) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-#[path = "live.tests.rs"]
+#[path = "../../tests/unit/takeover/live.tests.rs"]
 mod tests;

@@ -87,21 +87,21 @@ fn settings_from_past_releases_still_load_and_migrate() {
         (dir, store)
     };
 
-    let (_, v05_min) = load("compat-settings-v05-min", include_str!("../tests/fixtures/v0.5/settings-minimal.json"));
+    let (_, v05_min) = load("compat-settings-v05-min", include_str!("../fixtures/v0.5/settings-minimal.json"));
     let s = v05_min.get();
     assert!(s.prefs.notifications && s.prefs.restore && s.prefs.favorites.len() == 1);
     assert!(s.debug_ports.is_empty() && s.local.is_empty() && s.local_ports.is_empty());
 
-    let (_, v05) = load("compat-settings-v05", include_str!("../tests/fixtures/v0.5/settings.json"));
+    let (_, v05) = load("compat-settings-v05", include_str!("../fixtures/v0.5/settings.json"));
     let s = v05.get();
     assert_eq!(s.prefs.protected_contexts, ["prod"]);
     assert!(!s.prefs.notifications && s.prefs.restore);
     assert_eq!(s.running, vec![("a1b2c3d4e5f6".to_string(), "f1f2f3f4f5f6".to_string())]);
 
-    let (_, v07) = load("compat-settings-v07", include_str!("../tests/fixtures/v0.7/settings.json"));
+    let (_, v07) = load("compat-settings-v07", include_str!("../fixtures/v0.7/settings.json"));
     assert_eq!(v07.get().debug_ports.get("dev|payments-dev|deployment/orders-api"), Some(&18000));
 
-    let (dir, v09) = load("compat-settings-v09", include_str!("../tests/fixtures/v0.9/settings.json"));
+    let (dir, v09) = load("compat-settings-v09", include_str!("../fixtures/v0.9/settings.json"));
     let s = v09.get();
     assert_eq!(s.local["orders-api"].ports, BTreeMap::from([(8080, 18080)]));
     assert!(s.local["orders-api"].intercept);

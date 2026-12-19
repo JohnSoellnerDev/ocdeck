@@ -146,5 +146,5 @@ impl Drop for TempDir {
 }
 
 #[cfg(test)]
-#[path = "disk.tests.rs"]
+#[path = "../tests/unit/disk.tests.rs"]
 mod tests;

@@ -357,5 +357,5 @@ pub async fn outside(oc: &Oc, context: &str, namespace: &str, pod: &Value, port:
 }
 
 #[cfg(test)]
-#[path = "kube.tests.rs"]
+#[path = "../../tests/unit/kube/kube.tests.rs"]
 mod tests;

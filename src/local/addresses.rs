@@ -298,5 +298,5 @@ fn broker_port(service: Option<&Value>, port: u16, pod: &Value) -> u16 {
 }
 
 #[cfg(test)]
-#[path = "addresses.tests.rs"]
+#[path = "../../tests/unit/local/addresses.tests.rs"]
 mod tests;

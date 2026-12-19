@@ -315,6 +315,8 @@ says how to rebuild them.
   `dev/hooks/` and CI. [CONTRIBUTING.md](../CONTRIBUTING.md#checks) lists its steps.
 - `src/fuzz.rs` holds what the fuzz targets in `fuzz/` call. `src/strategies.rs` holds the inputs
   the property tests draw from.
-- Tests sit next to their module in a file named after it. `src/oc.tests.rs` holds the unit tests
-  of `src/oc.rs`, and `src/http.proptests.rs` the property tests of `src/http.rs`. A `mod.rs` uses
-  the folder name, like `src/takeover/takeover.tests.rs`.
+- `tests/unit/` and `tests/property/` mirror the Rust module folders. For example,
+  `tests/unit/local/jvm.tests.rs` and `tests/property/local/jvm.proptests.rs` belong to
+  `src/local/jvm.rs`. Each source file loads its test modules with `#[cfg(test)]` and `#[path]`
+  so they can call private functions.
+- The scripts in `tests/` run integration tests. `tests/fixtures/` holds data from past releases.

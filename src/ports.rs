@@ -87,5 +87,5 @@ pub(crate) fn parse_lsof(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "ports.tests.rs"]
+#[path = "../tests/unit/ports.tests.rs"]
 mod tests;

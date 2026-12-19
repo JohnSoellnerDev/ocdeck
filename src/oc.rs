@@ -489,5 +489,5 @@ fn has_console() -> bool {
 }
 
 #[cfg(test)]
-#[path = "oc.tests.rs"]
+#[path = "../tests/unit/oc.tests.rs"]
 mod tests;

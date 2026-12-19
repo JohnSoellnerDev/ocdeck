@@ -3,6 +3,8 @@ use proptest::prelude::*;
 use super::*;
 
 proptest! {
+    #![proptest_config(crate::strategies::config("proptest-regressions/logs.txt"))]
+
     #[test]
     fn any_line_can_be_read(raw in any::<String>()) {
         let _ = parse_line(&raw, "pod");
