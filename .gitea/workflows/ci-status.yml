@@ -16,7 +16,8 @@ jobs:
   ci:
     name: GitHub CI
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # The mutants job in ci.yml can take up to 90 minutes.
+    timeout-minutes: 120
     steps:
       - name: Wait for GitHub CI
         shell: bash

@@ -1,5 +1,7 @@
 name: CI
 
+# Every job runs steps of dev/check.sh, the same script the Git hooks and Claude Code hooks run.
+# A change that passes `dev/check.sh full` locally passes here as well. CONTRIBUTING.md lists the steps.
 on:
   push:
     branches: ['**']
@@ -12,19 +14,24 @@ permissions:
 
 jobs:
   lint:
-    name: Format and Clippy
+    name: Format, Clippy and rules
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # The rules check the commit messages since main.
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          # renovate: datasource=github-releases depName=koalaman/shellcheck
+          tool: shellcheck@0.12.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets --locked -p ocdeck -- -D warnings
+      - run: dev/check.sh rules shell review fmt clippy
 
   test:
     name: Tests (${{ matrix.os }})
@@ -34,6 +41,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,11 +52,11 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p ocdeck
+      - run: dev/check.sh test
       # The desktop app needs extra system libraries on Linux, so CI checks it on macOS and Windows.
       - name: Check desktop app
         if: runner.os != 'Linux'
-        run: cargo clippy --all-targets --locked -p ocdeck-app -- -D warnings
+        run: dev/check.sh clippy-app
 
   msrv:
     name: MSRV
@@ -66,9 +76,9 @@ jobs:
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p ocdeck
+      - run: dev/check.sh test
 
-  deny:
+  deps:
     name: Dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -76,19 +86,42 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@v2
+          # Known vulnerabilities are checked for the lock files that changed since main.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
         with:
-          command: check
-          arguments: --workspace
-          command-arguments: bans licenses sources
+          # renovate: datasource=crate depName=cargo-deny
+          tool: cargo-deny@0.22.3
+      - run: dev/check.sh deny advisories
+
+  secrets:
+    name: Secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # gitleaks scans every commit.
+          fetch-depth: 0
+      # The checksum is from gitleaks_VERSION_checksums.txt of the release. Update both together.
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/gitleaks.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "${SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: dev/check.sh secrets-all
 
   ui:
     name: UI
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: ui
     steps:
       - uses: actions/checkout@v7
         with:
@@ -98,23 +131,11 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - run: npm ci
-      - run: npm run check
-      - run: npm test
-      - run: npm run build
-      # The file names in ui/dist carry a hash of their content. If the build differs from the committed one,
-      # there are changed, deleted or new files.
-      - name: ui/dist matches the source
-        run: |
-          if [ -n "$(git status --porcelain -- dist)" ]; then
-            git status --short -- dist
-            git diff --stat -- dist
-            echo "::error::ui/dist does not match the source under ui/. Run 'npm ci && npm run build' in ui/ and commit ui/dist."
-            exit 1
-          fi
+      # Checks, tests and builds the UI, and fails if the build differs from the committed ui/dist.
+      - run: dev/check.sh ui
 
-  relay:
-    name: Relay
+  java:
+    name: Relay and agent
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -125,29 +146,63 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      # The compiled class is in the repository so ocdeck builds without a JDK. It must match the source.
-      - name: relay/OcdeckRelay.class matches the source
-        run: |
-          mkdir -p "$RUNNER_TEMP/relay"
-          javac --release 8 -Xlint:-options -d "$RUNNER_TEMP/relay" relay/OcdeckRelay.java
-          if ! cmp -s "$RUNNER_TEMP/relay/OcdeckRelay.class" relay/OcdeckRelay.class; then
-            javap -c -p relay/OcdeckRelay.class > "$RUNNER_TEMP/alt.txt"
-            javap -c -p "$RUNNER_TEMP/relay/OcdeckRelay.class" > "$RUNNER_TEMP/neu.txt"
-            diff "$RUNNER_TEMP/alt.txt" "$RUNNER_TEMP/neu.txt" | head -60 || true
-            echo "::error::relay/OcdeckRelay.class does not match relay/OcdeckRelay.java. Run 'javac --release 8 -d relay relay/OcdeckRelay.java' and commit the class."
-            exit 1
-          fi
-      # The same goes for the agent that makes Kafka in the cluster reachable (Java 8, and the official interface from Java 18 on).
-      - name: agent/*.class matches the source
-        run: |
-          mkdir -p "$RUNNER_TEMP/agent"
-          javac --release 8 -Xlint:-options -d "$RUNNER_TEMP/agent" agent/OcdeckHosts.java
-          javac --release 18 -cp "$RUNNER_TEMP/agent" -d "$RUNNER_TEMP/agent" agent/OcdeckResolver.java
-          for f in "$RUNNER_TEMP"/agent/*.class; do
-            name=$(basename "$f")
-            if ! cmp -s "$f" "agent/$name"; then
-              echo "::error::agent/$name does not match the source. Run 'javac --release 8 -d agent agent/OcdeckHosts.java' and 'javac --release 18 -cp agent -d agent agent/OcdeckResolver.java' and commit the classes."
-              exit 1
-            fi
-          done
-          test "$(ls "$RUNNER_TEMP"/agent/*.class | wc -l)" = "$(ls agent/*.class | wc -l)"
+      # The compiled classes are in the repository so ocdeck builds without a JDK. They must match the source.
+      - run: dev/check.sh java
+
+  mutants:
+    name: Mutants
+    # The mutants in the code that changed since main. main and tags have no such changes. All mutants
+    # run every week in deep.yml.
+    if: github.ref_type == 'branch' && github.ref_name != 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          # renovate: datasource=crate depName=cargo-mutants
+          tool: cargo-mutants@27.1.0
+      - uses: Swatinem/rust-cache@v2
+      - run: dev/check.sh mutants
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants
+          path: target/mutants-diff/mutants.out
+          if-no-files-found: ignore
+
+  fuzz:
+    name: Fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OCDECK_FUZZ_SECONDS: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Install cargo-fuzz
+        # renovate: datasource=crate depName=cargo-fuzz
+        run: cargo install --locked cargo-fuzz@0.13.2
+      # The corpus that the weekly runs in deep.yml have built up.
+      - uses: actions/cache/restore@v6
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - run: dev/check.sh fuzz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
