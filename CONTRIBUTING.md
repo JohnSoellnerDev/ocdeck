@@ -4,7 +4,7 @@
 later are in [ROADMAP.md](ROADMAP.md). Everything in the project is written in English, and commits
 follow [Conventional Commits](https://www.conventionalcommits.org/).
 
-## Build and checks
+## Build
 
 You need Rust (through [rustup](https://rustup.rs)) at or above `rust-version` in `Cargo.toml`.
 The MSRV only moves forward in minor releases. The built UI is part of the repository, so Rust is
@@ -15,20 +15,91 @@ cargo build
 ./target/debug/ocdeck
 ```
 
-Before opening a pull request, run:
+## Checks
+
+All checks are in `dev/check.sh`. The Git hooks, the Claude Code hooks and CI run the same script,
+so a change that passes here passes CI as well.
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --all-targets --locked -p ocdeck -- -D warnings
-cargo test --locked -p ocdeck
-cargo-deny --workspace check
+dev/check.sh fast          # before a push: lints, tests and the checks that fit what changed
+dev/check.sh full          # every step CI runs, with mutants and a short fuzz run
+dev/check.sh deep          # every mutant, long fuzz runs and many property cases (hours)
+dev/check.sh clippy test   # single steps by name
+dev/check.sh help          # stages, steps and settings
 ```
 
-On macOS, Windows, or Linux with WebKitGTK installed, also check `ocdeck-app`:
+| Step | Checks | Needs |
+| --- | --- | --- |
+| `rules` | Writing rules in all text, no ignored or skipped tests in new lines, Conventional Commits and the author address of new commits | git |
+| `shell` | The scripts of the checks and hooks | shellcheck |
+| `secrets`, `secrets-all` | Secrets in new commits and files, or in the whole history | gitleaks |
+| `fmt`, `clippy`, `test` | Formatting, lints, and the unit, fixture, property and fuzz input tests | Rust |
+| `clippy-app` | Lints of the desktop app | macOS, Windows, or Linux with WebKitGTK |
+| `deny` | Licenses, duplicate crates and crate sources | cargo-deny |
+| `advisories`, `advisories-all` | Known vulnerabilities, in the lock files that changed or in all | cargo-deny, npm |
+| `ui` | UI checks and tests, and that `ui/dist` is the build of `ui/` | Node.js |
+| `java` | The relay and agent classes match their source | JDK 21 |
+| `review` | Lists changed files that need a careful human review (`dev/review-paths.txt`) | git |
+| `mutants`, `mutants-all` | Mutation tests for the code that changed since main, or for all code | cargo-mutants |
+| `fuzz` | Each fuzz target in `fuzz/` | nightly Rust, cargo-fuzz |
+| `proptests` | The property tests with 20000 cases each | Rust |
+
+A step whose tool is missing is skipped with a note. CI runs every step. Install the tools with:
 
 ```sh
-cargo clippy --all-targets --locked -p ocdeck-app -- -D warnings
+cargo install --locked cargo-deny cargo-mutants cargo-fuzz
+rustup toolchain install nightly
 ```
+
+gitleaks and shellcheck come from their release pages or a package manager.
+
+### Hooks
+
+Turn on the Git hooks once per clone:
+
+```sh
+git config core.hooksPath .githooks
+git config ocdeck.authorEmail "<the address you commit with>"
+```
+
+`pre-commit` checks formatting, secrets and the writing rules of the staged files. `commit-msg`
+checks the message and the author address. `pre-push` runs `dev/check.sh fast`.
+
+Claude Code reads `.claude/settings.json`. After each edit it runs `dev/check.sh quick --fix` on
+the file. When it wants to finish with uncommitted or new changes, it runs `dev/check.sh fast` and
+keeps working until that passes, for up to three rounds. Then it stops and reports what fails.
+[AGENTS.md](AGENTS.md) has the rules for AI agents.
+
+### Builds on another machine
+
+`git config ocdeck.runner CMD` runs the heavy steps (builds, tests, mutants, fuzz) through `CMD`.
+`CMD` is a shell command that gets the command line to run as `$1`, for example a script that
+copies the repository to a faster machine and runs it there. `OCDECK_JOBS` sets the number of
+build and test threads.
+
+### Property tests, fuzzing and mutants
+
+Property tests sit in `proptests` modules next to the code and use the strategies in
+`src/strategies.rs`. `cargo test` runs 256 cases each, `dev/check.sh proptests` runs 20000. A
+failing case is saved in `proptest-regressions/`. Commit it with the fix, so it runs in every test.
+
+The fuzz targets in `fuzz/fuzz_targets/` call the functions in `src/fuzz.rs`. `dev/check.sh fuzz`
+runs each target for 60 seconds (`OCDECK_FUZZ_SECONDS`), starting from the inputs in
+`fuzz/seeds/`. An input that breaks the code lands in `fuzz/artifacts/`. Copy it to
+`fuzz/regressions/<target>/` and fix the code. `cargo test` runs every file in `fuzz/seeds/` and
+`fuzz/regressions/`.
+
+`dev/check.sh mutants` changes the code that differs from main in small ways, like `<` to `<=`,
+and expects a test to fail for each change. A mutant that no test catches is listed in
+`target/mutants-diff/mutants.out/missed.txt`. Add a test that catches it. `.cargo/mutants.toml` leaves out code
+that only tests use.
+
+### CI
+
+`.github/workflows/ci.yml` runs the steps on every push to GitHub, and Gitea shows the result as
+"GitHub CI" on the pull request. `.github/workflows/deep.yml` runs the deep stage every week and
+lists the missed mutants in its summary. `.github/workflows/security.yml` checks all dependencies
+for known vulnerabilities every week.
 
 ## Change the UI
 
@@ -38,8 +109,8 @@ The UI lives in `ui/` and uses Svelte. For changes there you need Node.js.
 cd ui && npm ci && npm run check && npm test && npm run build
 ```
 
-Commit `ui/dist` together with your change. CI builds the UI again and fails if `ui/dist`
-doesn't match the source.
+Commit `ui/dist` together with your change. `dev/check.sh ui` builds the UI again and fails if
+`ui/dist` doesn't match the source.
 
 ## Change the Java helpers
 
@@ -53,7 +124,8 @@ javac --release 8 -d agent agent/OcdeckHosts.java
 javac --release 18 -cp agent -d agent agent/OcdeckResolver.java
 ```
 
-CI compiles them with JDK 21 and compares the result byte by byte, so use JDK 21 as well.
+`dev/check.sh java` compiles them with JDK 21 and compares the result byte by byte, so use JDK 21
+as well.
 
 ## Tests
 
