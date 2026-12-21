@@ -2,7 +2,8 @@
 name = "ocdeck-app"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# Tauri 2.13 needs Rust 1.92. ocdeck itself keeps the rust-version of the workspace.
+rust-version = "1.92"
 authors.workspace = true
 license.workspace = true
 repository.workspace = true

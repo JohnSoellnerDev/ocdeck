@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Old `ocdeck-profil:` share lines and German IntelliJ prepare configurations remain supported.
 - Declared Rust 1.90 as the minimum supported Rust version (MSRV) and added `rustfmt`, Clippy,
   `cargo-deny` and kind-based integration tests to CI.
+- The experimental desktop window (`app/`) needs Rust 1.92, because Tauri 2.13 does. ocdeck itself
+  still builds with Rust 1.90.
 - Added `dev/check.sh`, which the Git hooks, the Claude Code hooks and CI share. It adds secret
   scanning, property tests, fuzz targets and mutation tests, and a weekly run of the long checks.
 
