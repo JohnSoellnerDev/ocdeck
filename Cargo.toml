@@ -41,7 +41,7 @@ unimplemented = "warn"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
-base64 = "0.22"
+base64 = "0.23"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 futures-util = "0.3"
@@ -61,7 +61,7 @@ pty-process = { version = "0.5", features = ["async"] }
 
 [target.'cfg(windows)'.dependencies]
 portable-pty = "0.9"
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Console", "Win32_System_Threading"] }
 
 # The tests use fake time (`start_paused`), so deadlines of several minutes expire at once.
 [dev-dependencies]
