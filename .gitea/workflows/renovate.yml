@@ -1,10 +1,15 @@
 name: Renovate
 
-# Runs self-hosted Renovate weekly on Mondays (03:00 UTC) and on manual trigger.
-# Requires repository secret RENOVATE_TOKEN (optional RENOVATE_GITHUB_COM_TOKEN raises lookup limits).
+# Runs self-hosted Renovate every night (01:30 UTC), on manual trigger, and when someone other than the bot ticks a
+# box in the Dependency Dashboard issue. renovate.json limits new update PRs to Mondays; the nightly runs bring
+# security fixes (osvVulnerabilityAlerts), merge automerge PRs whose CI is green and act on ticked boxes.
+# Requires repository secrets RENOVATE_TOKEN and RENOVATE_GITHUB_COM_TOKEN (read-only github.com token for release
+# notes, GitHub-hosted actions and tool downloads).
 on:
   schedule:
-    - cron: '0 3 * * 1'
+    - cron: '30 1 * * *'
+  issues:
+    types: [edited]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -19,6 +24,9 @@ concurrency:
 jobs:
   renovate:
     name: Renovate
+    if: >-
+      github.event_name != 'issues' ||
+      (github.event.issue.title == 'Dependency Dashboard' && github.event.sender.login != 'renovate')
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/renovatebot/renovate:45
@@ -37,6 +45,8 @@ jobs:
           RENOVATE_REQUIRE_CONFIG: required
           RENOVATE_BINARY_SOURCE: install
           RENOVATE_GIT_AUTHOR: 'Renovate Bot <renovate@noreply.localhost>'
+          # The OSV database comes per ecosystem instead of all at once (about 85 MB).
+          OSV_OFFLINE_DATABASE_FORMAT: split
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
