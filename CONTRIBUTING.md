@@ -120,6 +120,10 @@ cd ui && npm ci && npm run check && npm test && npm run build
 Commit `ui/dist` together with your change. `dev/check.sh ui` builds the UI again and fails if
 `ui/dist` doesn't match the source.
 
+`npm run check` type-checks with TypeScript 7. TypeScript 7 reads `.svelte` files only through
+`@sveltejs/ts-content-mapper`, the `contentMappers` entry in `ui/tsconfig.json`. Without it the
+check stops with an error.
+
 ## Change the Java helpers
 
 ocdeck ships two small Java programs as compiled classes, so that it builds without a JDK. The
