@@ -138,8 +138,7 @@ fn main() {
 
             let handle = app.handle().clone();
             TrayIconBuilder::with_id("main")
-                .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
-                .icon_as_template(true)
+                .icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
                 .tooltip("ocdeck")
                 .menu(&build_menu(&handle, &[])?)
                 .show_menu_on_left_click(true)

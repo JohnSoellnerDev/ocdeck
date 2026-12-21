@@ -83,7 +83,7 @@ After that, `cargo build --release --offline` builds without a network.
 ## Desktop window (experimental)
 
 `app/` holds a wrapper that shows the same UI in its own window. It also lists your profiles in
-the menu bar, where you can switch them on and off.
+the menu bar, where you can switch them on and off. It needs Rust 1.92 or newer.
 
 ```sh
 cargo run --release -p ocdeck-app
