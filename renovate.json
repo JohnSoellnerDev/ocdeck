@@ -15,7 +15,6 @@
   "prConcurrentLimit": 4,
   "prHourlyLimit": 0,
   "osvVulnerabilityAlerts": true,
-  "platformAutomerge": false,
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": ["* 0-5 1-7 * *"]
@@ -44,24 +43,11 @@
       ]
     },
     {
-      "description": "Patch updates of the UI's dev tools merge by themselves once CI is green",
-      "matchManagers": ["npm"],
-      "matchFileNames": ["ui/package.json"],
-      "matchDepTypes": ["devDependencies"],
-      "matchUpdateTypes": ["patch"],
-      "groupName": "UI dev dependencies (patch)",
-      "groupSlug": "ui-dev-patch",
-      "automerge": true,
-      "rebaseWhen": "conflicted"
-    },
-    {
-      "description": "GitHub Actions: digest pins and non-major updates in one PR that merges by itself once CI is green",
+      "description": "GitHub Actions: digest pins and non-major updates in one PR",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
       "groupName": "GitHub Actions",
-      "groupSlug": "github-actions",
-      "automerge": true,
-      "rebaseWhen": "conflicted"
+      "groupSlug": "github-actions"
     },
     {
       "matchManagers": ["github-actions"],
@@ -73,12 +59,6 @@
       "matchManagers": ["custom.regex"],
       "groupName": "CI tools",
       "groupSlug": "ci-tools"
-    },
-    {
-      "description": "Lock file maintenance merges by itself once CI is green",
-      "matchUpdateTypes": ["lockFileMaintenance"],
-      "automerge": true,
-      "rebaseWhen": "conflicted"
     }
   ],
   "customManagers": [
