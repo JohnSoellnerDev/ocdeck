@@ -1,16 +1,32 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    "security:minimumReleaseAgeNpm",
+    ":configMigration",
+    "abandonments:recommended"
+  ],
   "timezone": "Europe/Berlin",
+  "schedule": ["* * * * 1"],
   "labels": ["dependencies"],
   "commitMessagePrefix": "chore(deps):",
   "semanticCommits": "enabled",
   "prConcurrentLimit": 4,
+  "prHourlyLimit": 0,
+  "osvVulnerabilityAlerts": true,
+  "platformAutomerge": false,
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": ["* 0-5 1-7 * *"]
   },
   "packageRules": [
+    {
+      "description": "Crates wait three days before Renovate offers them, like npm packages do through security:minimumReleaseAgeNpm",
+      "matchDatasources": ["crate"],
+      "minimumReleaseAge": "3 days",
+      "internalChecksFilter": "strict"
+    },
     {
       "matchManagers": ["cargo"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
@@ -28,14 +44,41 @@
       ]
     },
     {
+      "description": "Patch updates of the UI's dev tools merge by themselves once CI is green",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["ui/package.json"],
+      "matchDepTypes": ["devDependencies"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "UI dev dependencies (patch)",
+      "groupSlug": "ui-dev-patch",
+      "automerge": true,
+      "rebaseWhen": "conflicted"
+    },
+    {
+      "description": "GitHub Actions: digest pins and non-major updates in one PR that merges by itself once CI is green",
       "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
       "groupName": "GitHub Actions",
-      "groupSlug": "github-actions"
+      "groupSlug": "github-actions",
+      "automerge": true,
+      "rebaseWhen": "conflicted"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "GitHub Actions (major)",
+      "groupSlug": "github-actions-major"
     },
     {
       "matchManagers": ["custom.regex"],
       "groupName": "CI tools",
       "groupSlug": "ci-tools"
+    },
+    {
+      "description": "Lock file maintenance merges by itself once CI is green",
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "automerge": true,
+      "rebaseWhen": "conflicted"
     }
   ],
   "customManagers": [
